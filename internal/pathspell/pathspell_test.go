@@ -73,6 +73,36 @@ func TestAMatchMustStartAtAPathBoundary(t *testing.T) {
 	}
 }
 
+// Command output stored in a transcript is a JSON string, so a path at the
+// start of a line comes right after an escaped newline: ...\r\nC:\\Users\\...
+// The letter ending the escape is not part of a name. Found in a real
+// migration, where 752 such references were left behind in one transcript.
+func TestAPathRightAfterAnEscapedNewlineIsRewritten(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ in, want string }{
+		{`"a\r\n` + must(spell(oldRoot, JSONEscaped)) + `\\x.docx"`, `"a\r\n` + must(spell(newRoot, JSONEscaped)) + `\\x.docx"`},
+		{`"a\t` + must(spell(oldRoot, ForwardSlash)) + `/x"`, `"a\t` + must(spell(newRoot, ForwardSlash)) + `/x"`},
+		{`"a\\n` + must(spell(oldRoot, JSONInsideJSON)) + `\\\\x"`, `"a\\n` + must(spell(newRoot, JSONInsideJSON)) + `\\\\x"`},
+		{`"a\n` + must(spell(oldRoot, MSYS)) + `/x"`, `"a\n` + must(spell(newRoot, MSYS)) + `/x"`},
+		{`"a\n` + must(spell(oldRoot, ClaudeKey)) + `-x"`, `"a\n` + must(spell(newRoot, ClaudeKey)) + `-x"`},
+	} {
+		got, n := Rewrite(tc.in, oldRoot, newRoot)
+		if got != tc.want {
+			t.Errorf("Rewrite(%q)\n got %q\nwant %q", tc.in, got, tc.want)
+		}
+		if c := Count(tc.in, oldRoot).Total(); c != n.Total() || n.Total() != 1 {
+			t.Errorf("%q: Rewrite replaced %d, Count found %d, want 1 and 1", tc.in, n, c)
+		}
+	}
+	// Without the backslash the letter is part of a name, as before.
+	for _, in := range []string{`n` + oldRoot, `rC--Users-me-OneDrive-ACME-BILLING-REPOS`} {
+		if got, _ := Rewrite(in, oldRoot, newRoot); got != in {
+			t.Errorf("rewrote inside a longer name: %q became %q", in, got)
+		}
+	}
+}
+
 // Windows paths are case insensitive, and the same folder shows up as
 // c:\users\... in some files and C:\Users\... in others. This laptop's own
 // permission rules reference a project key with a lowercase drive letter.
@@ -214,4 +244,12 @@ func TestCountStreamCountsAcrossChunkEdges(t *testing.T) {
 			t.Errorf("offset %d: CountStream = %d, %d; want 2, %d", offset, n, size, len(body))
 		}
 	}
+}
+
+// must unwraps a spelling the test knows exists for its path.
+func must(s string, ok bool) string {
+	if !ok {
+		panic("spelling does not exist for this path")
+	}
+	return s
 }

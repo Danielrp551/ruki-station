@@ -214,6 +214,9 @@ func startsAtBoundary(text string, i int, s Spelling) bool {
 	if i == 0 {
 		return true
 	}
+	if afterEscape(text, i) {
+		return true
+	}
 	prev := text[i-1]
 	switch s {
 	case MSYS, WSL:
@@ -223,6 +226,24 @@ func startsAtBoundary(text string, i int, s Spelling) bool {
 	default:
 		return !isNameByte(prev)
 	}
+}
+
+// afterEscape reports whether the text before i ends in a JSON escape whose
+// last byte is a letter: \n, \r, \t, \b or \f, behind one backslash or, in
+// JSON inside JSON, several. Command output stored in a transcript puts a path
+// at the start of a line right after an escaped newline, and the n there is
+// not part of a folder name. Every spelling searched for starts with a drive
+// letter, a '/' or a key's drive letter, none of which can continue a name
+// that ends in such a letter, so a real name is never mistaken for one.
+func afterEscape(text string, i int) bool {
+	if i < 2 || text[i-2] != '\\' {
+		return false
+	}
+	switch text[i-1] {
+	case 'n', 'r', 't', 'b', 'f':
+		return true
+	}
+	return false
 }
 
 // endsAtBoundary reports whether the character after a match at end ends the
