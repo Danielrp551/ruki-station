@@ -105,7 +105,7 @@ func readJournal(dir string) ([]entry, error) {
 	if err != nil {
 		return nil, fmt.Errorf("migrate: reading journal: %w", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }() // read only
 	var out []entry
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<20), 64<<20)
@@ -133,7 +133,13 @@ func lock(stateDir string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	fmt.Fprintf(f, "%d\n", os.Getpid())
-	f.Close()
+	// The pid inside only helps a person tell whether the holder still runs.
+	// The lock is the file's existence, so a failed write still locks, but it
+	// is reported rather than left as a lock nobody can read.
+	_, werr := fmt.Fprintf(f, "%d\n", os.Getpid())
+	if err := errors.Join(werr, f.Close()); err != nil {
+		os.Remove(path)
+		return nil, fmt.Errorf("migrate: writing %s: %w", path, err)
+	}
 	return func() { os.Remove(path) }, nil
 }

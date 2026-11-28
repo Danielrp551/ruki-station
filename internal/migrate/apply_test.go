@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -136,6 +137,37 @@ func TestApplyRefusesWhileASessionRunsInside(t *testing.T) {
 func TestARegistrationWhoseProcessIsGoneDoesNotBlock(t *testing.T) {
 	t.Parallel()
 	f := newApplyFixture(t)
+	// A process that has already exited, so its pid is free.
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	exited := exec.CommandContext(t.Context(), self, "-test.run=^$")
+	if err := exited.Run(); err != nil {
+		t.Fatalf("running a process to exit: %v", err)
+	}
+	reg := fmt.Sprintf(`{"pid":%d,"sessionId":"x","cwd":%q}`, exited.ProcessState.Pid(), f.from)
+	write(t, filepath.Join(f.home, ".claude", "sessions", "1.json"), reg)
+
+	p, err := Build(Options{Home: f.home, From: f.from, To: f.to})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if len(p.Live) != 0 {
+		t.Errorf("a registration whose process exited counted as live: %+v", p.Live)
+	}
+}
+
+// On Windows a registration records when its process was created, so a pid
+// that another process has since been given is told apart. Elsewhere Claude
+// Code does not document that field, and a reused pid errs on the side of
+// looking live, which can only delay a move, never break one.
+func TestAPidReusedByAnotherProcessDoesNotBlock(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("only Windows registrations record a creation time to compare")
+	}
+	t.Parallel()
+	f := newApplyFixture(t)
 	reg := fmt.Sprintf(`{"pid":%d,"sessionId":"x","cwd":%q,"procStart":"1"}`, os.Getpid(), f.from)
 	write(t, filepath.Join(f.home, ".claude", "sessions", "1.json"), reg)
 
@@ -211,12 +243,12 @@ func TestGitWorktreesWorkAfterTheMoveAndAfterUndo(t *testing.T) {
 
 func assertToplevel(t *testing.T, dir string) {
 	t.Helper()
-	out, err := exec.Command("git", "-C", dir, "status", "--porcelain").CombinedOutput()
+	out, err := exec.CommandContext(t.Context(), "git", "-C", dir, "status", "--porcelain").CombinedOutput()
 	if err != nil {
 		t.Errorf("git status in %s: %v: %s", dir, err, out)
 		return
 	}
-	top, err := exec.Command("git", "-C", dir, "rev-parse", "--show-toplevel").Output()
+	top, err := exec.CommandContext(t.Context(), "git", "-C", dir, "rev-parse", "--show-toplevel").Output()
 	if err != nil {
 		t.Errorf("rev-parse in %s: %v", dir, err)
 		return
@@ -228,7 +260,7 @@ func assertToplevel(t *testing.T, dir string) {
 
 func git(t *testing.T, dir string, args ...string) {
 	t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("git %v: %v: %s", args, err, out)
 	}

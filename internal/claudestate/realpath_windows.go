@@ -28,10 +28,10 @@ func RealPath(path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("claudestate: opening %s: %w", path, err)
 	}
-	defer windows.CloseHandle(h)
+	defer func() { _ = windows.CloseHandle(h) }()
 
 	buf := make([]uint16, windows.MAX_LONG_PATH)
-	n, err := windows.GetFinalPathNameByHandle(h, &buf[0], uint32(len(buf)), 0)
+	n, err := windows.GetFinalPathNameByHandle(h, &buf[0], uint32(windows.MAX_LONG_PATH), 0)
 	if err != nil {
 		return "", fmt.Errorf("claudestate: resolving %s: %w", path, err)
 	}

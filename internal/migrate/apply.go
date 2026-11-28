@@ -8,7 +8,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -86,7 +85,7 @@ func Apply(opts ApplyOptions) (*Result, error) {
 		warnings, rbErr := rollback(j.dir, false)
 		a.res.Warnings = append(a.res.Warnings, warnings...)
 		if rbErr != nil {
-			return a.res, fmt.Errorf("%w; undoing it also failed, and the journal in %s says what is left: %v", runErr, j.dir, rbErr)
+			return a.res, fmt.Errorf("%w; undoing it also failed, and the journal in %s says what is left: %w", runErr, j.dir, rbErr)
 		}
 		return a.res, fmt.Errorf("%w (every step taken was undone)", runErr)
 	}
@@ -190,7 +189,9 @@ func (a *applier) mkdirParents(dir string) error {
 		if err := a.j.append(entry{Op: opMkdir, Path: missing[i]}); err != nil {
 			return err
 		}
-		if err := os.Mkdir(missing[i], 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+		// The folders that will hold the owner's projects, read like any
+		// source tree; the umask narrows the mode where that is wanted.
+		if err := os.Mkdir(missing[i], 0o755); err != nil && !errors.Is(err, fs.ErrExist) { //nolint:gosec // G301: see above
 			return fmt.Errorf("migrate: creating %s: %w", missing[i], err)
 		}
 	}
@@ -300,7 +301,7 @@ func (a *applier) repairWorktree(w Worktree) error {
 	if err := a.j.append(entry{Op: opGitRepair, Args: args, Undo: undo}); err != nil {
 		return err
 	}
-	if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+	if out, err := runGit(true, args...); err != nil {
 		a.res.Warnings = append(a.res.Warnings, fmt.Sprintf("git %s failed: %v: %s", strings.Join(args, " "), err, bytes.TrimSpace(out)))
 	}
 	return nil
@@ -383,12 +384,12 @@ func writeSynced(path string, data []byte, perm fs.FileMode) error {
 		return err
 	}
 	if _, err := f.Write(data); err != nil {
-		f.Close()
+		_ = f.Close() // the write error is the one to report
 		os.Remove(path)
 		return err
 	}
 	if err := f.Sync(); err != nil {
-		f.Close()
+		_ = f.Close()
 		os.Remove(path)
 		return err
 	}
@@ -405,7 +406,7 @@ func linkOrCopy(path, backup string) error {
 	if err != nil {
 		return err
 	}
-	defer src.Close()
+	defer func() { _ = src.Close() }() // read only
 	info, err := src.Stat()
 	if err != nil {
 		return err
@@ -415,11 +416,11 @@ func linkOrCopy(path, backup string) error {
 		return err
 	}
 	if _, err := io.Copy(dst, src); err != nil {
-		dst.Close()
+		_ = dst.Close() // the copy error is the one to report
 		return err
 	}
 	if err := dst.Sync(); err != nil {
-		dst.Close()
+		_ = dst.Close()
 		return err
 	}
 	if err := dst.Close(); err != nil {

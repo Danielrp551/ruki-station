@@ -217,6 +217,13 @@ func render(w io.Writer, p *migrate.Plan) {
 		}
 	}
 
+	if len(p.Busy) > 0 {
+		fmt.Fprintf(w, "\nOther processes working inside the folder, to close or move out of first: %d\n", len(p.Busy))
+		for _, b := range p.Busy {
+			fmt.Fprintf(w, "  pid %-6d %-20s in %s\n", b.PID, b.Name, b.Cwd)
+		}
+	}
+
 	fmt.Fprintf(w, "\nProject folders to rename: %d\n", len(p.KeyRenames))
 	for _, r := range p.KeyRenames {
 		fmt.Fprintf(w, "  %s\n    -> %s\n", r.OldKey, r.NewKey)

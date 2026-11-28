@@ -281,7 +281,7 @@ func CountStream(path, from string) (int, int64) {
 	if err != nil {
 		return 0, 0
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }() // read only
 
 	var needles [][]byte
 	longest := 0

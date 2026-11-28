@@ -185,12 +185,12 @@ func TestAClaimOrLeaveThatMatchesNothingIsAProblem(t *testing.T) {
 	mystery := pathspell.ProjectKey(f.from) + "-mystery"
 
 	p, err := Build(Options{Home: f.home, From: f.from, To: f.to,
-		Claim: []string{filepath.Join(f.from, "mistery")},
+		Claim: []string{filepath.Join(f.from, "not-a-real-folder")},
 		Leave: []string{mystery, "C--no-such-key"}})
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	if !anyContains(p.Problems, "mistery") || !anyContains(p.Problems, "C--no-such-key") {
+	if !anyContains(p.Problems, "not-a-real-folder") || !anyContains(p.Problems, "C--no-such-key") {
 		t.Errorf("Problems = %v, want one for the unmatched claim and one for the unmatched leave", p.Problems)
 	}
 	if _, err := Build(Options{Home: f.home, From: f.from, To: f.to, Claim: []string{filepath.Dir(f.from)}}); err == nil {

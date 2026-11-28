@@ -4,6 +4,7 @@ package claudestate
 
 import (
 	"errors"
+	"math"
 	"strconv"
 
 	"golang.org/x/sys/windows"
@@ -13,13 +14,16 @@ import (
 // procStart, a FILETIME in decimal. An empty procStart only checks that the
 // pid is running.
 func processMatches(pid int, procStart string) bool {
+	if pid <= 0 || pid > math.MaxUint32 {
+		return false // not a pid Windows can have handed out
+	}
 	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
 	if err != nil {
 		// No such process is the one answer that proves it is gone. Anything
 		// else, such as access denied, means it exists.
 		return !errors.Is(err, windows.ERROR_INVALID_PARAMETER)
 	}
-	defer windows.CloseHandle(h)
+	defer func() { _ = windows.CloseHandle(h) }()
 
 	var code uint32
 	if windows.GetExitCodeProcess(h, &code) == nil && code != uint32(windows.STATUS_PENDING) {

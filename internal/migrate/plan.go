@@ -21,13 +21,13 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/Danielrp551/ruki-station/internal/claudestate"
 	"github.com/Danielrp551/ruki-station/internal/pathspell"
+	"github.com/Danielrp551/ruki-station/internal/proc"
 )
 
 // Kinds of file a migration rewrites.
@@ -87,6 +87,11 @@ type Plan struct {
 	// folder under them would split their transcripts across two keys, so
 	// the move is refused until they are closed.
 	Live []claudestate.Session
+	// Busy are other processes working inside From, such as a shell or an
+	// editor. On Windows each holds a handle that stops the folder from being
+	// renamed, so the move is refused until they close or leave it.
+	// Processes started by a session in Live are listed there, not here.
+	Busy []proc.Process
 	// OtherTools are files of other AI tools that refer to From. They keep
 	// the path inside SQLite databases, where replacing bytes corrupts the
 	// file, so they are reported and not changed.
@@ -103,6 +108,9 @@ func (p *Plan) Ready() error {
 	switch {
 	case len(p.Live) > 0:
 		return fmt.Errorf("migrate: %d Claude Code sessions are running inside %s; close them first (they resume afterwards)", len(p.Live), p.From)
+	case len(p.Busy) > 0:
+		b := p.Busy[0]
+		return fmt.Errorf("migrate: %d processes are working inside %s and would stop the move; close them or change their directory. The first: pid %d (%s) in %s", len(p.Busy), p.From, b.PID, b.Name, b.Cwd)
 	case len(p.Problems) > 0:
 		return fmt.Errorf("migrate: the plan has %d unresolved problems, the first: %s", len(p.Problems), p.Problems[0])
 	}
@@ -166,6 +174,7 @@ func Build(opts Options) (*Plan, error) {
 			p.Live = append(p.Live, s)
 		}
 	}
+	p.planBusy()
 	p.Worktrees = findWorktrees(opts.From)
 	p.InsideTree, p.Unscanned, p.VirtualEnvs = scanInsideTree(opts.From)
 	classifyByRepo(opts.From, p.InsideTree)
@@ -264,6 +273,37 @@ func (p *Plan) planProjects(projects string, seenMemory map[string]bool, d *deci
 		}
 	}
 	return nil
+}
+
+// planBusy finds the processes working inside From, leaving out the live
+// sessions and everything they started (shells, MCP servers), which the owner
+// closes by closing the session.
+func (p *Plan) planBusy() {
+	procs, err := proc.WorkingIn(p.From)
+	if err != nil {
+		p.Warnings = append(p.Warnings, fmt.Sprintf("cannot tell which processes work inside the folder (%v); one that does makes the move fail, and the move then undoes itself", err))
+		return
+	}
+	owned := map[int]bool{}
+	for _, s := range p.Live {
+		owned[s.PID] = true
+	}
+	// Descendants are found by repeated passes, since a parent may come after
+	// its child in the list.
+	for changed := true; changed; {
+		changed = false
+		for _, pr := range procs {
+			if !owned[pr.PID] && owned[pr.PPID] {
+				owned[pr.PID] = true
+				changed = true
+			}
+		}
+	}
+	for _, pr := range procs {
+		if !owned[pr.PID] {
+			p.Busy = append(p.Busy, pr)
+		}
+	}
 }
 
 // decisions are the owner's answers to keys the plan cannot attribute, and
@@ -412,7 +452,7 @@ func firstCwd(path string) string {
 	if err != nil {
 		return ""
 	}
-	defer fh.Close()
+	defer func() { _ = fh.Close() }() // read only
 	r := bufio.NewReaderSize(fh, 1<<20)
 	for range 200 {
 		line, err := r.ReadBytes('\n')
@@ -552,7 +592,11 @@ func scanInsideTree(root string) (found []Rewrite, unscanned, venvs []string) {
 			unscanned = append(unscanned, path)
 			return nil
 		}
-		b, err := os.ReadFile(path)
+		// G122: a link swapped in after the walk could make this read another
+		// file of the same user, who is the one running the tool. Apply
+		// renames over the path, which replaces a link and never writes
+		// through it.
+		b, err := os.ReadFile(path) //nolint:gosec // G122: see above
 		if err != nil {
 			return nil //nolint:nilerr // unreadable files are skipped
 		}
@@ -635,7 +679,7 @@ func enclosingRepo(root, dir string) string {
 // set, which reports its files as untracked: the cautious reading, since the
 // owner is told to review untracked changes as well.
 func gitTracked(repo string) map[string]bool {
-	out, err := exec.Command("git", "-C", repo, "-c", "core.quotepath=off", "ls-files", "-z").Output()
+	out, err := runGit(false, "-C", repo, "-c", "core.quotepath=off", "ls-files", "-z")
 	set := map[string]bool{}
 	if err != nil {
 		return set

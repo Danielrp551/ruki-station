@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/Danielrp551/ruki-station/internal/claudestate"
+	"github.com/Danielrp551/ruki-station/internal/proc"
 )
 
 // Undo reverses a completed migration from its journal.
@@ -63,6 +63,12 @@ func Undo(home, journalDir string) ([]string, error) {
 			if c := filepath.Clean(s.Cwd); strings.EqualFold(c, moved) || within(c, moved) {
 				return nil, fmt.Errorf("migrate: Claude Code session %q (pid %d) is running in %s; close it first", s.Name, s.PID, c)
 			}
+		}
+		// Checked before anything is reversed: a process in the folder would
+		// stop it from moving back only after the files had been restored.
+		if busy, err := proc.WorkingIn(moved); err == nil && len(busy) > 0 {
+			b := busy[0]
+			return nil, fmt.Errorf("migrate: %d processes are working inside %s and would stop it from moving back; the first: pid %d (%s) in %s", len(busy), moved, b.PID, b.Name, b.Cwd)
 		}
 	}
 	return rollback(journalDir, true)
@@ -144,7 +150,7 @@ func rollback(dir string, _ bool) ([]string, error) {
 	}
 	// Worktrees are reconnected last, once their folders are back.
 	for _, args := range repairs {
-		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+		if out, err := runGit(true, args...); err != nil {
 			warnings = append(warnings, fmt.Sprintf("git %s failed: %v: %s", strings.Join(args, " "), err, bytes.TrimSpace(out)))
 		}
 	}
@@ -155,8 +161,8 @@ func rollback(dir string, _ bool) ([]string, error) {
 	if err != nil {
 		return warnings, err
 	}
-	defer j.close()
-	return warnings, j.append(entry{Op: opUndone, MTime: time.Now().UnixNano()})
+	err = j.append(entry{Op: opUndone, MTime: time.Now().UnixNano()})
+	return warnings, errors.Join(err, j.close())
 }
 
 func exists(path string) bool {
