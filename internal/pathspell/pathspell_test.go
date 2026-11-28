@@ -103,6 +103,37 @@ func TestAPathRightAfterAnEscapedNewlineIsRewritten(t *testing.T) {
 	}
 }
 
+// Claude Code writes an absolute path in a permission rule with two leading
+// slashes, Read(//c/Users/...). Found in a real migration, where a project's
+// settings.local.json kept its rules for the old folder. A run of slashes is
+// still part of a longer path when a name comes before it.
+func TestAPermissionRuleWithTwoLeadingSlashesIsRewritten(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ in, want string }{
+		{`Read(//c/Users/me/OneDrive/ACME/BILLING/REPOS/**)`, `Read(//c/src/acme/billing/**)`},
+		{`"Edit(//c/Users/me/OneDrive/ACME/BILLING/REPOS/x.md)"`, `"Edit(//c/src/acme/billing/x.md)"`},
+		{`Read(//mnt/c/Users/me/OneDrive/ACME/BILLING/REPOS/**)`, `Read(//mnt/c/src/acme/billing/**)`},
+		{`file:///c/Users/me/OneDrive/ACME/BILLING/REPOS/a`, `file:///c/src/acme/billing/a`},
+	} {
+		got, n := Rewrite(tc.in, oldRoot, newRoot)
+		if got != tc.want {
+			t.Errorf("Rewrite(%q)\n got %q\nwant %q", tc.in, got, tc.want)
+		}
+		if c := Count(tc.in, oldRoot).Total(); c != n.Total() || c != 1 {
+			t.Errorf("%q: Rewrite replaced %d, Count found %d, want 1 and 1", tc.in, n.Total(), c)
+		}
+	}
+	for _, in := range []string{
+		`/home/me//c/Users/me/OneDrive/ACME/BILLING/REPOS`,
+		`backup//mnt/c/Users/me/OneDrive/ACME/BILLING/REPOS`,
+	} {
+		if got, _ := Rewrite(in, oldRoot, newRoot); got != in {
+			t.Errorf("rewrote inside a longer path: %q became %q", in, got)
+		}
+	}
+}
+
 // Windows paths are case insensitive, and the same folder shows up as
 // c:\users\... in some files and C:\Users\... in others. This laptop's own
 // permission rules reference a project key with a lowercase drive letter.

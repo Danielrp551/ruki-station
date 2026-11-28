@@ -110,8 +110,9 @@ func Count(text, from string) Counts {
 // claimedByEarlier reports whether a match at start belongs to a spelling
 // that Rewrite processes first and would already have replaced. Only MSYS is
 // affected: /c/Users/... is the tail of /mnt/c/Users/..., which WSL claims.
-// The boundary rule already rejects a '/' before an MSYS match, so nothing
-// further is needed; the function exists to keep Count and Rewrite in step
+// The boundary rule already rejects an MSYS match with a name before it, and
+// the t of mnt is one, so nothing further is needed; the function exists to
+// keep Count and Rewrite in step
 // if another overlapping spelling is ever added.
 func claimedByEarlier(_ string, _, _ int, _ Spelling) bool { return false }
 
@@ -217,15 +218,19 @@ func startsAtBoundary(text string, i int, s Spelling) bool {
 	if afterEscape(text, i) {
 		return true
 	}
-	prev := text[i-1]
-	switch s {
-	case MSYS, WSL:
-		// A drive path written /c/... must not be the tail of /home/me/c/...
-		// or of /mnt/c/... (which WSL already claimed).
-		return !isNameByte(prev) && prev != '/'
-	default:
-		return !isNameByte(prev)
+	if s == MSYS || s == WSL {
+		// A drive path written /c/... is the tail of a longer path when a name
+		// comes right before it, as in /home/me/c/... or /mnt/c/... (which WSL
+		// already claimed). Slashes in front of it do not make it longer:
+		// Claude Code writes Read(//c/Users/...) and a URL file:///c/Users/...,
+		// unless a name comes before the slashes, as in /home/me//c/....
+		j := i
+		for j > 0 && text[j-1] == '/' {
+			j--
+		}
+		return j == 0 || !isNameByte(text[j-1]) || afterEscape(text, j)
 	}
+	return !isNameByte(text[i-1])
 }
 
 // afterEscape reports whether the text before i ends in a JSON escape whose
