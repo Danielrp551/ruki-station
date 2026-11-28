@@ -22,6 +22,7 @@ const usage = `ruki-station keeps an AI coding workstation portable across machi
 Usage:
   ruki-station migrate plan  --from <folder> --to <folder> [--claim <folder>] [--leave <key>] [--json]
   ruki-station migrate apply --from <folder> --to <folder> [--claim <folder>] [--leave <key>] --yes
+  ruki-station migrate sweep --from <old folder> --to <new folder> [--json] [--yes]
   ruki-station migrate undo  <journal folder> [--interrupted]
   ruki-station version
 
@@ -29,6 +30,9 @@ migrate moves a workspace folder and rewrites every Claude Code reference to
 it: project folders, transcripts, memory, settings and the projects' own
 files. plan only reads. apply keeps a journal and undoes itself if any step
 fails; undo reverses a finished migration while nothing has changed since.
+sweep finishes a migration that already happened, rewriting references to
+the old folder that are still there, such as those a running Claude Code
+wrote back; without --yes it only shows what it would rewrite.
 
 A project key with no transcript does not record its folder, so the plan
 will not guess and reports it. Settle it with --claim, naming the folder
@@ -56,6 +60,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 				return migratePlan(args[2:], stdout, stderr)
 			case "apply":
 				return migrateApply(args[2:], stdout, stderr)
+			case "sweep":
+				return migrateSweep(args[2:], stdout, stderr)
 			case "undo":
 				return migrateUndo(args[2:], stdout, stderr)
 			}
@@ -121,9 +127,13 @@ func migratePlan(args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	render(stdout, p)
+	render(stdout, p, moveHeader(p))
 	fmt.Fprintln(stdout, "\nNothing has been changed.")
 	return 0
+}
+
+func moveHeader(p *migrate.Plan) string {
+	return fmt.Sprintf("Plan: move %s\n            to %s", p.From, p.To)
 }
 
 func migrateApply(args []string, stdout, stderr io.Writer) int {
@@ -142,7 +152,7 @@ func migrateApply(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			return fail(stderr, err)
 		}
-		render(stdout, p)
+		render(stdout, p, moveHeader(p))
 		fmt.Fprintln(stdout, "\nNothing has been changed. Run again with --yes to apply this plan.")
 		return 0
 	}
@@ -170,6 +180,61 @@ func migrateApply(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "\nJournal: %s\n", res.Journal)
 	fmt.Fprintf(stdout, "The originals of the rewritten files take %.1f GB there until you delete it.\n", float64(res.BackupBytes)/1e9)
+	fmt.Fprintf(stdout, "To undo while nothing has changed: ruki-station migrate undo \"%s\"\n", res.Journal)
+	return 0
+}
+
+func migrateSweep(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("migrate sweep", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	opts := migrate.Options{}
+	fs.StringVar(&opts.From, "from", "", "where the folder was before it moved")
+	fs.StringVar(&opts.To, "to", "", "where it is now")
+	asJSON := fs.Bool("json", false, "print what would be rewritten as JSON")
+	yes := fs.Bool("yes", false, "rewrite; without it the sweep only shows what it would do")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	opts.Home = home
+	if !*yes {
+		p, err := migrate.BuildSweep(opts)
+		if err != nil {
+			return fail(stderr, err)
+		}
+		if *asJSON {
+			enc := json.NewEncoder(stdout)
+			enc.SetIndent("", "  ")
+			if err := enc.Encode(p); err != nil {
+				return fail(stderr, err)
+			}
+			return 0
+		}
+		render(stdout, p, fmt.Sprintf("Sweep: references to %s\n       left after it moved to %s", p.From, p.To))
+		fmt.Fprintln(stdout, "\nNothing has been changed. Run again with --yes to rewrite these.")
+		return 0
+	}
+	dir, err := stateDir()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	res, err := migrate.Sweep(migrate.ApplyOptions{Options: opts, StateDir: dir})
+	if res != nil {
+		for _, w := range res.Warnings {
+			fmt.Fprintln(stdout, "warning:", w)
+		}
+	}
+	if err != nil {
+		return fail(stderr, err)
+	}
+	fmt.Fprintf(stdout, "Rewrote %d references in %d files.\n", res.References, res.Rewritten)
+	for _, l := range res.Leftovers {
+		fmt.Fprintf(stdout, "still mentions the old folder (a running Claude Code wrote it back): %s\n", l)
+	}
+	fmt.Fprintf(stdout, "\nJournal: %s\n", res.Journal)
 	fmt.Fprintf(stdout, "To undo while nothing has changed: ruki-station migrate undo \"%s\"\n", res.Journal)
 	return 0
 }
@@ -206,8 +271,8 @@ func migrateUndo(args []string, stdout, stderr io.Writer) int {
 }
 
 // render prints a plan for a person to read before anything is applied.
-func render(w io.Writer, p *migrate.Plan) {
-	fmt.Fprintf(w, "Plan: move %s\n            to %s\n\n", p.From, p.To)
+func render(w io.Writer, p *migrate.Plan, header string) {
+	fmt.Fprintf(w, "%s\n\n", header)
 	fmt.Fprintf(w, "Claude Code profiles found: %d %v\n", len(p.Profiles), p.Profiles)
 
 	if len(p.Live) > 0 {

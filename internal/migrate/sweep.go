@@ -1,0 +1,109 @@
+package migrate
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/Danielrp551/ruki-station/internal/claudestate"
+	"github.com/Danielrp551/ruki-station/internal/pathspell"
+)
+
+// BuildSweep describes what is left to rewrite after a finished move from
+// opts.From to opts.To: references to the old folder in the moved projects'
+// Claude Code folders, in every profile's state, and in the files inside the
+// new folder. It changes nothing.
+//
+// The project folders are found under the new key and attributed by the
+// working directory their transcripts record, as Build does, so a sibling
+// whose key only shares the prefix is never swept.
+func BuildSweep(opts Options) (*Plan, error) {
+	for name, path := range map[string]string{"from": opts.From, "to": opts.To, "home": opts.Home} {
+		if !filepath.IsAbs(path) {
+			return nil, fmt.Errorf("migrate: %s must be an absolute path, got %q", name, path)
+		}
+	}
+	if _, err := os.Lstat(opts.From); err == nil {
+		return nil, fmt.Errorf("migrate: %s still exists; a sweep finishes a move that already happened, and apply makes one", opts.From)
+	}
+	if info, err := os.Stat(opts.To); err != nil || !info.IsDir() {
+		return nil, fmt.Errorf("migrate: %s is not a folder that exists; a sweep needs the folder at its new place", opts.To)
+	}
+	profiles, err := claudestate.Profiles(opts.Home)
+	if err != nil {
+		return nil, err
+	}
+
+	p := &Plan{From: opts.From, To: opts.To, sweep: true}
+	for _, pr := range profiles {
+		p.Profiles = append(p.Profiles, pr.Name)
+	}
+	toKey := pathspell.ProjectKey(opts.To)
+	seenMemory := map[string]bool{}
+	for _, projects := range claudestate.ProjectsDirs(profiles) {
+		entries, err := os.ReadDir(projects)
+		if err != nil {
+			return nil, fmt.Errorf("migrate: reading %s: %w", projects, err)
+		}
+		for _, e := range entries {
+			key := e.Name()
+			if !e.IsDir() || !strings.EqualFold(key, toKey) && !hasPrefixFold(key, toKey+"-") {
+				continue
+			}
+			dir := filepath.Join(projects, key)
+			cwd, err := recordedCwd(dir)
+			if err != nil {
+				return nil, err
+			}
+			ours := cwd != "" && (strings.EqualFold(cwd, opts.To) || within(cwd, opts.To)) ||
+				cwd == "" && strings.EqualFold(key, toKey)
+			if ours {
+				p.planKeyFiles(dir, seenMemory)
+			}
+		}
+	}
+	for _, pr := range profiles {
+		p.planProfileFiles(pr)
+	}
+	for _, s := range claudestate.LiveSessions(profiles) {
+		if c := filepath.Clean(s.Cwd); strings.EqualFold(c, opts.To) || within(c, opts.To) {
+			p.Live = append(p.Live, s)
+		}
+	}
+	p.InsideTree, p.Unscanned, p.VirtualEnvs = scanInsideTree(opts.To, opts.From)
+	classifyByRepo(opts.To, p.InsideTree)
+
+	sort.Slice(p.Rewrites, func(i, j int) bool { return p.Rewrites[i].Path < p.Rewrites[j].Path })
+	return p, nil
+}
+
+// runSweep rewrites the files of a sweep plan where they are. Nothing moves,
+// so the journal holds only rewrites, which Undo reverses like any other.
+func (a *applier) runSweep() error {
+	p := a.plan
+	planJSON, err := json.Marshal(struct {
+		From, To string
+		Sweep    bool
+	}{p.From, p.To, true})
+	if err != nil {
+		return err
+	}
+	if err := a.j.append(entry{Op: opPlan, Path: string(planJSON)}); err != nil {
+		return err
+	}
+	for _, r := range p.Rewrites {
+		if err := a.rewrite(r.Path); err != nil {
+			return err
+		}
+	}
+	for _, r := range p.InsideTree {
+		if err := a.rewrite(r.Path); err != nil {
+			return err
+		}
+	}
+	a.verify()
+	return a.j.append(entry{Op: opDone})
+}

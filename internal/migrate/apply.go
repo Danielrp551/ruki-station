@@ -52,6 +52,20 @@ var errInjected = errors.New("migrate: injected failure")
 //
 // If any step fails, every step already taken is undone before Apply returns.
 func Apply(opts ApplyOptions) (*Result, error) {
+	return execute(opts, Build, (*applier).run)
+}
+
+// Sweep finishes a move that already happened: it rewrites the references to
+// the old folder that are still there, because a running Claude Code wrote
+// its state back or because an earlier version did not recognise them. It
+// keeps a journal and undoes itself on failure exactly as Apply does.
+func Sweep(opts ApplyOptions) (*Result, error) {
+	return execute(opts, BuildSweep, (*applier).runSweep)
+}
+
+// execute holds what Apply and Sweep share: the lock, a fresh plan, the
+// checks before anything changes, the journal, and the rollback on failure.
+func execute(opts ApplyOptions, build func(Options) (*Plan, error), run func(*applier) error) (*Result, error) {
 	if !filepath.IsAbs(opts.StateDir) {
 		return nil, fmt.Errorf("migrate: the state folder must be an absolute path, got %q", opts.StateDir)
 	}
@@ -61,7 +75,7 @@ func Apply(opts ApplyOptions) (*Result, error) {
 	}
 	defer unlock()
 
-	p, err := Build(opts.Options)
+	p, err := build(opts.Options)
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +91,7 @@ func Apply(opts ApplyOptions) (*Result, error) {
 		return nil, err
 	}
 	a := &applier{opts: opts, plan: p, j: j, res: &Result{Journal: j.dir, Plan: p}}
-	runErr := a.run()
+	runErr := run(a)
 	if cerr := j.close(); runErr == nil && cerr != nil {
 		runErr = cerr
 	}

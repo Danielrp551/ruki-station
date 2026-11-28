@@ -101,13 +101,21 @@ type Plan struct {
 	// Problems are things the plan refused to decide. Apply refuses a plan
 	// that has any.
 	Problems []string
+
+	// sweep marks a plan for a move that already happened, whose sessions
+	// run in To rather than From.
+	sweep bool
 }
 
 // Ready reports whether the plan can be applied as it stands.
 func (p *Plan) Ready() error {
 	switch {
 	case len(p.Live) > 0:
-		return fmt.Errorf("migrate: %s running inside %s; close first (sessions resume afterwards)", count(len(p.Live), "Claude Code session", "Claude Code sessions"), p.From)
+		where := p.From
+		if p.sweep {
+			where = p.To
+		}
+		return fmt.Errorf("migrate: %s running inside %s; close first (sessions resume afterwards)", count(len(p.Live), "Claude Code session", "Claude Code sessions"), where)
 	case len(p.Busy) > 0:
 		b := p.Busy[0]
 		return fmt.Errorf("migrate: %s working inside %s would stop the move; close or move out of it first. The first: pid %d (%s) in %s", count(len(p.Busy), "process", "processes"), p.From, b.PID, b.Name, b.Cwd)
@@ -176,7 +184,7 @@ func Build(opts Options) (*Plan, error) {
 	}
 	p.planBusy()
 	p.Worktrees = findWorktrees(opts.From)
-	p.InsideTree, p.Unscanned, p.VirtualEnvs = scanInsideTree(opts.From)
+	p.InsideTree, p.Unscanned, p.VirtualEnvs = scanInsideTree(opts.From, opts.From)
 	classifyByRepo(opts.From, p.InsideTree)
 	p.OtherTools = scanOtherTools(opts.Home, opts.From)
 	p.checkDestinationUnused()
@@ -568,18 +576,20 @@ const maxInMemory = 256 << 20
 // KindProjectFile is a file of the projects themselves, inside the tree.
 const KindProjectFile = "project-file"
 
-// scanInsideTree finds project files inside root that mention root, the text
-// files too large to scan, and the Python virtual environments that record
-// root. A virtual environment is told by its pyvenv.cfg, not by its name, and
-// is never scanned for files to rewrite.
-func scanInsideTree(root string) (found []Rewrite, unscanned, venvs []string) {
+// scanInsideTree finds project files inside root that mention needle, the
+// text files too large to scan, and the Python virtual environments that
+// record needle. A plan looks for the folder itself, so both are the folder
+// being moved; a sweep walks the new folder looking for the old one. A virtual
+// environment is told by its pyvenv.cfg, not by its name, and is never
+// scanned for files to rewrite.
+func scanInsideTree(root, needle string) (found []Rewrite, unscanned, venvs []string) {
 	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil //nolint:nilerr // unreadable entries are skipped
 		}
 		if d.IsDir() {
 			if isVirtualEnv(path) {
-				if recordsPath(path, root) {
+				if recordsPath(path, needle) {
 					venvs = append(venvs, path)
 				}
 				return filepath.SkipDir
@@ -608,7 +618,7 @@ func scanInsideTree(root string) (found []Rewrite, unscanned, venvs []string) {
 		if err != nil {
 			return nil //nolint:nilerr // unreadable files are skipped
 		}
-		if counts := pathspell.Count(string(b), root); counts.Total() > 0 {
+		if counts := pathspell.Count(string(b), needle); counts.Total() > 0 {
 			found = append(found, Rewrite{Path: path, Kind: KindProjectFile, Bytes: info.Size(), Counts: counts})
 		}
 		return nil
