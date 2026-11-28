@@ -61,6 +61,7 @@ func BuildSweep(opts Options) (*Plan, error) {
 			ours := cwd != "" && (strings.EqualFold(cwd, opts.To) || within(cwd, opts.To)) ||
 				cwd == "" && strings.EqualFold(key, toKey)
 			if ours {
+				p.markOwn(dir)
 				p.planKeyFiles(dir, seenMemory)
 			}
 		}
@@ -68,6 +69,7 @@ func BuildSweep(opts Options) (*Plan, error) {
 	for _, pr := range profiles {
 		p.planProfileFiles(pr)
 	}
+	p.planOutside(profiles, seenMemory)
 	for _, s := range claudestate.LiveSessions(profiles) {
 		if c := filepath.Clean(s.Cwd); strings.EqualFold(c, opts.To) || within(c, opts.To) {
 			p.Live = append(p.Live, s)

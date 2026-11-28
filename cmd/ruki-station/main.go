@@ -285,7 +285,7 @@ func render(w io.Writer, p *migrate.Plan, header string) {
 	if len(p.Busy) > 0 {
 		fmt.Fprintf(w, "\nOther processes working inside the folder, to close or move out of first: %d\n", len(p.Busy))
 		for _, b := range p.Busy {
-			fmt.Fprintf(w, "  pid %-6d %-20s in %s\n", b.PID, b.Name, b.Cwd)
+			fmt.Fprintf(w, "  pid %-6d %-20s in %s\n      %s\n", b.PID, b.Name, b.Cwd, b.Advice())
 		}
 	}
 

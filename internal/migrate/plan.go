@@ -27,7 +27,6 @@ import (
 
 	"github.com/Danielrp551/ruki-station/internal/claudestate"
 	"github.com/Danielrp551/ruki-station/internal/pathspell"
-	"github.com/Danielrp551/ruki-station/internal/proc"
 )
 
 // Kinds of file a migration rewrites.
@@ -39,6 +38,12 @@ const (
 	KindSettings   = "settings"
 	KindHistory    = "history"
 	KindPlugins    = "plugins"
+	// KindOtherMemory is the memory of a project that is not moving but
+	// mentions the folder that is.
+	KindOtherMemory = "other-memory"
+	// KindInstructions is a profile's own CLAUDE.md, skills, agents,
+	// commands, output styles and hooks.
+	KindInstructions = "instructions"
 )
 
 // Options says what to move.
@@ -91,7 +96,7 @@ type Plan struct {
 	// editor. On Windows each holds a handle that stops the folder from being
 	// renamed, so the move is refused until they close or leave it.
 	// Processes started by a session in Live are listed there, not here.
-	Busy []proc.Process
+	Busy []Busy
 	// OtherTools are files of other AI tools that refer to From. They keep
 	// the path inside SQLite databases, where replacing bytes corrupts the
 	// file, so they are reported and not changed.
@@ -105,6 +110,16 @@ type Plan struct {
 	// sweep marks a plan for a move that already happened, whose sessions
 	// run in To rather than From.
 	sweep bool
+	// own holds the lowered paths of the project folders that belong to the
+	// move, so the search for references from outside leaves them out.
+	own map[string]bool
+}
+
+func (p *Plan) markOwn(dir string) {
+	if p.own == nil {
+		p.own = map[string]bool{}
+	}
+	p.own[strings.ToLower(filepath.Clean(dir))] = true
 }
 
 // Ready reports whether the plan can be applied as it stands.
@@ -118,7 +133,7 @@ func (p *Plan) Ready() error {
 		return fmt.Errorf("migrate: %s running inside %s; close first (sessions resume afterwards)", count(len(p.Live), "Claude Code session", "Claude Code sessions"), where)
 	case len(p.Busy) > 0:
 		b := p.Busy[0]
-		return fmt.Errorf("migrate: %s working inside %s would stop the move; close or move out of it first. The first: pid %d (%s) in %s", count(len(p.Busy), "process", "processes"), p.From, b.PID, b.Name, b.Cwd)
+		return fmt.Errorf("migrate: %s working inside %s would stop the move. The first: pid %d (%s) in %s: %s", count(len(p.Busy), "process", "processes"), p.From, b.PID, b.Name, b.Cwd, b.Advice())
 	case len(p.Problems) > 0:
 		return fmt.Errorf("migrate: the plan has %d unresolved problems, the first: %s", len(p.Problems), p.Problems[0])
 	}
@@ -177,6 +192,7 @@ func Build(opts Options) (*Plan, error) {
 	for _, pr := range profiles {
 		p.planProfileFiles(pr)
 	}
+	p.planOutside(profiles, seenMemory)
 	for _, s := range claudestate.LiveSessions(profiles) {
 		if c := filepath.Clean(s.Cwd); strings.EqualFold(c, p.From) || within(c, p.From) {
 			p.Live = append(p.Live, s)
@@ -246,8 +262,14 @@ func (p *Plan) planProjects(projects string, seenMemory map[string]bool, d *deci
 		if err != nil {
 			return err
 		}
+		inside := cwd != "" && (strings.EqualFold(cwd, p.From) || within(cwd, p.From))
+		if inside || cwd == "" {
+			// Moved, left on request, or refused: either way not a project
+			// whose memory merely mentions the folder.
+			p.markOwn(dir)
+		}
 		switch {
-		case cwd != "" && (strings.EqualFold(cwd, p.From) || within(cwd, p.From)):
+		case inside:
 			newPath := p.To + cwd[len(p.From):]
 			newKey := pathspell.ProjectKey(newPath)
 			if _, err := os.Stat(filepath.Join(projects, newKey)); err == nil {
@@ -295,7 +317,7 @@ func count(n int, one, many string) string {
 // sessions and everything they started (shells, MCP servers), which the owner
 // closes by closing the session.
 func (p *Plan) planBusy() {
-	procs, err := proc.WorkingIn(p.From)
+	busy, err := busyIn(p.From, nil)
 	if err != nil {
 		p.Warnings = append(p.Warnings, fmt.Sprintf("cannot tell which processes work inside the folder (%v); one that does makes the move fail, and the move then undoes itself", err))
 		return
@@ -308,16 +330,16 @@ func (p *Plan) planBusy() {
 	// its child in the list.
 	for changed := true; changed; {
 		changed = false
-		for _, pr := range procs {
-			if !owned[pr.PID] && owned[pr.PPID] {
-				owned[pr.PID] = true
+		for _, b := range busy {
+			if !owned[b.PID] && owned[b.PPID] {
+				owned[b.PID] = true
 				changed = true
 			}
 		}
 	}
-	for _, pr := range procs {
-		if !owned[pr.PID] {
-			p.Busy = append(p.Busy, pr)
+	for _, b := range busy {
+		if !owned[b.PID] {
+			p.Busy = append(p.Busy, b)
 		}
 	}
 }
@@ -384,7 +406,7 @@ func (d *decisions) unused() []string {
 func (p *Plan) planKeyFiles(dir string, seenMemory map[string]bool) {
 	memory := filepath.Join(dir, "memory")
 	if real, err := claudestate.RealPath(memory); err == nil && !strings.EqualFold(filepath.Clean(real), filepath.Clean(memory)) {
-		if k := strings.ToLower(real); !seenMemory[k] {
+		if k := strings.ToLower(filepath.Clean(real)); !seenMemory[k] {
 			seenMemory[k] = true
 			p.countTree(real, func(string) string { return KindMemory })
 		}

@@ -1,7 +1,10 @@
 package migrate
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,12 +19,92 @@ import (
 // have a process working in a folder of its choosing.
 const sleepEnv = "RUKI_MIGRATE_TEST_SLEEP"
 
+// A test binary started with launchEnv stands in for a terminal: it starts
+// itself again with planEnv, from a folder outside the move, and passes on
+// what that one prints. The one started with planEnv builds the plan the
+// variable holds and prints each busy process as "<pid> <launcher>", then
+// the plan's refusal.
+const (
+	launchEnv = "RUKI_MIGRATE_TEST_LAUNCH"
+	planEnv   = "RUKI_MIGRATE_TEST_PLAN"
+)
+
 func TestMain(m *testing.M) {
 	if os.Getenv(sleepEnv) != "" {
 		time.Sleep(time.Minute)
 		os.Exit(0)
 	}
+	if v := os.Getenv(launchEnv); v != "" {
+		os.Exit(launchPlan(v))
+	}
+	if v := os.Getenv(planEnv); v != "" {
+		os.Exit(printPlan(v))
+	}
 	os.Exit(m.Run())
+}
+
+func launchPlan(opts string) int {
+	self, err := os.Executable()
+	if err != nil {
+		return 1
+	}
+	cmd := exec.CommandContext(context.Background(), self)
+	cmd.Dir = os.TempDir()
+	cmd.Env = append(os.Environ(), launchEnv+"=", planEnv+"="+opts)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if cmd.Run() != nil {
+		return 1
+	}
+	return 0
+}
+
+func printPlan(opts string) int {
+	var o Options
+	if err := json.Unmarshal([]byte(opts), &o); err != nil {
+		fmt.Println("error:", err)
+		return 1
+	}
+	p, err := Build(o)
+	if err != nil {
+		fmt.Println("error:", err)
+		return 1
+	}
+	for _, b := range p.Busy {
+		fmt.Println(b.PID, b.Launcher)
+	}
+	fmt.Println("ready:", p.Ready())
+	return 0
+}
+
+// Twice in the first real migrations the process in the way was the terminal
+// the move was started from, and in PowerShell cd had not moved it out. The
+// refusal says so, instead of naming a pid the owner has to look up.
+func TestTheTerminalTheMoveRunsFromIsNamedAsSuch(t *testing.T) {
+	if _, err := proc.Ancestors(); errors.Is(err, proc.ErrUnsupported) {
+		t.Skip("this system cannot list process ancestry")
+	}
+	f := newApplyFixture(t)
+	opts, err := json.Marshal(Options{Home: f.home, From: f.from, To: f.to})
+	if err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminal := exec.CommandContext(t.Context(), self)
+	terminal.Dir = filepath.Join(f.from, "pipelines")
+	terminal.Env = append(os.Environ(), launchEnv+"="+string(opts))
+	out, err := terminal.Output()
+	if err != nil {
+		t.Fatalf("terminal: %v: %s", err, out)
+	}
+	if want := fmt.Sprintf("%d true", terminal.Process.Pid); !strings.Contains(string(out), want) {
+		t.Errorf("plan output:\n%s\nwant the terminal, pid %d, marked as the launcher", out, terminal.Process.Pid)
+	}
+	if !strings.Contains(string(out), "the terminal ruki-station runs in") {
+		t.Errorf("refusal:\n%s\nwant it to say the process is the terminal ruki-station runs in", out)
+	}
 }
 
 // A shell or an editor sitting in the folder stops Windows from renaming it,

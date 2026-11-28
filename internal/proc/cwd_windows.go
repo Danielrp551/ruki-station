@@ -28,18 +28,35 @@ func list() ([]Process, error) {
 	var e windows.ProcessEntry32
 	e.Size = uint32(unsafe.Sizeof(e))
 	for err = windows.Process32First(snap, &e); err == nil; err = windows.Process32Next(snap, &e) {
-		cwd, err := cwdOf(e.ProcessID)
-		if err != nil || cwd == "" {
-			continue // another user's, protected, or gone since the snapshot
-		}
+		// What cannot be read, another user's process, a protected one or
+		// one gone since the snapshot, stays empty.
+		cwd, _ := cwdOf(e.ProcessID)
 		out = append(out, Process{
-			PID:  int(e.ProcessID),
-			PPID: int(e.ParentProcessID),
-			Name: windows.UTF16ToString(e.ExeFile[:]),
-			Cwd:  cwd,
+			PID:     int(e.ProcessID),
+			PPID:    int(e.ParentProcessID),
+			Name:    windows.UTF16ToString(e.ExeFile[:]),
+			Cwd:     cwd,
+			Created: createdAt(e.ProcessID),
 		})
 	}
 	return out, nil
+}
+
+// createdAt is when a process was created, as a FILETIME, or 0 when it
+// cannot be read. Windows does not update a child's parent pid when the
+// parent exits, and pids are reused, so ancestry is only trusted while each
+// parent is older than its child.
+func createdAt(pid uint32) uint64 {
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return 0
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	var created, exited, kernel, user windows.Filetime
+	if windows.GetProcessTimes(h, &created, &exited, &kernel, &user) != nil {
+		return 0
+	}
+	return uint64(created.HighDateTime)<<32 | uint64(created.LowDateTime)
 }
 
 // cwdOf reads a process's current directory from its process parameters.

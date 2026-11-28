@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/Danielrp551/ruki-station/internal/claudestate"
-	"github.com/Danielrp551/ruki-station/internal/proc"
 )
 
 // Undo reverses a completed migration from its journal.
@@ -66,9 +65,9 @@ func Undo(home, journalDir string) ([]string, error) {
 		}
 		// Checked before anything is reversed: a process in the folder would
 		// stop it from moving back only after the files had been restored.
-		if busy, err := proc.WorkingIn(moved); err == nil && len(busy) > 0 {
+		if busy, err := busyIn(moved, nil); err == nil && len(busy) > 0 {
 			b := busy[0]
-			return nil, fmt.Errorf("migrate: %s working inside %s would stop it from moving back; the first: pid %d (%s) in %s", count(len(busy), "process", "processes"), moved, b.PID, b.Name, b.Cwd)
+			return nil, fmt.Errorf("migrate: %s working inside %s would stop it from moving back. The first: pid %d (%s) in %s: %s", count(len(busy), "process", "processes"), moved, b.PID, b.Name, b.Cwd, b.Advice())
 		}
 	}
 	return rollback(journalDir, true)
