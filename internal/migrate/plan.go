@@ -1,0 +1,614 @@
+// Package migrate moves a workspace folder to a new path without breaking
+// the Claude Code state that refers to it.
+//
+// Moving the folder is the easy part. Claude Code names each project's
+// session and memory folder after the project's absolute path, records that
+// path in every transcript line, in ~/.claude.json and in permission rules,
+// and git worktrees inside the folder record absolute paths of their own. A
+// move that leaves any of those behind makes old sessions unresumable and
+// memory unreachable, silently.
+//
+// Build only reads, and describes what a move would change. Applying it is a
+// separate step, so that the plan can be read, and refused, first.
+package migrate
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/Danielrp551/ruki-station/internal/claudestate"
+	"github.com/Danielrp551/ruki-station/internal/pathspell"
+)
+
+// Kinds of file a migration rewrites.
+const (
+	KindTranscript = "transcript"
+	KindToolResult = "tool-result"
+	KindMemory     = "memory"
+	KindState      = "state"
+	KindSettings   = "settings"
+	KindHistory    = "history"
+	KindPlugins    = "plugins"
+)
+
+// Options says what to move.
+type Options struct {
+	// Home is the user's home directory, where Claude Code profiles live.
+	Home string
+	// From is the workspace folder to move, an absolute path.
+	From string
+	// To is where it goes, an absolute path that does not exist yet.
+	To string
+}
+
+// Plan is what a move would change.
+type Plan struct {
+	From, To string
+	// Profiles are the Claude Code profiles found, by name.
+	Profiles []string
+	// KeyRenames are project folders to rename, in the projects folders the
+	// profiles use.
+	KeyRenames []KeyRename
+	// Rewrites are files that refer to From, with how many references each.
+	Rewrites []Rewrite
+	// Worktrees are git worktree links with an end inside From. Both ends
+	// record the other's absolute path, so each needs `git worktree repair`
+	// after the move.
+	Worktrees []Worktree
+	// InsideTree are files inside From that mention From: scripts, notes and
+	// settings of the projects themselves. They are rewritten at their new
+	// location. Those tracked by git show up afterwards as uncommitted
+	// changes, for their owner to review before committing.
+	InsideTree []Rewrite
+	// Unscanned are text files inside From too large to scan in memory.
+	Unscanned []string
+	// Live are Claude Code sessions running inside From right now. Moving the
+	// folder under them would split their transcripts across two keys, so
+	// the move is refused until they are closed.
+	Live []claudestate.Session
+	// OtherTools are files of other AI tools that refer to From. They keep
+	// the path inside SQLite databases, where replacing bytes corrupts the
+	// file, so they are reported and not changed.
+	OtherTools []Rewrite
+	// Warnings are worth reading but do not stop the move.
+	Warnings []string
+	// Problems are things the plan refused to decide. Apply refuses a plan
+	// that has any.
+	Problems []string
+}
+
+// Ready reports whether the plan can be applied as it stands.
+func (p *Plan) Ready() error {
+	switch {
+	case len(p.Live) > 0:
+		return fmt.Errorf("migrate: %d Claude Code sessions are running inside %s; close them first (they resume afterwards)", len(p.Live), p.From)
+	case len(p.Problems) > 0:
+		return fmt.Errorf("migrate: the plan has %d unresolved problems, the first: %s", len(p.Problems), p.Problems[0])
+	}
+	return nil
+}
+
+// KeyRename is one Claude Code project folder to rename.
+type KeyRename struct {
+	ProjectsDir string
+	OldKey      string
+	NewKey      string
+	// Cwd is the working directory the project's transcripts record, which is
+	// how the folder was attributed to the move.
+	Cwd string
+}
+
+// Rewrite is one file that refers to the folder being moved.
+type Rewrite struct {
+	Path   string
+	Kind   string
+	Bytes  int64
+	Counts pathspell.Counts
+	// Repo is the git repository a file inside the tree belongs to, if any,
+	// and Tracked whether git tracks it.
+	Repo    string `json:",omitempty"`
+	Tracked bool   `json:",omitempty"`
+	// Approx marks a count taken without path boundaries, for files only
+	// reported.
+	Approx bool `json:",omitempty"`
+}
+
+// Build describes what moving opts.From to opts.To would change. It does not
+// change anything.
+func Build(opts Options) (*Plan, error) {
+	if err := validate(opts); err != nil {
+		return nil, err
+	}
+	profiles, err := claudestate.Profiles(opts.Home)
+	if err != nil {
+		return nil, err
+	}
+
+	p := &Plan{From: opts.From, To: opts.To}
+	for _, pr := range profiles {
+		p.Profiles = append(p.Profiles, pr.Name)
+	}
+
+	seenMemory := map[string]bool{}
+	for _, projects := range claudestate.ProjectsDirs(profiles) {
+		if err := p.planProjects(projects, seenMemory); err != nil {
+			return nil, err
+		}
+	}
+	for _, pr := range profiles {
+		p.planProfileFiles(pr)
+	}
+	for _, s := range claudestate.LiveSessions(profiles) {
+		if c := filepath.Clean(s.Cwd); strings.EqualFold(c, p.From) || within(c, p.From) {
+			p.Live = append(p.Live, s)
+		}
+	}
+	p.Worktrees = findWorktrees(opts.From)
+	p.InsideTree, p.Unscanned = scanInsideTree(opts.From)
+	classifyByRepo(opts.From, p.InsideTree)
+	p.OtherTools = scanOtherTools(opts.Home, opts.From)
+	p.checkDestinationUnused()
+
+	sort.Slice(p.KeyRenames, func(i, j int) bool { return p.KeyRenames[i].OldKey < p.KeyRenames[j].OldKey })
+	sort.Slice(p.Rewrites, func(i, j int) bool { return p.Rewrites[i].Path < p.Rewrites[j].Path })
+	return p, nil
+}
+
+func validate(opts Options) error {
+	for name, path := range map[string]string{"from": opts.From, "to": opts.To, "home": opts.Home} {
+		if !filepath.IsAbs(path) {
+			return fmt.Errorf("migrate: %s must be an absolute path, got %q", name, path)
+		}
+	}
+	info, err := os.Stat(opts.From)
+	if err != nil || !info.IsDir() {
+		return fmt.Errorf("migrate: %s is not a folder that exists", opts.From)
+	}
+	if _, err := os.Stat(opts.To); err == nil {
+		return fmt.Errorf("migrate: %s already exists; the destination has to be new", opts.To)
+	}
+	if !strings.EqualFold(filepath.VolumeName(opts.From), filepath.VolumeName(opts.To)) {
+		return fmt.Errorf("migrate: %s and %s are on different volumes; a move between volumes is a copy, which this does not do", opts.From, opts.To)
+	}
+	if within(opts.To, opts.From) {
+		return fmt.Errorf("migrate: %s is inside %s", opts.To, opts.From)
+	}
+	for _, path := range []string{opts.From, opts.To} {
+		if pathspell.LongKey(path) {
+			return fmt.Errorf("migrate: the project key of %s is longer than 200 characters, and Claude Code shortens such keys in a way its documentation does not specify", path)
+		}
+	}
+	return nil
+}
+
+// planProjects attributes project folders to the move by the working
+// directory their transcripts record, never by the folder name alone. A key
+// is the path with separators turned into '-', so REPOS-old (a sibling) and
+// REPOS\old (a subfolder) have the same key prefix.
+func (p *Plan) planProjects(projects string, seenMemory map[string]bool) error {
+	fromKey := pathspell.ProjectKey(p.From)
+	entries, err := os.ReadDir(projects)
+	if err != nil {
+		return fmt.Errorf("migrate: reading %s: %w", projects, err)
+	}
+	for _, e := range entries {
+		key := e.Name()
+		if !e.IsDir() || !strings.EqualFold(key, fromKey) && !hasPrefixFold(key, fromKey+"-") {
+			continue
+		}
+		dir := filepath.Join(projects, key)
+		cwd, err := recordedCwd(dir)
+		if err != nil {
+			return err
+		}
+		switch {
+		case cwd != "" && (strings.EqualFold(cwd, p.From) || within(cwd, p.From)):
+			newPath := p.To + cwd[len(p.From):]
+			newKey := pathspell.ProjectKey(newPath)
+			if _, err := os.Stat(filepath.Join(projects, newKey)); err == nil {
+				p.Problems = append(p.Problems, fmt.Sprintf("%s cannot become %s: that project folder already exists", key, newKey))
+				continue
+			}
+			p.KeyRenames = append(p.KeyRenames, KeyRename{ProjectsDir: projects, OldKey: key, NewKey: newKey, Cwd: cwd})
+			p.planKeyFiles(dir, seenMemory)
+		case cwd != "":
+			// A sibling that only shares the prefix. Not ours.
+		case strings.EqualFold(key, fromKey):
+			// No transcript, but the name is exactly the workspace's.
+			p.KeyRenames = append(p.KeyRenames, KeyRename{ProjectsDir: projects, OldKey: key, NewKey: pathspell.ProjectKey(p.To), Cwd: p.From})
+			p.planKeyFiles(dir, seenMemory)
+		default:
+			p.Problems = append(p.Problems, fmt.Sprintf("%s has no transcript recording its folder, so it cannot be told whether it belongs to %s; left untouched", key, p.From))
+		}
+	}
+	return nil
+}
+
+// planKeyFiles counts references in a project folder's transcripts, tool
+// results and memory. Memory that is a junction to a shared folder is
+// counted once, at its real location.
+func (p *Plan) planKeyFiles(dir string, seenMemory map[string]bool) {
+	memory := filepath.Join(dir, "memory")
+	if real, err := claudestate.RealPath(memory); err == nil && !strings.EqualFold(filepath.Clean(real), filepath.Clean(memory)) {
+		if k := strings.ToLower(real); !seenMemory[k] {
+			seenMemory[k] = true
+			p.countTree(real, func(string) string { return KindMemory })
+		}
+	}
+	p.countTree(dir, func(path string) string {
+		rel, _ := filepath.Rel(dir, path)
+		switch {
+		case strings.HasPrefix(rel, "memory"+string(filepath.Separator)):
+			return KindMemory
+		case strings.HasSuffix(path, ".jsonl"):
+			return KindTranscript
+		default:
+			return KindToolResult
+		}
+	})
+}
+
+// countTree counts references in every text file under root, without
+// following junctions or links, which are counted where they point.
+func (p *Plan) countTree(root string, kind func(string) string) {
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil //nolint:nilerr // an unreadable entry is skipped, not fatal to planning
+		}
+		if d.Type()&fs.ModeSymlink != 0 || d.IsDir() && path != root && isLink(path) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() || !isText(path) {
+			return nil
+		}
+		p.countFile(path, kind(path))
+		return nil
+	})
+}
+
+func (p *Plan) countFile(path, kind string) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	if counts := pathspell.Count(string(b), p.From); counts.Total() > 0 {
+		p.Rewrites = append(p.Rewrites, Rewrite{Path: path, Kind: kind, Bytes: int64(len(b)), Counts: counts})
+	}
+}
+
+// planProfileFiles counts references in the files of a profile that refer to
+// projects by path. Machine identity in ~/.claude.json is never touched,
+// because the rewrite only replaces the moved folder's path.
+func (p *Plan) planProfileFiles(pr claudestate.Profile) {
+	p.countFile(pr.StateFile, KindState)
+	for _, name := range []string{"settings.json", "settings.local.json"} {
+		p.countFile(filepath.Join(pr.ConfigDir, name), KindSettings)
+	}
+	p.countFile(filepath.Join(pr.ConfigDir, "history.jsonl"), KindHistory)
+	for _, name := range []string{"installed_plugins.json", "known_marketplaces.json"} {
+		p.countFile(filepath.Join(pr.ConfigDir, "plugins", name), KindPlugins)
+	}
+}
+
+// recordedCwd returns the working directory recorded by the first transcript
+// line that has one, or "" when no transcript records it.
+func recordedCwd(dir string) (string, error) {
+	files, err := filepath.Glob(filepath.Join(dir, "*.jsonl"))
+	if err != nil {
+		return "", err
+	}
+	sort.Strings(files)
+	for _, f := range files {
+		if cwd := firstCwd(f); cwd != "" {
+			return filepath.Clean(cwd), nil
+		}
+	}
+	return "", nil
+}
+
+func firstCwd(path string) string {
+	fh, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer fh.Close()
+	r := bufio.NewReaderSize(fh, 1<<20)
+	for range 200 {
+		line, err := r.ReadBytes('\n')
+		if bytes.Contains(line, []byte(`"cwd"`)) {
+			var rec struct {
+				Cwd string `json:"cwd"`
+			}
+			if json.Unmarshal(line, &rec) == nil && rec.Cwd != "" {
+				return rec.Cwd
+			}
+		}
+		if errors.Is(err, io.EOF) || err != nil {
+			return ""
+		}
+	}
+	return ""
+}
+
+// Worktree is a link between a repository and one of its linked worktrees.
+type Worktree struct {
+	// CommonDir is the repository's git directory, usually <main>/.git.
+	CommonDir string
+	// Linked is the linked worktree's folder.
+	Linked string
+}
+
+// findWorktrees finds every worktree link with an end inside root: linked
+// worktrees inside it, whatever repository they belong to, and repositories
+// inside it whose linked worktrees live elsewhere.
+func findWorktrees(root string) []Worktree {
+	seen := map[string]bool{}
+	var out []Worktree
+	add := func(w Worktree) {
+		w.CommonDir, w.Linked = filepath.Clean(w.CommonDir), filepath.Clean(w.Linked)
+		if k := strings.ToLower(w.Linked); !seen[k] {
+			seen[k] = true
+			out = append(out, w)
+		}
+	}
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil //nolint:nilerr // unreadable folders are skipped
+		}
+		if d.Name() != ".git" {
+			if d.IsDir() && skipDir(d.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			// A repository: its linked worktrees, wherever they are.
+			admins, _ := filepath.Glob(filepath.Join(path, "worktrees", "*", "gitdir"))
+			for _, a := range admins {
+				if target := readPointer(a, ""); target != "" {
+					add(Worktree{CommonDir: path, Linked: filepath.Dir(target)})
+				}
+			}
+			return filepath.SkipDir
+		}
+		// A linked worktree: .git is a file naming its admin folder.
+		admin := readPointer(path, "gitdir:")
+		if admin == "" {
+			return nil
+		}
+		common := filepath.Join(admin, "..", "..")
+		if rel := readPointer(filepath.Join(admin, "commondir"), ""); rel != "" {
+			if filepath.IsAbs(rel) {
+				common = rel
+			} else {
+				common = filepath.Join(admin, rel)
+			}
+		}
+		add(Worktree{CommonDir: common, Linked: filepath.Dir(path)})
+		return nil
+	})
+	sort.Slice(out, func(i, j int) bool { return out[i].Linked < out[j].Linked })
+	return out
+}
+
+// readPointer reads a one-line file that holds a path, after an optional
+// prefix such as "gitdir:". Git writes these with forward slashes.
+func readPointer(path, prefix string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	line := strings.TrimSpace(string(b))
+	if prefix != "" {
+		if !strings.HasPrefix(line, prefix) {
+			return ""
+		}
+		line = strings.TrimSpace(line[len(prefix):])
+	}
+	if line == "" {
+		return ""
+	}
+	return filepath.Clean(filepath.FromSlash(line))
+}
+
+// maxInMemory is the largest file rewritten in memory. Rewriting holds the
+// file, a lowered copy and the result at once, so this bounds memory at about
+// a gigabyte. Larger text files are listed, never silently passed over.
+const maxInMemory = 256 << 20
+
+// KindProjectFile is a file of the projects themselves, inside the tree.
+const KindProjectFile = "project-file"
+
+// scanInsideTree finds project files inside root that mention root, and the
+// text files too large to scan.
+func scanInsideTree(root string) (found []Rewrite, unscanned []string) {
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil //nolint:nilerr // unreadable entries are skipped
+		}
+		if d.IsDir() {
+			if skipDir(d.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() || !isText(path) {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil //nolint:nilerr // vanished between listing and reading
+		}
+		if info.Size() > maxInMemory {
+			unscanned = append(unscanned, path)
+			return nil
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return nil //nolint:nilerr // unreadable files are skipped
+		}
+		if counts := pathspell.Count(string(b), root); counts.Total() > 0 {
+			found = append(found, Rewrite{Path: path, Kind: KindProjectFile, Bytes: info.Size(), Counts: counts})
+		}
+		return nil
+	})
+	return found, unscanned
+}
+
+// classifyByRepo records, for each file, the git repository that holds it and
+// whether git tracks it, so the owner knows which changes will show up in
+// `git status` after the move.
+func classifyByRepo(root string, files []Rewrite) {
+	tracked := map[string]map[string]bool{}
+	for i := range files {
+		repo := enclosingRepo(root, filepath.Dir(files[i].Path))
+		if repo == "" {
+			continue
+		}
+		files[i].Repo = repo
+		set, ok := tracked[repo]
+		if !ok {
+			set = gitTracked(repo)
+			tracked[repo] = set
+		}
+		rel, err := filepath.Rel(repo, files[i].Path)
+		if err == nil {
+			files[i].Tracked = set[strings.ToLower(filepath.ToSlash(rel))]
+		}
+	}
+}
+
+// enclosingRepo is the nearest folder from dir up to root that holds a .git
+// entry, a repository or a worktree.
+func enclosingRepo(root, dir string) string {
+	for {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			return dir
+		}
+		if strings.EqualFold(filepath.Clean(dir), filepath.Clean(root)) {
+			return ""
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir || !within(parent, root) && !strings.EqualFold(parent, root) {
+			return ""
+		}
+		dir = parent
+	}
+}
+
+// gitTracked lists the files git tracks in repo, lowered for comparison on a
+// case-insensitive file system. A repository git cannot read yields an empty
+// set, which reports its files as untracked: the cautious reading, since the
+// owner is told to review untracked changes as well.
+func gitTracked(repo string) map[string]bool {
+	out, err := exec.Command("git", "-C", repo, "-c", "core.quotepath=off", "ls-files", "-z").Output()
+	set := map[string]bool{}
+	if err != nil {
+		return set
+	}
+	for _, f := range bytes.Split(out, []byte{0}) {
+		if len(f) > 0 {
+			set[strings.ToLower(string(f))] = true
+		}
+	}
+	return set
+}
+
+// otherTools are the state folders of AI coding tools other than Claude Code,
+// relative to the home directory. Their references are reported so that the
+// owner knows what a move leaves behind; migrating them needs each tool's own
+// schema and is not done here.
+var otherTools = []struct{ name, dir string }{
+	{"codex", ".codex"},
+	{"opencode", filepath.Join(".local", "share", "opencode")},
+	{"opencode", filepath.Join(".config", "opencode")},
+}
+
+// scanOtherTools counts references to from in other tools' state. The counts
+// are taken by streaming, without path boundaries, because the largest of
+// these files are databases of gigabytes; they are marked approximate.
+func scanOtherTools(home, from string) []Rewrite {
+	var out []Rewrite
+	for _, t := range otherTools {
+		root := filepath.Join(home, t.dir)
+		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || !d.Type().IsRegular() {
+				return nil //nolint:nilerr // unreadable entries are skipped
+			}
+			n, size := pathspell.CountStream(path, from)
+			if n > 0 {
+				var c pathspell.Counts
+				c[pathspell.Windows] = n
+				out = append(out, Rewrite{Path: path, Kind: t.name, Bytes: size, Counts: c, Approx: true})
+			}
+			return nil
+		})
+	}
+	return out
+}
+
+// checkDestinationUnused warns when a file already refers to the
+// destination. In a state file it is a problem: ~/.claude.json keys projects
+// by path, and rewriting would leave two entries for one folder.
+func (p *Plan) checkDestinationUnused() {
+	for _, r := range p.Rewrites {
+		if r.Kind != KindState && r.Kind != KindSettings {
+			continue
+		}
+		b, err := os.ReadFile(r.Path)
+		if err != nil {
+			continue
+		}
+		if pathspell.Count(string(b), p.To).Total() > 0 {
+			p.Problems = append(p.Problems, fmt.Sprintf("%s already refers to %s; rewriting it would leave two entries for one folder", r.Path, p.To))
+		}
+	}
+}
+
+func skipDir(name string) bool {
+	switch name {
+	case ".git", "node_modules", ".venv", "venv", "__pycache__", ".next", "dist", "build", "target":
+		return true
+	}
+	return false
+}
+
+func isText(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".jsonl", ".json", ".md", ".txt", ".toml", ".yaml", ".yml", ".ps1", ".cmd", ".bat", ".sh", ".py", ".ts", ".js", ".mjs", ".sql", ".html", ".csv", ".ipynb":
+		return true
+	}
+	return false
+}
+
+// isLink reports whether path is a junction or a symbolic link.
+func isLink(path string) bool {
+	real, err := claudestate.RealPath(path)
+	return err == nil && !strings.EqualFold(filepath.Clean(real), filepath.Clean(path))
+}
+
+func within(path, dir string) bool {
+	rel, err := filepath.Rel(dir, path)
+	if err != nil {
+		return false
+	}
+	return rel != "." && !strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel) &&
+		hasPrefixFold(filepath.Clean(path), filepath.Clean(dir)+string(filepath.Separator))
+}
+
+func hasPrefixFold(s, prefix string) bool {
+	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
+}

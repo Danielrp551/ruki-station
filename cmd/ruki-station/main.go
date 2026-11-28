@@ -1,0 +1,291 @@
+// Command ruki-station keeps an AI coding workstation portable across machines.
+//
+// This file stays thin: parse the arguments and hand over.
+package main
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+
+	"github.com/Danielrp551/ruki-station/internal/migrate"
+)
+
+var version = "dev"
+
+const usage = `ruki-station keeps an AI coding workstation portable across machines.
+
+Usage:
+  ruki-station migrate plan  --from <folder> --to <folder> [--json]
+  ruki-station migrate apply --from <folder> --to <folder> --yes
+  ruki-station migrate undo  <journal folder> [--interrupted]
+  ruki-station version
+
+migrate moves a workspace folder and rewrites every Claude Code reference to
+it: project folders, transcripts, memory, settings and the projects' own
+files. plan only reads. apply keeps a journal and undoes itself if any step
+fails; undo reverses a finished migration while nothing has changed since.
+
+Environment:
+  RUKI_STATION_HOME  where journals are kept (default: ~/.ruki-station)
+`
+
+func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
+
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	switch args[0] {
+	case "version":
+		fmt.Fprintln(stdout, version)
+		return 0
+	case "migrate":
+		if len(args) > 1 {
+			switch args[1] {
+			case "plan":
+				return migratePlan(args[2:], stdout, stderr)
+			case "apply":
+				return migrateApply(args[2:], stdout, stderr)
+			case "undo":
+				return migrateUndo(args[2:], stdout, stderr)
+			}
+		}
+	}
+	fmt.Fprint(stderr, usage)
+	return 2
+}
+
+func fail(stderr io.Writer, err error) int {
+	fmt.Fprintln(stderr, "ruki-station:", err)
+	return 1
+}
+
+func stateDir() (string, error) {
+	if dir := os.Getenv("RUKI_STATION_HOME"); dir != "" {
+		return filepath.Join(dir, "migrations"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".ruki-station", "migrations"), nil
+}
+
+func moveFlags(name string, stderr io.Writer) (*flag.FlagSet, *string, *string) {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	from := fs.String("from", "", "the workspace folder to move")
+	to := fs.String("to", "", "where it goes; must not exist")
+	return fs, from, to
+}
+
+func migratePlan(args []string, stdout, stderr io.Writer) int {
+	fs, from, to := moveFlags("migrate plan", stderr)
+	asJSON := fs.Bool("json", false, "print the plan as JSON")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	p, err := migrate.Build(migrate.Options{Home: home, From: *from, To: *to})
+	if err != nil {
+		return fail(stderr, err)
+	}
+	if *asJSON {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(p); err != nil {
+			return fail(stderr, err)
+		}
+		return 0
+	}
+	render(stdout, p)
+	fmt.Fprintln(stdout, "\nNothing has been changed.")
+	return 0
+}
+
+func migrateApply(args []string, stdout, stderr io.Writer) int {
+	fs, from, to := moveFlags("migrate apply", stderr)
+	yes := fs.Bool("yes", false, "confirm; without it apply only shows the plan")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	if !*yes {
+		p, err := migrate.Build(migrate.Options{Home: home, From: *from, To: *to})
+		if err != nil {
+			return fail(stderr, err)
+		}
+		render(stdout, p)
+		fmt.Fprintln(stdout, "\nNothing has been changed. Run again with --yes to apply this plan.")
+		return 0
+	}
+	dir, err := stateDir()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	res, err := migrate.Apply(migrate.ApplyOptions{
+		Options:  migrate.Options{Home: home, From: *from, To: *to},
+		StateDir: dir,
+	})
+	if res != nil {
+		for _, w := range res.Warnings {
+			fmt.Fprintln(stdout, "warning:", w)
+		}
+	}
+	if err != nil {
+		return fail(stderr, err)
+	}
+	fmt.Fprintf(stdout, "Moved %s\n   to %s\n", res.Plan.From, res.Plan.To)
+	fmt.Fprintf(stdout, "Rewrote %d references in %d files; renamed %d project folders.\n",
+		res.References, res.Rewritten, len(res.Plan.KeyRenames))
+	for _, l := range res.Leftovers {
+		fmt.Fprintf(stdout, "still mentions the old folder (a running Claude Code wrote it back): %s\n", l)
+	}
+	fmt.Fprintf(stdout, "\nJournal: %s\n", res.Journal)
+	fmt.Fprintf(stdout, "The originals of the rewritten files take %.1f GB there until you delete it.\n", float64(res.BackupBytes)/1e9)
+	fmt.Fprintf(stdout, "To undo while nothing has changed: ruki-station migrate undo \"%s\"\n", res.Journal)
+	return 0
+}
+
+func migrateUndo(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("migrate undo", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	interrupted := fs.Bool("interrupted", false, "undo a migration whose process was killed before it finished")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() != 1 {
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	var warnings []string
+	if *interrupted {
+		warnings, err = migrate.UndoInterrupted(fs.Arg(0))
+	} else {
+		warnings, err = migrate.Undo(home, fs.Arg(0))
+	}
+	for _, w := range warnings {
+		fmt.Fprintln(stdout, "warning:", w)
+	}
+	if err != nil {
+		return fail(stderr, err)
+	}
+	fmt.Fprintln(stdout, "Undone.")
+	return 0
+}
+
+// render prints a plan for a person to read before anything is applied.
+func render(w io.Writer, p *migrate.Plan) {
+	fmt.Fprintf(w, "Plan: move %s\n            to %s\n\n", p.From, p.To)
+	fmt.Fprintf(w, "Claude Code profiles found: %d %v\n", len(p.Profiles), p.Profiles)
+
+	if len(p.Live) > 0 {
+		fmt.Fprintf(w, "\nClaude Code sessions running inside the folder, to close first: %d\n", len(p.Live))
+		for _, s := range p.Live {
+			fmt.Fprintf(w, "  pid %-6d %s\n", s.PID, s.Name)
+		}
+	}
+
+	fmt.Fprintf(w, "\nProject folders to rename: %d\n", len(p.KeyRenames))
+	for _, r := range p.KeyRenames {
+		fmt.Fprintf(w, "  %s\n    -> %s\n", r.OldKey, r.NewKey)
+	}
+
+	fmt.Fprintf(w, "\nClaude Code files to rewrite: %d\n", len(p.Rewrites))
+	byKind(w, p.Rewrites)
+
+	var tracked, untracked int
+	repos := map[string]int{}
+	for _, r := range p.InsideTree {
+		if r.Tracked {
+			tracked++
+			repos[r.Repo]++
+		} else {
+			untracked++
+		}
+	}
+	fmt.Fprintf(w, "\nProject files inside the folder to rewrite: %d (%d not tracked by git, %d tracked)\n", len(p.InsideTree), untracked, tracked)
+	if tracked > 0 {
+		fmt.Fprintln(w, "  Tracked files will show as uncommitted changes, to review with git diff:")
+		names := make([]string, 0, len(repos))
+		for r := range repos {
+			names = append(names, r)
+		}
+		sort.Strings(names)
+		for _, r := range names {
+			fmt.Fprintf(w, "  %5d  %s\n", repos[r], r)
+		}
+	}
+	if len(p.Unscanned) > 0 {
+		fmt.Fprintf(w, "\nText files too large to scan, left as they are: %d\n", len(p.Unscanned))
+		for _, u := range p.Unscanned {
+			fmt.Fprintf(w, "  %s\n", u)
+		}
+	}
+
+	fmt.Fprintf(w, "\nGit worktree links to repair: %d\n", len(p.Worktrees))
+	for _, wt := range p.Worktrees {
+		fmt.Fprintf(w, "  %s\n", wt.Linked)
+	}
+
+	if len(p.OtherTools) > 0 {
+		fmt.Fprintf(w, "\nOther tools that mention the folder, NOT migrated (their state is in SQLite):\n")
+		byKind(w, p.OtherTools)
+	}
+	for _, x := range p.Warnings {
+		fmt.Fprintf(w, "\nwarning: %s\n", x)
+	}
+	fmt.Fprintf(w, "\nProblems the plan refused to decide: %d\n", len(p.Problems))
+	for _, pr := range p.Problems {
+		fmt.Fprintf(w, "  %s\n", pr)
+	}
+}
+
+func byKind(w io.Writer, rs []migrate.Rewrite) {
+	type agg struct {
+		files, refs int
+		bytes       int64
+		approx      bool
+	}
+	kinds := map[string]*agg{}
+	for _, r := range rs {
+		a := kinds[r.Kind]
+		if a == nil {
+			a = &agg{}
+			kinds[r.Kind] = a
+		}
+		a.files++
+		a.refs += r.Counts.Total()
+		a.bytes += r.Bytes
+		a.approx = a.approx || r.Approx
+	}
+	names := make([]string, 0, len(kinds))
+	for k := range kinds {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	for _, k := range names {
+		a := kinds[k]
+		about := ""
+		if a.approx {
+			about = "~"
+		}
+		fmt.Fprintf(w, "  %-12s %6d files %9s%d references %10.1f MB\n", k, a.files, about, a.refs, float64(a.bytes)/1e6)
+	}
+}

@@ -1,0 +1,20 @@
+# Every text file in this repository is stored and checked out with LF endings.
+#
+# Not a style preference. Both machines this is developed on have
+# core.autocrlf=true, and the tests compare rewritten text byte for byte: a
+# checkout that turned LF into CRLF would make a test pass on one machine and
+# fail on the other, which is the worst kind of failure.
+* text=auto eol=lf
+
+*.go        text eol=lf diff=golang
+*.md        text eol=lf
+*.json      text eol=lf
+*.jsonl     text eol=lf
+*.yml       text eol=lf
+*.yaml      text eol=lf
+Makefile    text eol=lf
+
+*.png       binary
+*.jpg       binary
+*.gif       binary
+*.ico       binary
