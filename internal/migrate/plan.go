@@ -49,6 +49,12 @@ type Options struct {
 	From string
 	// To is where it goes, an absolute path that does not exist yet.
 	To string
+	// Claim names folders inside From whose project keys have no transcript
+	// to attribute them by. The owner vouches for them, and the key derived
+	// from each folder moves with it.
+	Claim []string
+	// Leave names project keys the owner chose not to move.
+	Leave []string
 }
 
 // Plan is what a move would change.
@@ -144,12 +150,14 @@ func Build(opts Options) (*Plan, error) {
 		p.Profiles = append(p.Profiles, pr.Name)
 	}
 
+	d := newDecisions(opts)
 	seenMemory := map[string]bool{}
 	for _, projects := range claudestate.ProjectsDirs(profiles) {
-		if err := p.planProjects(projects, seenMemory); err != nil {
+		if err := p.planProjects(projects, seenMemory, d); err != nil {
 			return nil, err
 		}
 	}
+	p.Problems = append(p.Problems, d.unused()...)
 	for _, pr := range profiles {
 		p.planProfileFiles(pr)
 	}
@@ -188,6 +196,11 @@ func validate(opts Options) error {
 	if within(opts.To, opts.From) {
 		return fmt.Errorf("migrate: %s is inside %s", opts.To, opts.From)
 	}
+	for _, c := range opts.Claim {
+		if !filepath.IsAbs(c) || !strings.EqualFold(filepath.Clean(c), filepath.Clean(opts.From)) && !within(c, opts.From) {
+			return fmt.Errorf("migrate: a claimed folder has to be an absolute path inside %s, got %q", opts.From, c)
+		}
+	}
 	for _, path := range []string{opts.From, opts.To} {
 		if pathspell.LongKey(path) {
 			return fmt.Errorf("migrate: the project key of %s is longer than 200 characters, and Claude Code shortens such keys in a way its documentation does not specify", path)
@@ -200,7 +213,7 @@ func validate(opts Options) error {
 // directory their transcripts record, never by the folder name alone. A key
 // is the path with separators turned into '-', so REPOS-old (a sibling) and
 // REPOS\old (a subfolder) have the same key prefix.
-func (p *Plan) planProjects(projects string, seenMemory map[string]bool) error {
+func (p *Plan) planProjects(projects string, seenMemory map[string]bool, d *decisions) error {
 	fromKey := pathspell.ProjectKey(p.From)
 	entries, err := os.ReadDir(projects)
 	if err != nil {
@@ -233,10 +246,80 @@ func (p *Plan) planProjects(projects string, seenMemory map[string]bool) error {
 			p.KeyRenames = append(p.KeyRenames, KeyRename{ProjectsDir: projects, OldKey: key, NewKey: pathspell.ProjectKey(p.To), Cwd: p.From})
 			p.planKeyFiles(dir, seenMemory)
 		default:
-			p.Problems = append(p.Problems, fmt.Sprintf("%s has no transcript recording its folder, so it cannot be told whether it belongs to %s; left untouched", key, p.From))
+			if folder, ok := d.claimed(key); ok {
+				newKey := pathspell.ProjectKey(p.To + folder[len(p.From):])
+				if _, err := os.Stat(filepath.Join(projects, newKey)); err == nil {
+					p.Problems = append(p.Problems, fmt.Sprintf("%s cannot become %s: that project folder already exists", key, newKey))
+					continue
+				}
+				p.KeyRenames = append(p.KeyRenames, KeyRename{ProjectsDir: projects, OldKey: key, NewKey: newKey, Cwd: folder})
+				p.planKeyFiles(dir, seenMemory)
+				continue
+			}
+			if d.left(key) {
+				p.Warnings = append(p.Warnings, fmt.Sprintf("%s is left untouched, as asked", key))
+				continue
+			}
+			p.Problems = append(p.Problems, fmt.Sprintf("%s has no transcript recording its folder, so it cannot be told whether it belongs to %s; left untouched. If it belongs to a folder inside, claim that folder with --claim; to move without it, --leave %s", key, p.From, key))
 		}
 	}
 	return nil
+}
+
+// decisions are the owner's answers to keys the plan cannot attribute, and
+// remember which were used so that one matching nothing is reported.
+type decisions struct {
+	claims map[string]string // lowered key -> claimed folder
+	leaves map[string]string // lowered key -> key as given
+	used   map[string]bool
+}
+
+func newDecisions(opts Options) *decisions {
+	d := &decisions{claims: map[string]string{}, leaves: map[string]string{}, used: map[string]bool{}}
+	for _, c := range opts.Claim {
+		c = filepath.Clean(c)
+		d.claims[strings.ToLower(pathspell.ProjectKey(c))] = c
+	}
+	for _, k := range opts.Leave {
+		d.leaves[strings.ToLower(k)] = k
+	}
+	return d
+}
+
+func (d *decisions) claimed(key string) (string, bool) {
+	k := strings.ToLower(key)
+	folder, ok := d.claims[k]
+	if ok {
+		d.used["claim:"+k] = true
+	}
+	return folder, ok
+}
+
+func (d *decisions) left(key string) bool {
+	k := strings.ToLower(key)
+	_, ok := d.leaves[k]
+	if ok {
+		d.used["leave:"+k] = true
+	}
+	return ok
+}
+
+// unused reports each claim and leave that matched no key without a
+// transcript, in a stable order.
+func (d *decisions) unused() []string {
+	var out []string
+	for k, folder := range d.claims {
+		if !d.used["claim:"+k] {
+			out = append(out, fmt.Sprintf("--claim %s matched no project folder that lacks a transcript", folder))
+		}
+	}
+	for k, key := range d.leaves {
+		if !d.used["leave:"+k] {
+			out = append(out, fmt.Sprintf("--leave %s matched no project folder that lacks a transcript", key))
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // planKeyFiles counts references in a project folder's transcripts, tool

@@ -138,6 +138,66 @@ func TestPlanCountsEveryReferenceItWouldRewrite(t *testing.T) {
 	}
 }
 
+// The owner can settle a key the plan cannot attribute: claim it by naming
+// its folder, from which the tool derives the key, or leave it on purpose.
+func TestTheOwnerSettlesAKeyByClaimingItsFolderOrLeavingIt(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	mystery := pathspell.ProjectKey(f.from) + "-mystery"
+
+	claimed, err := Build(Options{Home: f.home, From: f.from, To: f.to, Claim: []string{filepath.Join(f.from, "mystery")}})
+	if err != nil {
+		t.Fatalf("Build with a claim: %v", err)
+	}
+	want := pathspell.ProjectKey(filepath.Join(f.to, "mystery"))
+	found := false
+	for _, r := range claimed.KeyRenames {
+		if r.OldKey == mystery {
+			found = true
+			if r.NewKey != want {
+				t.Errorf("claimed %s -> %s, want %s", mystery, r.NewKey, want)
+			}
+		}
+	}
+	if !found || len(claimed.Problems) != 0 {
+		t.Errorf("claimed key renamed: %v; Problems = %v, want none", found, claimed.Problems)
+	}
+
+	left, err := Build(Options{Home: f.home, From: f.from, To: f.to, Leave: []string{mystery}})
+	if err != nil {
+		t.Fatalf("Build leaving a key: %v", err)
+	}
+	for _, r := range left.KeyRenames {
+		if r.OldKey == mystery {
+			t.Errorf("%s was renamed although the owner chose to leave it", mystery)
+		}
+	}
+	if len(left.Problems) != 0 || !anyContains(left.Warnings, mystery) {
+		t.Errorf("Problems = %v, want none; Warnings = %v, want one naming %s", left.Problems, left.Warnings, mystery)
+	}
+}
+
+// A claim or a leave that matches nothing is a typo or a stale belief, and
+// either way the owner has to hear about it rather than have it ignored.
+func TestAClaimOrLeaveThatMatchesNothingIsAProblem(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	mystery := pathspell.ProjectKey(f.from) + "-mystery"
+
+	p, err := Build(Options{Home: f.home, From: f.from, To: f.to,
+		Claim: []string{filepath.Join(f.from, "mistery")},
+		Leave: []string{mystery, "C--no-such-key"}})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if !anyContains(p.Problems, "mistery") || !anyContains(p.Problems, "C--no-such-key") {
+		t.Errorf("Problems = %v, want one for the unmatched claim and one for the unmatched leave", p.Problems)
+	}
+	if _, err := Build(Options{Home: f.home, From: f.from, To: f.to, Claim: []string{filepath.Dir(f.from)}}); err == nil {
+		t.Error("a claim outside the folder being moved was accepted")
+	}
+}
+
 // A Python virtual environment records its own absolute path, in pyvenv.cfg,
 // its activate scripts and its launchers, and Python does not support moving
 // one. The plan names each one that records the folder and never rewrites part

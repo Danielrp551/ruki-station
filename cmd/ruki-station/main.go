@@ -20,8 +20,8 @@ var version = "dev"
 const usage = `ruki-station keeps an AI coding workstation portable across machines.
 
 Usage:
-  ruki-station migrate plan  --from <folder> --to <folder> [--json]
-  ruki-station migrate apply --from <folder> --to <folder> --yes
+  ruki-station migrate plan  --from <folder> --to <folder> [--claim <folder>] [--leave <key>] [--json]
+  ruki-station migrate apply --from <folder> --to <folder> [--claim <folder>] [--leave <key>] --yes
   ruki-station migrate undo  <journal folder> [--interrupted]
   ruki-station version
 
@@ -29,6 +29,10 @@ migrate moves a workspace folder and rewrites every Claude Code reference to
 it: project folders, transcripts, memory, settings and the projects' own
 files. plan only reads. apply keeps a journal and undoes itself if any step
 fails; undo reverses a finished migration while nothing has changed since.
+
+A project key with no transcript does not record its folder, so the plan
+will not guess and reports it. Settle it with --claim, naming the folder
+inside --from it belongs to, or --leave, naming the key to keep in place.
 
 Environment:
   RUKI_STATION_HOME  where journals are kept (default: ~/.ruki-station)
@@ -77,16 +81,25 @@ func stateDir() (string, error) {
 	return filepath.Join(home, ".ruki-station", "migrations"), nil
 }
 
-func moveFlags(name string, stderr io.Writer) (*flag.FlagSet, *string, *string) {
+func moveFlags(name string, stderr io.Writer) (*flag.FlagSet, *migrate.Options) {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	from := fs.String("from", "", "the workspace folder to move")
-	to := fs.String("to", "", "where it goes; must not exist")
-	return fs, from, to
+	opts := &migrate.Options{}
+	fs.StringVar(&opts.From, "from", "", "the workspace folder to move")
+	fs.StringVar(&opts.To, "to", "", "where it goes; must not exist")
+	fs.Func("claim", "a folder inside --from whose project key has no transcript and belongs to it (repeatable)", func(s string) error {
+		opts.Claim = append(opts.Claim, s)
+		return nil
+	})
+	fs.Func("leave", "a project key without a transcript to leave where it is (repeatable)", func(s string) error {
+		opts.Leave = append(opts.Leave, s)
+		return nil
+	})
+	return fs, opts
 }
 
 func migratePlan(args []string, stdout, stderr io.Writer) int {
-	fs, from, to := moveFlags("migrate plan", stderr)
+	fs, opts := moveFlags("migrate plan", stderr)
 	asJSON := fs.Bool("json", false, "print the plan as JSON")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -95,7 +108,8 @@ func migratePlan(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
-	p, err := migrate.Build(migrate.Options{Home: home, From: *from, To: *to})
+	opts.Home = home
+	p, err := migrate.Build(*opts)
 	if err != nil {
 		return fail(stderr, err)
 	}
@@ -113,7 +127,7 @@ func migratePlan(args []string, stdout, stderr io.Writer) int {
 }
 
 func migrateApply(args []string, stdout, stderr io.Writer) int {
-	fs, from, to := moveFlags("migrate apply", stderr)
+	fs, opts := moveFlags("migrate apply", stderr)
 	yes := fs.Bool("yes", false, "confirm; without it apply only shows the plan")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -122,8 +136,9 @@ func migrateApply(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
+	opts.Home = home
 	if !*yes {
-		p, err := migrate.Build(migrate.Options{Home: home, From: *from, To: *to})
+		p, err := migrate.Build(*opts)
 		if err != nil {
 			return fail(stderr, err)
 		}
@@ -136,7 +151,7 @@ func migrateApply(args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 	res, err := migrate.Apply(migrate.ApplyOptions{
-		Options:  migrate.Options{Home: home, From: *from, To: *to},
+		Options:  *opts,
 		StateDir: dir,
 	})
 	if res != nil {
