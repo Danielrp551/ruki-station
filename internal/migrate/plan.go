@@ -107,10 +107,10 @@ type Plan struct {
 func (p *Plan) Ready() error {
 	switch {
 	case len(p.Live) > 0:
-		return fmt.Errorf("migrate: %d Claude Code sessions are running inside %s; close them first (they resume afterwards)", len(p.Live), p.From)
+		return fmt.Errorf("migrate: %s running inside %s; close first (sessions resume afterwards)", count(len(p.Live), "Claude Code session", "Claude Code sessions"), p.From)
 	case len(p.Busy) > 0:
 		b := p.Busy[0]
-		return fmt.Errorf("migrate: %d processes are working inside %s and would stop the move; close them or change their directory. The first: pid %d (%s) in %s", len(p.Busy), p.From, b.PID, b.Name, b.Cwd)
+		return fmt.Errorf("migrate: %s working inside %s would stop the move; close or move out of it first. The first: pid %d (%s) in %s", count(len(p.Busy), "process", "processes"), p.From, b.PID, b.Name, b.Cwd)
 	case len(p.Problems) > 0:
 		return fmt.Errorf("migrate: the plan has %d unresolved problems, the first: %s", len(p.Problems), p.Problems[0])
 	}
@@ -273,6 +273,14 @@ func (p *Plan) planProjects(projects string, seenMemory map[string]bool, d *deci
 		}
 	}
 	return nil
+}
+
+// count is n followed by the singular or the plural noun.
+func count(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %s", n, many)
 }
 
 // planBusy finds the processes working inside From, leaving out the live

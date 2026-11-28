@@ -68,7 +68,7 @@ func Undo(home, journalDir string) ([]string, error) {
 		// stop it from moving back only after the files had been restored.
 		if busy, err := proc.WorkingIn(moved); err == nil && len(busy) > 0 {
 			b := busy[0]
-			return nil, fmt.Errorf("migrate: %d processes are working inside %s and would stop it from moving back; the first: pid %d (%s) in %s", len(busy), moved, b.PID, b.Name, b.Cwd)
+			return nil, fmt.Errorf("migrate: %s working inside %s would stop it from moving back; the first: pid %d (%s) in %s", count(len(busy), "process", "processes"), moved, b.PID, b.Name, b.Cwd)
 		}
 	}
 	return rollback(journalDir, true)
