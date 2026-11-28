@@ -138,6 +138,34 @@ func TestPlanCountsEveryReferenceItWouldRewrite(t *testing.T) {
 	}
 }
 
+// A Python virtual environment records its own absolute path, in pyvenv.cfg,
+// its activate scripts and its launchers, and Python does not support moving
+// one. The plan names each one that records the folder and never rewrites part
+// of one, whatever it is called.
+func TestPlanReportsVirtualEnvironmentsAndLeavesThemWhole(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	env := filepath.Join(f.from, "pipelines", "env")
+	write(t, filepath.Join(env, "pyvenv.cfg"), "home = C:\\Python312\ncommand = C:\\Python312\\python.exe -m venv "+env+"\n")
+	write(t, filepath.Join(env, "Scripts", "activate.bat"), "set VIRTUAL_ENV="+env+"\n")
+	write(t, filepath.Join(env, "Lib", "site-packages", "x.pth"), env+"\n")
+	unrelated := filepath.Join(f.from, "tools-env")
+	write(t, filepath.Join(unrelated, "pyvenv.cfg"), "home = C:\\Python312\n")
+
+	p, err := Build(Options{Home: f.home, From: f.from, To: f.to})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if len(p.VirtualEnvs) != 1 || p.VirtualEnvs[0] != env {
+		t.Errorf("VirtualEnvs = %v, want only %s, the one that records the folder", p.VirtualEnvs, env)
+	}
+	for _, r := range p.InsideTree {
+		if within(r.Path, env) {
+			t.Errorf("%s would be rewritten, leaving the environment half moved", r.Path)
+		}
+	}
+}
+
 // Planning reads only. A plan that changed anything would make every later
 // guarantee about apply meaningless.
 func TestPlanChangesNothing(t *testing.T) {

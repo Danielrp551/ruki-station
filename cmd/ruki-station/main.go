@@ -239,6 +239,17 @@ func render(w io.Writer, p *migrate.Plan) {
 		}
 	}
 
+	if len(p.VirtualEnvs) > 0 {
+		fmt.Fprintf(w, "\nPython virtual environments that record the folder, left as they are: %d\n", len(p.VirtualEnvs))
+		fmt.Fprintln(w, "  Python cannot move them. Its python -m keeps working, but activate and")
+		fmt.Fprintln(w, "  launchers such as pip.exe keep the old path. After the move, recreate each:")
+		fmt.Fprintln(w, "  <env>\\Scripts\\python -m pip freeze > req.txt, delete <env>,")
+		fmt.Fprintln(w, "  python -m venv <env>, <env>\\Scripts\\python -m pip install -r req.txt")
+		for _, v := range p.VirtualEnvs {
+			fmt.Fprintf(w, "  %s\n", v)
+		}
+	}
+
 	fmt.Fprintf(w, "\nGit worktree links to repair: %d\n", len(p.Worktrees))
 	for _, wt := range p.Worktrees {
 		fmt.Fprintf(w, "  %s\n", wt.Linked)

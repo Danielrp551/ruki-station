@@ -72,6 +72,11 @@ type Plan struct {
 	InsideTree []Rewrite
 	// Unscanned are text files inside From too large to scan in memory.
 	Unscanned []string
+	// VirtualEnvs are Python virtual environments inside From that record
+	// their own path in it. Python does not support moving one: its activate
+	// scripts and its launchers (pip.exe and the like) keep the old path. They
+	// are left whole, never partly rewritten, for their owner to recreate.
+	VirtualEnvs []string
 	// Live are Claude Code sessions running inside From right now. Moving the
 	// folder under them would split their transcripts across two keys, so
 	// the move is refused until they are closed.
@@ -154,7 +159,7 @@ func Build(opts Options) (*Plan, error) {
 		}
 	}
 	p.Worktrees = findWorktrees(opts.From)
-	p.InsideTree, p.Unscanned = scanInsideTree(opts.From)
+	p.InsideTree, p.Unscanned, p.VirtualEnvs = scanInsideTree(opts.From)
 	classifyByRepo(opts.From, p.InsideTree)
 	p.OtherTools = scanOtherTools(opts.Home, opts.From)
 	p.checkDestinationUnused()
@@ -432,14 +437,22 @@ const maxInMemory = 256 << 20
 // KindProjectFile is a file of the projects themselves, inside the tree.
 const KindProjectFile = "project-file"
 
-// scanInsideTree finds project files inside root that mention root, and the
-// text files too large to scan.
-func scanInsideTree(root string) (found []Rewrite, unscanned []string) {
+// scanInsideTree finds project files inside root that mention root, the text
+// files too large to scan, and the Python virtual environments that record
+// root. A virtual environment is told by its pyvenv.cfg, not by its name, and
+// is never scanned for files to rewrite.
+func scanInsideTree(root string) (found []Rewrite, unscanned, venvs []string) {
 	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil //nolint:nilerr // unreadable entries are skipped
 		}
 		if d.IsDir() {
+			if isVirtualEnv(path) {
+				if recordsPath(path, root) {
+					venvs = append(venvs, path)
+				}
+				return filepath.SkipDir
+			}
 			if skipDir(d.Name()) {
 				return filepath.SkipDir
 			}
@@ -465,7 +478,32 @@ func scanInsideTree(root string) (found []Rewrite, unscanned []string) {
 		}
 		return nil
 	})
-	return found, unscanned
+	return found, unscanned, venvs
+}
+
+// isVirtualEnv reports whether dir is a Python virtual environment, which
+// PEP 405 marks with a pyvenv.cfg at its top.
+func isVirtualEnv(dir string) bool {
+	info, err := os.Stat(filepath.Join(dir, "pyvenv.cfg"))
+	return err == nil && info.Mode().IsRegular()
+}
+
+// recordsPath reports whether the virtual environment at dir records root in
+// the files that hold its location: pyvenv.cfg and the activate scripts of
+// Windows (Scripts) and POSIX (bin) layouts.
+func recordsPath(dir, root string) bool {
+	for _, name := range []string{
+		"pyvenv.cfg",
+		filepath.Join("Scripts", "activate"),
+		filepath.Join("Scripts", "activate.bat"),
+		filepath.Join("bin", "activate"),
+	} {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err == nil && pathspell.Count(string(b), root).Total() > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // classifyByRepo records, for each file, the git repository that holds it and
