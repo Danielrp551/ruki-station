@@ -13,7 +13,12 @@ func TestOnlyClaudeCodeOrWhatMayRunItIsASession(t *testing.T) {
 		{`C:\Users\me\.local\bin\claude.exe`, true},
 		{`C:\Users\me\.local\bin\CLAUDE.EXE`, true},
 		{"/usr/local/bin/claude", true},
-		{"/home/me/.local/share/claude/versions/claude-2.1.332", true},
+		// The native installer's layout: a process started through the
+		// ~/.local/bin/claude link reports the version file on Linux, as an
+		// independent review found on a real WSL install.
+		{"/home/me/.local/share/claude/versions/2.1.332", true},
+		{`C:\Users\me\.local\share\claude\versions\2.1.330`, true},
+		{"/opt/versions/2.1.332", false},
 		{`C:\Program Files\nodejs\node.exe`, true},
 		{"/opt/homebrew/bin/bun", true},
 		{"/usr/bin/deno", true},

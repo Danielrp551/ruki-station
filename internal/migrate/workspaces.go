@@ -153,6 +153,9 @@ func (p *Plan) plannedSet() map[string]bool {
 // state, and without entering the folder being moved, or, in a sweep, the
 // folder it moved to: both are scanned as the tree.
 func (p *Plan) walkReferences(root, kind string, planned map[string]bool) {
+	if p.inState(root) || p.inMove(root) {
+		return
+	}
 	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil //nolint:nilerr // an unreadable entry is skipped
@@ -169,14 +172,8 @@ func (p *Plan) walkReferences(root, kind string, planned map[string]bool) {
 			if path != root && (skipDir(d.Name()) || isLink(path)) {
 				return filepath.SkipDir
 			}
-			c := filepath.Clean(path)
-			if strings.EqualFold(c, p.From) || p.sweep && strings.EqualFold(c, p.To) {
+			if p.inMove(path) || p.inState(path) {
 				return filepath.SkipDir
-			}
-			for _, s := range p.stateDirs {
-				if strings.EqualFold(c, s) {
-					return filepath.SkipDir
-				}
 			}
 			return nil
 		}

@@ -119,6 +119,31 @@ func TestAMigrationStoppedAtAnyStepRollsBackExactly(t *testing.T) {
 	}
 }
 
+// A bug that panics in the middle of a migration must not leave the folder
+// moved and the rest half done. Found by an independent review, where a panic
+// in a rewrite left exactly that.
+func TestAMigrationThatPanicsAtAnyStepRollsBackExactly(t *testing.T) {
+	t.Parallel()
+	probe := newApplyFixture(t)
+	res, err := Apply(applyOpts(t, probe))
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	steps := len(res.Plan.Rewrites) + len(res.Plan.InsideTree) + len(res.Plan.KeyRenames) + len(res.Plan.Worktrees)
+	for k := 1; k <= steps; k++ {
+		f := newApplyFixture(t)
+		root := filepath.Dir(f.home)
+		before := snapshot(t, root)
+		opts := applyOpts(t, f)
+		opts.panicAt = k
+		_, err := Apply(opts)
+		if err == nil || !strings.Contains(err.Error(), "internal error") || !strings.Contains(err.Error(), "undone") {
+			t.Fatalf("step %d: Apply = %v, want the panic reported as undone", k, err)
+		}
+		assertSnapshot(t, root, before)
+	}
+}
+
 func TestApplyRefusesWhileASessionRunsInside(t *testing.T) {
 	t.Parallel()
 	f := newApplyFixture(t)

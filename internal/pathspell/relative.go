@@ -14,6 +14,10 @@ import "strings"
 // (~/, %USERPROFILE%\, $env:USERPROFILE\, $HOME/, ${HOME}/), or after nothing
 // that could make it part of another path. The same tail inside
 // C:\Users\someone-else\... is that other user's folder, and stays.
+//
+// A folder right below the home folder has a one-word tail, such as "work",
+// and a bare word is not a path: it is a mention only after an anchor, as in
+// ~/work.
 
 // anchors are the ways of naming the home folder before a path, lowered.
 var anchors = []string{"~", "%userprofile%", "$env:userprofile", "${home}", "$home"}
@@ -55,8 +59,14 @@ func rewriteRelative(text, tail, newTail, newAbs string, build bool) (string, in
 		start, end int
 		repl       string
 	}
+	// A tail of one name reads the same with either separator, so it is
+	// searched for once, and only after an anchor.
+	seps, single := []string{`\`, "/"}, !strings.ContainsAny(tail, `\/`)
+	if single {
+		seps = seps[:1]
+	}
 	var found []match
-	for _, sep := range []string{`\`, "/"} {
+	for _, sep := range seps {
 		needle := asciiLower(strings.NewReplacer(`\`, sep, "/", sep).Replace(tail))
 		for from := 0; ; {
 			i := strings.Index(lower[from:], needle)
@@ -68,19 +78,26 @@ func rewriteRelative(text, tail, newTail, newAbs string, build bool) (string, in
 			if !endsAtBoundary(text, end, Windows) {
 				continue
 			}
+			// A one-name tail holds no separator of its own, so the mention is
+			// written with whichever follows its anchor.
+			style := sep
 			anchorStart, anchored := anchorBefore(lower, start, sep)
-			if !anchored && !freeStart(text, start) {
+			if !anchored && single {
+				style = "/"
+				anchorStart, anchored = anchorBefore(lower, start, style)
+			}
+			if !anchored && (single || !freeStart(text, start)) {
 				continue
 			}
 			repl := ""
 			if build {
 				switch {
 				case newTail != "" && anchored:
-					repl = text[anchorStart:start] + spellWith(newTail, sep)
+					repl = text[anchorStart:start] + spellWith(newTail, style)
 				case newTail != "":
-					repl = spellWith(newTail, sep)
+					repl = spellWith(newTail, style)
 				default:
-					repl = spellWith(newAbs, sep)
+					repl = spellWith(newAbs, style)
 				}
 			}
 			if anchored {
@@ -93,19 +110,21 @@ func rewriteRelative(text, tail, newTail, newAbs string, build bool) (string, in
 	if len(found) == 0 || !build {
 		return text, len(found)
 	}
-	// Matches of the two separators cannot overlap: each needle holds only
-	// its own separator, and tail has at least one character between them.
-	sortMatches := func(a []match) {
-		for i := 1; i < len(a); i++ {
-			for j := i; j > 0 && a[j].start < a[j-1].start; j-- {
-				a[j], a[j-1] = a[j-1], a[j]
-			}
+	// Matches of the two separators cannot overlap, since a tail of several
+	// names holds a separator and each needle holds only its own; a match
+	// that overlaps an earlier one is still skipped, so that no input can
+	// make the text be cut out of order.
+	for i := 1; i < len(found); i++ {
+		for j := i; j > 0 && found[j].start < found[j-1].start; j-- {
+			found[j], found[j-1] = found[j-1], found[j]
 		}
 	}
-	sortMatches(found)
 	var b strings.Builder
 	last := 0
 	for _, m := range found {
+		if m.start < last {
+			continue
+		}
 		b.WriteString(text[last:m.start])
 		b.WriteString(m.repl)
 		last = m.end

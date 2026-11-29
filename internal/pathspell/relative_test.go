@@ -77,17 +77,20 @@ func FuzzRelativeCountAgreesAndRewriteIsIdempotent(f *testing.F) {
 	for _, s := range []string{
 		"en Documents/Projects/companies/x.", "~/Documents\\Projects\\companies", "%USERPROFILE%\\Documents\\Projects\\companies",
 		"C:\\Users\\me\\Documents\\Projects\\companies", "\xffDocuments/Projects/companies", "Documents/Projects/companies/Documents/Projects/companies",
+		"see work and ~/work ~\\work", "~/work/~/work",
 	} {
 		f.Add(s)
 	}
-	tail := `Documents\Projects\companies`
 	f.Fuzz(func(t *testing.T, in string) {
-		got, n := RewriteRelative(in, tail, "", `C:\src\personal\ventures`)
-		if c := CountRelative(in, tail); c != n {
-			t.Fatalf("CountRelative = %d, RewriteRelative replaced %d, in %q", c, n, in)
-		}
-		if again, m := RewriteRelative(got, tail, "", `C:\src\personal\ventures`); m != 0 || again != got {
-			t.Fatalf("a second rewrite replaced %d more in %q", m, got)
+		// Tails of several names and of one, the case a review found.
+		for _, tail := range []string{`Documents\Projects\companies`, "work"} {
+			got, n := RewriteRelative(in, tail, "", `C:\src\personal\ventures`)
+			if c := CountRelative(in, tail); c != n {
+				t.Fatalf("tail %q: CountRelative = %d, RewriteRelative replaced %d, in %q", tail, c, n, in)
+			}
+			if again, m := RewriteRelative(got, tail, "", `C:\src\personal\ventures`); m != 0 || again != got {
+				t.Fatalf("tail %q: a second rewrite replaced %d more in %q", tail, m, got)
+			}
 		}
 	})
 }
@@ -99,6 +102,31 @@ func TestANewPOSIXPathKeepsItsSlashes(t *testing.T) {
 	got, _ := RewriteRelative(`in Documents\Projects\companies\Lumen`, `Documents\Projects\companies`, "", "/srv/ventures")
 	if want := `in /srv/ventures\Lumen`; got != want {
 		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// A folder right below the home folder has a one-word tail. Found by an
+// independent review: the two separators made the same needle, every mention
+// was found twice, and the rewrite cut the text out of order and panicked.
+// And a bare "work" is a word, not a path: only an anchor makes it one.
+func TestAOneWordTailIsAMentionOnlyAfterAnAnchor(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		in, want string
+		n        int
+	}{
+		{"The work is done. See work/plan", "The work is done. See work/plan", 0},
+		{"see ~/work and ~\\work\\x", "see C:/src/work and C:\\src\\work\\x", 2},
+		{`cd %USERPROFILE%\work`, `cd C:\src\work`, 1},
+		{"workshop ~/workshop", "workshop ~/workshop", 0},
+	} {
+		got, n := RewriteRelative(tc.in, "work", "", `C:\src\work`)
+		if got != tc.want || n != tc.n {
+			t.Errorf("RewriteRelative(%q) = %q, %d; want %q, %d", tc.in, got, n, tc.want, tc.n)
+		}
+		if c := CountRelative(tc.in, "work"); c != n {
+			t.Errorf("%q: CountRelative = %d, RewriteRelative replaced %d", tc.in, c, n)
+		}
 	}
 }
 

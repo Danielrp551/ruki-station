@@ -120,7 +120,7 @@ func (p *Plan) planLaunchers(home string, given func() (map[string][]taskAction,
 			if pathspell.Count(a.Command+" "+a.Arguments+" "+a.WorkingDirectory, p.From).Total() > 0 {
 				t.NamesFolder = true
 			}
-			for _, dir := range scriptDirs(a) {
+			for _, dir := range p.scriptDirs(a, home) {
 				t.Files = append(t.Files, p.countScripts(dir, planned)...)
 			}
 		}
@@ -135,10 +135,14 @@ func (p *Plan) planLaunchers(home string, given func() (map[string][]taskAction,
 var pathInAction = regexp.MustCompile(`"([A-Za-z]:\\[^"]+)"|([A-Za-z]:\\[^\s"]+)`)
 
 // scriptDirs are the folders a task's action runs from: those of the files
-// its command and arguments name, and its working directory. The system's
-// own folders are left out: they hold the programs tasks start, such as
-// cmd.exe, not scripts of the owner's.
-func scriptDirs(a taskAction) []string {
+// its command and arguments name, and its working directory. Left out are
+// the system's own folders, which hold the programs tasks start, such as
+// cmd.exe; the home folder, the folders above it and the drive roots, which
+// hold a user's files rather than one task's scripts (an independent review
+// found a task running a script from the home folder making the plan rewrite
+// unrelated files there); Claude Code's state and the journals; and the
+// folder being moved, whose files are rewritten as the tree.
+func (p *Plan) scriptDirs(a taskAction, home string) []string {
 	var dirs []string
 	add := func(dir string) {
 		dir = filepath.Clean(dir)
@@ -146,6 +150,9 @@ func scriptDirs(a taskAction) []string {
 			if sys != "" && (strings.EqualFold(dir, sys) || within(dir, sys)) {
 				return
 			}
+		}
+		if filepath.Dir(dir) == dir || strings.EqualFold(dir, filepath.Clean(home)) || within(home, dir) || p.inState(dir) || p.inMove(dir) {
+			return
 		}
 		for _, d := range dirs {
 			if strings.EqualFold(d, dir) {
@@ -190,6 +197,12 @@ func (p *Plan) countScripts(dir string, planned map[string]bool) []string {
 			continue
 		}
 		planned[k] = true
+		if info, err := e.Info(); err == nil && info.Size() > maxInMemory {
+			if isText(path) {
+				p.Unscanned = append(p.Unscanned, path)
+			}
+			continue
+		}
 		before := len(p.Rewrites)
 		p.countFile(path, KindLauncher)
 		if len(p.Rewrites) > before {

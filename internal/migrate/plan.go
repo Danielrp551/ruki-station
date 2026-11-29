@@ -69,6 +69,11 @@ type Options struct {
 	// The others are cut out.
 	Keep []string
 
+	// Journals is the folder that holds migration journals. No walk ever
+	// enters it: a journal's backups are the originals undo puts back, and
+	// rewriting them would make undo restore the wrong content.
+	Journals string
+
 	// tasks, when set, stands in for the operating system's scheduler.
 	tasks func() (map[string][]taskAction, error)
 }
@@ -144,18 +149,60 @@ type Plan struct {
 	// state is planned by what knows its layout, and other projects'
 	// transcripts are history that is left alone.
 	stateDirs []string
+	// historyDirs are the projects folders and the journals: never entered
+	// even through a link from an instruction folder, which may otherwise
+	// lead into a profile's own shared folders.
+	historyDirs []string
 	// relTail is the folder's path below the home folder, empty when it is not
 	// inside it, and relNewTail the new one's, empty when that is not.
 	relTail, relNewTail string
 }
 
-func (p *Plan) setStateDirs(profiles []claudestate.Profile) {
+func (p *Plan) setStateDirs(profiles []claudestate.Profile, home, journals string) {
 	for _, pr := range profiles {
 		p.stateDirs = append(p.stateDirs, filepath.Clean(pr.ConfigDir))
 	}
-	for _, d := range claudestate.ProjectsDirs(profiles) {
-		p.stateDirs = append(p.stateDirs, filepath.Clean(d))
+	history := claudestate.ProjectsDirs(profiles)
+	history = append(history, filepath.Join(home, ".ruki-station"))
+	if journals != "" {
+		history = append(history, journals)
 	}
+	for _, d := range history {
+		p.historyDirs = append(p.historyDirs, filepath.Clean(d))
+	}
+	p.stateDirs = append(p.stateDirs, p.historyDirs...)
+}
+
+// inState reports whether dir is Claude Code's state or the journals, or
+// inside them.
+func (p *Plan) inState(dir string) bool {
+	return inAny(dir, p.stateDirs)
+}
+
+// inHistory reports whether dir is a projects folder or the journals, or
+// inside one.
+func (p *Plan) inHistory(dir string) bool {
+	return inAny(dir, p.historyDirs)
+}
+
+func inAny(dir string, roots []string) bool {
+	c := filepath.Clean(dir)
+	for _, r := range roots {
+		if strings.EqualFold(c, r) || within(c, r) {
+			return true
+		}
+	}
+	return false
+}
+
+// inMove reports whether dir is the folder being moved or inside it, or, in
+// a sweep, the folder it moved to: both are scanned as the tree.
+func (p *Plan) inMove(dir string) bool {
+	c := filepath.Clean(dir)
+	if strings.EqualFold(c, p.From) || within(c, p.From) {
+		return true
+	}
+	return p.sweep && (strings.EqualFold(c, p.To) || within(c, p.To))
 }
 
 func (p *Plan) markOwn(dir string) {
@@ -226,8 +273,9 @@ func Build(opts Options) (*Plan, error) {
 	for _, pr := range profiles {
 		p.Profiles = append(p.Profiles, pr.Name)
 	}
-	p.setStateDirs(profiles)
+	p.setStateDirs(profiles, opts.Home, opts.Journals)
 	p.setHome(opts.Home)
+	p.warnSiblings()
 
 	d := newDecisions(opts)
 	seenMemory := map[string]bool{}
@@ -852,4 +900,31 @@ func within(path, dir string) bool {
 
 func hasPrefixFold(s, prefix string) bool {
 	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
+}
+
+// warnSiblings warns about folders beside the one being moved whose names
+// continue its name past a character that is not a letter or a digit, such as
+// REPOS-old or REPOS_old next to REPOS. A project key turns every such
+// character into '-', so in the key form a mention of the sibling's project
+// folder reads exactly like a subfolder of the moved one, and is rewritten
+// as one. The paths themselves are told apart; only mentions of the keys are
+// at risk.
+func (p *Plan) warnSiblings() {
+	parent, name := filepath.Dir(p.From), filepath.Base(p.From)
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		n := e.Name()
+		if !e.IsDir() || len(n) <= len(name) || !strings.EqualFold(n[:len(name)], name) || isASCIIAlnum(n[len(name)]) {
+			continue
+		}
+		sib := filepath.Join(parent, n)
+		p.Warnings = append(p.Warnings, fmt.Sprintf("%s sits beside the folder and its project key, %s, starts like the key of a subfolder of it; a mention of that key in text is rewritten as if it were one", sib, pathspell.ProjectKey(sib)))
+	}
+}
+
+func isASCIIAlnum(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9'
 }

@@ -74,19 +74,43 @@ func (p *Plan) countInstructions(root string, seen map[string]bool) {
 			return nil
 		}
 		if d.IsDir() {
-			if path != root && skipDir(d.Name()) {
+			if path != root && (skipDir(d.Name()) || isVirtualEnv(path) || p.excludedFromInstructions(path)) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if d.Type().IsRegular() {
+		if d.Type().IsRegular() && d.Name() != ".git" {
 			if k := strings.ToLower(filepath.Clean(path)); !seen[k] {
 				seen[k] = true
+				if info, err := d.Info(); err == nil && info.Size() > maxInMemory {
+					if isText(path) {
+						p.Unscanned = append(p.Unscanned, path)
+					}
+					return nil
+				}
 				p.countFile(path, KindInstructions)
 			}
 		}
 		return nil
 	})
+}
+
+// excludedFromInstructions reports whether a folder reached from an
+// instruction folder is one the other parts of the plan own: the folder
+// being moved (rewritten as the tree), a whole profile, a projects folder,
+// or the journals. Found by an independent review: a link to a folder above
+// the moved one, or to a profile, would otherwise walk them as instructions.
+func (p *Plan) excludedFromInstructions(dir string) bool {
+	if p.inMove(dir) || p.inHistory(dir) {
+		return true
+	}
+	c := filepath.Clean(dir)
+	for _, s := range p.stateDirs {
+		if strings.EqualFold(c, s) {
+			return true
+		}
+	}
+	return false
 }
 
 // followLink counts what a link inside an instruction folder leads to.
@@ -97,6 +121,9 @@ func (p *Plan) followLink(path string, seen map[string]bool) {
 	}
 	if c := filepath.Clean(real); strings.EqualFold(c, p.From) || within(c, p.From) {
 		p.Warnings = append(p.Warnings, fmt.Sprintf("%s is a link into the folder being moved; after the move, point it to %s", path, mapPath(c, p.From, p.To)))
+		return
+	}
+	if p.excludedFromInstructions(real) {
 		return
 	}
 	real, ok := realOnce(real, seen)

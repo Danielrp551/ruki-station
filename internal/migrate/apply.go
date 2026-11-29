@@ -32,6 +32,9 @@ type ApplyOptions struct {
 	// runs. Tests use it to prove that a migration stopped after any step
 	// rolls back to exactly where it started.
 	failAt int
+	// panicAt, when positive, makes the n-th mutating step panic, for the
+	// same proof when the failure is a bug rather than an error.
+	panicAt int
 }
 
 // Result is what a migration did.
@@ -86,6 +89,9 @@ func execute(opts ApplyOptions, build func(Options) (*Plan, error), run func(*ap
 	}
 	defer unlock()
 
+	if opts.Journals == "" {
+		opts.Journals = opts.StateDir
+	}
 	p, err := build(opts.Options)
 	if err != nil {
 		return nil, err
@@ -102,7 +108,7 @@ func execute(opts ApplyOptions, build func(Options) (*Plan, error), run func(*ap
 		return nil, err
 	}
 	a := &applier{opts: opts, plan: p, j: j, res: &Result{Journal: j.dir, Plan: p}}
-	runErr := run(a)
+	runErr := runGuarded(a, run)
 	if cerr := j.close(); runErr == nil && cerr != nil {
 		runErr = cerr
 	}
@@ -132,7 +138,22 @@ func (a *applier) step() error {
 	if a.opts.failAt > 0 && a.steps == a.opts.failAt {
 		return errInjected
 	}
+	if a.opts.panicAt > 0 && a.steps == a.opts.panicAt {
+		panic("migrate: injected panic")
+	}
 	return nil
+}
+
+// runGuarded runs a migration's steps, turning a panic into an error, so that
+// a bug in any step rolls the migration back like any failure instead of
+// leaving the folder moved and the rest half done.
+func runGuarded(a *applier, run func(*applier) error) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("migrate: internal error: %v", r)
+		}
+	}()
+	return run(a)
 }
 
 func (a *applier) run() error {

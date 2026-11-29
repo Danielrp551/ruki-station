@@ -60,8 +60,8 @@ worktrees are repaired at both ends with `git worktree repair`.
 
 Text is told from binary by content. Every spelling of the path is handled:
 `C:\x`, `C:\\x` inside JSON, `C:/x`, `/c/x` from Git Bash, `/mnt/c/x` from WSL,
-and the project key form `C--x`, each only at a path boundary, so that
-`REPOS-old` and `REPOSITORIES` are left alone.
+and the project key form `C--x`, each only at a path boundary, so that the
+paths of `REPOS-old` and `REPOSITORIES` are left alone.
 
 **What it reports and leaves for you**, each with the reason and what to do:
 
@@ -170,6 +170,11 @@ three. Scheduled tasks are only read on Windows.
 - Project keys longer than 200 characters are refused, because Claude Code
   shortens them in a way its documentation does not specify.
 - Moves stay on one volume; a move across volumes would be a copy.
+- In a project key every character that is not a letter or a digit becomes
+  `-`, so the key of a sibling such as `REPOS-old` reads like that of a
+  subfolder `REPOS\old`. A mention of such a sibling's key in text is
+  rewritten as if it were inside the moved folder; the plan warns when a
+  sibling like that exists.
 
 ## What comes next
 

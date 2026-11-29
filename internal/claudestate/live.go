@@ -79,7 +79,9 @@ func LiveSessions(profiles []Profile) []Session {
 var jsRuntimes = map[string]bool{"node": true, "bun": true, "deno": true}
 
 // MayBeClaudeCode reports whether a process running program can be a Claude
-// Code session: its own binary, named claude (or claude-something), a
+// Code session: its own binary, named claude (or claude-something), a version
+// of it as the native installer keeps them (.../claude/versions/2.1.332, which
+// is what a process started through the claude link reports on Linux), a
 // JavaScript runtime that may be running it, or a program that could not be
 // read, which is given the benefit of the doubt.
 func MayBeClaudeCode(program string) bool {
@@ -88,7 +90,13 @@ func MayBeClaudeCode(program string) bool {
 	}
 	// Either separator, since a registration read on one system may name a
 	// program of another.
-	name := program[strings.LastIndexAny(program, `\/`)+1:]
-	name = strings.TrimSuffix(strings.ToLower(name), ".exe")
+	parts := strings.FieldsFunc(strings.ToLower(program), func(r rune) bool { return r == '\\' || r == '/' })
+	if len(parts) == 0 {
+		return true
+	}
+	name := strings.TrimSuffix(parts[len(parts)-1], ".exe")
+	if n := len(parts); n >= 3 && parts[n-2] == "versions" && parts[n-3] == "claude" {
+		return true
+	}
 	return name == "claude" || strings.HasPrefix(name, "claude-") || jsRuntimes[name]
 }

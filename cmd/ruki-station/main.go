@@ -145,6 +145,9 @@ func migratePlan(args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 	opts.Home = home
+	if dir, err := stateDir(); err == nil {
+		opts.Journals = dir
+	}
 	p, err := migrate.Build(*opts)
 	if err != nil {
 		return fail(stderr, err)
@@ -178,6 +181,9 @@ func migrateApply(args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 	opts.Home = home
+	if dir, err := stateDir(); err == nil {
+		opts.Journals = dir
+	}
 	if !*yes {
 		p, err := migrate.Build(*opts)
 		if err != nil {
@@ -261,6 +267,9 @@ func migrateSweep(args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 	opts.Home = home
+	if dir, err := stateDir(); err == nil {
+		opts.Journals = dir
+	}
 	if !*yes {
 		p, err := migrate.BuildSweep(opts)
 		if err != nil {

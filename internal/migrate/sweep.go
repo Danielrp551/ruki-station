@@ -44,7 +44,7 @@ func BuildSweep(opts Options) (*Plan, error) {
 	for _, pr := range profiles {
 		p.Profiles = append(p.Profiles, pr.Name)
 	}
-	p.setStateDirs(profiles)
+	p.setStateDirs(profiles, opts.Home, opts.Journals)
 	p.setHome(opts.Home)
 	toKey := pathspell.ProjectKey(opts.To)
 	seenMemory := map[string]bool{}
