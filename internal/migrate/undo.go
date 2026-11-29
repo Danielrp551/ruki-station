@@ -38,11 +38,11 @@ func Undo(home, journalDir string) ([]string, error) {
 	}
 
 	var changed []string
-	var moved string
+	var moved, movedFrom string
 	for _, e := range entries {
 		switch e.Op {
 		case opMove:
-			moved = e.To
+			moved, movedFrom = e.To, e.From
 		case opRewritten:
 			info, err := os.Stat(e.Final)
 			if err != nil || info.Size() != e.Size || info.ModTime().UnixNano() != e.MTime {
@@ -54,6 +54,9 @@ func Undo(home, journalDir string) ([]string, error) {
 		return nil, fmt.Errorf("migrate: %d files changed after the migration, and undoing would lose those changes; the first is %s", len(changed), changed[0])
 	}
 	if moved != "" {
+		if later := laterMovesOverlapping(journalDir, movedFrom, moved); len(later) > 0 {
+			return nil, fmt.Errorf("migrate: a later migration moved a folder inside %s or %s, and undoing this one first would carry it along; undo %s first", movedFrom, moved, later[len(later)-1])
+		}
 		profiles, err := claudestate.Profiles(home)
 		if err != nil {
 			return nil, err
