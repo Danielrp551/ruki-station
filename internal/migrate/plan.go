@@ -454,8 +454,11 @@ func (p *Plan) countTree(root string, kind func(string) string) {
 }
 
 func (p *Plan) countFile(path, kind string) {
-	b, err := os.ReadFile(path)
-	if err != nil {
+	if !isText(path) {
+		return
+	}
+	b, ok := readText(path)
+	if !ok {
 		return
 	}
 	if counts := pathspell.Count(string(b), p.From); counts.Total() > 0 {
@@ -629,7 +632,10 @@ func scanInsideTree(root, needle string) (found []Rewrite, unscanned, venvs []st
 			}
 			return nil
 		}
-		if !d.Type().IsRegular() || !isText(path) {
+		// A .git file is a linked worktree's pointer to its repository. Git
+		// rewrites it when the worktree is repaired, which keeps both ends of
+		// the link in step; rewriting it here as well would be a second writer.
+		if !d.Type().IsRegular() || d.Name() == ".git" || !isText(path) {
 			return nil
 		}
 		info, err := d.Info()
@@ -644,9 +650,9 @@ func scanInsideTree(root, needle string) (found []Rewrite, unscanned, venvs []st
 		// file of the same user, who is the one running the tool. Apply
 		// renames over the path, which replaces a link and never writes
 		// through it.
-		b, err := os.ReadFile(path) //nolint:gosec // G122: see above
-		if err != nil {
-			return nil //nolint:nilerr // unreadable files are skipped
+		b, ok := readText(path)
+		if !ok {
+			return nil // unreadable, or binary past its first bytes
 		}
 		if counts := pathspell.Count(string(b), needle); counts.Total() > 0 {
 			found = append(found, Rewrite{Path: path, Kind: KindProjectFile, Bytes: info.Size(), Counts: counts})
@@ -794,22 +800,6 @@ func (p *Plan) checkDestinationUnused() {
 			p.Problems = append(p.Problems, fmt.Sprintf("%s already refers to %s; rewriting it would leave two entries for one folder", r.Path, p.To))
 		}
 	}
-}
-
-func skipDir(name string) bool {
-	switch name {
-	case ".git", "node_modules", ".venv", "venv", "__pycache__", ".next", "dist", "build", "target":
-		return true
-	}
-	return false
-}
-
-func isText(path string) bool {
-	switch strings.ToLower(filepath.Ext(path)) {
-	case ".jsonl", ".json", ".md", ".txt", ".toml", ".yaml", ".yml", ".ps1", ".cmd", ".bat", ".sh", ".py", ".ts", ".js", ".mjs", ".sql", ".html", ".csv", ".ipynb":
-		return true
-	}
-	return false
 }
 
 // isLink reports whether path is a junction or a symbolic link.
