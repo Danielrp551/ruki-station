@@ -67,6 +67,10 @@ func TestTwoSpellingsOfTheOldFolderNeedTheOwnerToKeepOne(t *testing.T) {
 	if !anyContains(p.Problems, upper) || !anyContains(p.Problems, lower) || !anyContains(p.Problems, "--keep-entry") {
 		t.Fatalf("Problems = %v, want one naming both entries and --keep-entry", p.Problems)
 	}
+	// What tells them apart is shown, though every key holds a drive colon.
+	if !anyContains(p.Problems, "trusted, 2 allowed tools") || !anyContains(p.Problems, "not trusted, 0 allowed tools") {
+		t.Errorf("Problems = %v, want each entry described", p.Problems)
+	}
 	if p.Ready() == nil {
 		t.Fatal("a plan with an unsettled collision is ready to apply")
 	}

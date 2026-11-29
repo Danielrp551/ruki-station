@@ -15,10 +15,10 @@ import (
 // cut out here, byte for byte, so the rest of the file is exactly as it was.
 
 // jsonMember is one member of a JSON object: Start is the opening quote of its
-// key and End the byte after its value.
+// key, Value the first byte of its value and End the byte after it.
 type jsonMember struct {
-	Key        string
-	Start, End int
+	Key               string
+	Start, Value, End int
 }
 
 var errNotObject = errors.New("migrate: not a JSON object")
@@ -50,11 +50,12 @@ func objectMembers(data []byte, start int) ([]jsonMember, error) {
 		if j >= len(data) || data[j] != ':' {
 			return nil, fmt.Errorf("migrate: expected ':' at byte %d", j)
 		}
-		valueEnd, err := valueEnd(data, skipSpace(data, j+1))
+		value := skipSpace(data, j+1)
+		valueEnd, err := valueEnd(data, value)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, jsonMember{Key: key, Start: i, End: valueEnd})
+		out = append(out, jsonMember{Key: key, Start: i, Value: value, End: valueEnd})
 		i = skipSpace(data, valueEnd)
 		switch {
 		case i < len(data) && data[i] == ',':
@@ -78,12 +79,7 @@ func projectsObject(data []byte) ([]jsonMember, bool) {
 		if m.Key != "projects" {
 			continue
 		}
-		colon := bytes.IndexByte(data[m.Start:m.End], ':')
-		if colon < 0 {
-			return nil, false
-		}
-		start := skipSpace(data, m.Start+colon+1)
-		members, err := objectMembers(data, start)
+		members, err := objectMembers(data, m.Value)
 		if err != nil {
 			return nil, false
 		}

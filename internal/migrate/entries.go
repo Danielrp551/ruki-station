@@ -119,7 +119,7 @@ func (p *Plan) checkEntries(keep []string) {
 func collision(path string, data []byte, g []jsonMember, kept []string) string {
 	var parts []string
 	for _, m := range g {
-		parts = append(parts, fmt.Sprintf("%q (%s)", m.Key, describeEntry(data[m.Start:m.End])))
+		parts = append(parts, fmt.Sprintf("%q (%s)", m.Key, describeEntry(data[m.Value:m.End])))
 	}
 	msg := fmt.Sprintf("%s: %d project entries would name the same folder, and Claude Code keeps only one: %s. ",
 		path, len(g), strings.Join(parts, ", "))
@@ -129,16 +129,15 @@ func collision(path string, data []byte, g []jsonMember, kept []string) string {
 	return msg + "Keep one with --keep-entry \"<key>\"; the others are cut out, and the journal keeps the original file"
 }
 
-// describeEntry summarises one "key": {...} member of the projects object.
-func describeEntry(member []byte) string {
-	colon := strings.IndexByte(string(member), ':')
+// describeEntry summarises the value of one entry of the projects object.
+func describeEntry(value []byte) string {
 	var v struct {
 		Trusted      bool              `json:"hasTrustDialogAccepted"`
 		AllowedTools []json.RawMessage `json:"allowedTools"`
 		MCPServers   map[string]any    `json:"mcpServers"`
 	}
-	size := len(member)
-	if colon < 0 || json.Unmarshal(member[colon+1:], &v) != nil {
+	size := len(value)
+	if json.Unmarshal(value, &v) != nil {
 		return fmt.Sprintf("%d bytes", size)
 	}
 	trusted := "not trusted"
