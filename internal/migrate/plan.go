@@ -753,11 +753,16 @@ var otherTools = []struct{ name, dir string }{
 // scanOtherTools counts references to from in other tools' state. The counts
 // are taken by streaming, without path boundaries, because the largest of
 // these files are databases of gigabytes; they are marked approximate.
+// Backups those tools keep are history, not state, and are not counted: one
+// OpenCode backup listing every project made each plan report the same 25.
 func scanOtherTools(home, from string) []Rewrite {
 	var out []Rewrite
 	for _, t := range otherTools {
 		root := filepath.Join(home, t.dir)
 		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err == nil && d.IsDir() && path != root && strings.EqualFold(d.Name(), "backups") {
+				return filepath.SkipDir
+			}
 			if err != nil || !d.Type().IsRegular() {
 				return nil //nolint:nilerr // unreadable entries are skipped
 			}

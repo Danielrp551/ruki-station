@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Danielrp551/ruki-station/internal/link"
 	"github.com/Danielrp551/ruki-station/internal/pathspell"
 )
 
@@ -21,6 +22,11 @@ type ApplyOptions struct {
 	// StateDir holds one folder per migration, with its journal and the
 	// backups of the files it replaced.
 	StateDir string
+	// Bridge leaves a link at From pointing to To once everything else is
+	// done, so that processes started before the move, such as sessions
+	// running a plugin hook from the moved folder, keep finding their files.
+	// Unbridge removes it once they have restarted.
+	Bridge bool
 
 	// failAt, when positive, makes the n-th mutating step fail before it
 	// runs. Tests use it to prove that a migration stopped after any step
@@ -42,6 +48,8 @@ type Result struct {
 	// Leftovers are Claude Code state files that mention From again after
 	// the move, because a running Claude Code wrote back its copy.
 	Leftovers []string
+	// Bridged reports that a link was left at From pointing to To.
+	Bridged bool
 }
 
 var errInjected = errors.New("migrate: injected failure")
@@ -180,7 +188,28 @@ func (a *applier) run() error {
 		}
 	}
 	a.verify()
+	if a.opts.Bridge {
+		if err := a.bridge(); err != nil {
+			return err
+		}
+	}
 	return a.j.append(entry{Op: opDone})
+}
+
+// bridge leaves a link at the old path pointing to the new one.
+func (a *applier) bridge() error {
+	if err := a.step(); err != nil {
+		return err
+	}
+	p := a.plan
+	if err := a.j.append(entry{Op: opBridge, From: p.From, To: p.To}); err != nil {
+		return err
+	}
+	if err := link.Dir(p.From, p.To); err != nil {
+		return fmt.Errorf("migrate: leaving a bridge at %s: %w", p.From, err)
+	}
+	a.res.Bridged = true
+	return nil
 }
 
 // mkdirParents creates the missing folders above the destination, recording

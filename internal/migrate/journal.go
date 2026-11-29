@@ -24,6 +24,7 @@ const (
 	opRewritten = "rewritten" // the replacement is in place, with this size and time
 	opRename    = "rename"    // a Claude Code project folder is being renamed
 	opGitRepair = "git-repair"
+	opBridge    = "bridge" // a link was left at From pointing to To
 	opDone      = "done"
 	opUndone    = "undone"
 )

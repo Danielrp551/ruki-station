@@ -26,7 +26,7 @@ func BuildSweep(opts Options) (*Plan, error) {
 			return nil, fmt.Errorf("migrate: %s must be an absolute path, got %q", name, path)
 		}
 	}
-	if _, err := os.Lstat(opts.From); err == nil {
+	if _, err := os.Lstat(opts.From); err == nil && !bridged(opts.From, opts.To) {
 		return nil, fmt.Errorf("migrate: %s still exists; a sweep finishes a move that already happened, and apply makes one", opts.From)
 	}
 	if info, err := os.Stat(opts.To); err != nil || !info.IsDir() {

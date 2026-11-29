@@ -145,6 +145,15 @@ func rollback(dir string, _ bool) ([]string, error) {
 			}
 		case opGitRepair:
 			repairs = append(repairs, e.Undo)
+		case opBridge:
+			// Only the link this step made is removed: a link to the moved
+			// folder. Anything else at the old path is left, and the move
+			// back below then reports it.
+			if bridged(e.From, e.To) {
+				if err := os.Remove(e.From); err != nil {
+					errs = append(errs, fmt.Errorf("removing the bridge at %s: %w", e.From, err))
+				}
+			}
 		}
 	}
 	// Worktrees are reconnected last, once their folders are back.

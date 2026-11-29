@@ -21,8 +21,9 @@ const usage = `ruki-station keeps an AI coding workstation portable across machi
 
 Usage:
   ruki-station migrate plan  --from <folder> --to <folder> [--claim <folder>] [--leave <key>] [--also <path>] [--json]
-  ruki-station migrate apply --from <folder> --to <folder> [--claim <folder>] [--leave <key>] [--also <path>] --yes
+  ruki-station migrate apply --from <folder> --to <folder> [--claim <folder>] [--leave <key>] [--also <path>] [--bridge] --yes
   ruki-station migrate sweep --from <old folder> --to <new folder> [--also <path>] [--json] [--yes]
+  ruki-station migrate unbridge --from <old folder> --to <new folder> [--force]
   ruki-station migrate undo  <journal folder> [--interrupted]
   ruki-station version
 
@@ -33,6 +34,9 @@ fails; undo reverses a finished migration while nothing has changed since.
 sweep finishes a migration that already happened, rewriting references to
 the old folder that are still there, such as those a running Claude Code
 wrote back; without --yes it only shows what it would rewrite.
+apply --bridge leaves the old path pointing to the new one, for sessions that
+started before the move and still use it, such as a plugin hook's script;
+unbridge removes it once no session from before the move is running.
 
 A project key with no transcript does not record its folder, so the plan
 will not guess and reports it. Settle it with --claim, naming the folder
@@ -62,6 +66,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 				return migrateApply(args[2:], stdout, stderr)
 			case "sweep":
 				return migrateSweep(args[2:], stdout, stderr)
+			case "unbridge":
+				return migrateUnbridge(args[2:], stdout, stderr)
 			case "undo":
 				return migrateUndo(args[2:], stdout, stderr)
 			}
@@ -149,6 +155,7 @@ func moveHeader(p *migrate.Plan) string {
 func migrateApply(args []string, stdout, stderr io.Writer) int {
 	fs, opts := moveFlags("migrate apply", stderr)
 	yes := fs.Bool("yes", false, "confirm; without it apply only shows the plan")
+	bridge := fs.Bool("bridge", false, "leave a link at the old path pointing to the new one, for sessions started before the move; remove it with migrate unbridge")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -173,6 +180,7 @@ func migrateApply(args []string, stdout, stderr io.Writer) int {
 	res, err := migrate.Apply(migrate.ApplyOptions{
 		Options:  *opts,
 		StateDir: dir,
+		Bridge:   *bridge,
 	})
 	if res != nil {
 		for _, w := range res.Warnings {
@@ -191,6 +199,30 @@ func migrateApply(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "\nJournal: %s\n", res.Journal)
 	fmt.Fprintf(stdout, "The originals of the rewritten files take %.1f GB there until you delete it.\n", float64(res.BackupBytes)/1e9)
 	fmt.Fprintf(stdout, "To undo while nothing has changed: ruki-station migrate undo \"%s\"\n", res.Journal)
+	if res.Bridged {
+		fmt.Fprintf(stdout, "\nLeft a bridge at %s pointing to the new folder, for sessions started before the move.\n", res.Plan.From)
+		fmt.Fprintf(stdout, "Once they have restarted: ruki-station migrate unbridge --from \"%s\" --to \"%s\"\n", res.Plan.From, res.Plan.To)
+	}
+	return 0
+}
+
+func migrateUnbridge(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("migrate unbridge", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	from := fs.String("from", "", "the old path, where the bridge is")
+	to := fs.String("to", "", "the folder it points to")
+	force := fs.Bool("force", false, "remove it even while sessions from before the move may run")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	if err := migrate.Unbridge(home, *from, *to, *force); err != nil {
+		return fail(stderr, err)
+	}
+	fmt.Fprintf(stdout, "Removed the bridge at %s.\n", *from)
 	return 0
 }
 
