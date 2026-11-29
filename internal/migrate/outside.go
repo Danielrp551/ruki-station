@@ -1,6 +1,8 @@
 package migrate
 
 import (
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,9 +44,72 @@ func (p *Plan) planOutside(profiles []claudestate.Profile, seenMemory map[string
 		}
 		for _, d := range instructionDirs {
 			if real, ok := realOnce(filepath.Join(pr.ConfigDir, d), seen); ok {
-				p.countTree(real, func(string) string { return KindInstructions })
+				p.countInstructions(real, seen)
 			}
 		}
+	}
+}
+
+// countInstructions counts references in an instruction folder of a profile
+// and in everything a link inside it leads to. Skills are often links into a
+// folder a skills manager keeps: on one machine 47 of them led to
+// ~/.agents/skills, where a skill's own code named a project folder by path,
+// and no other part of the plan ever looks there. Each real folder and file
+// is visited once, so links that lead back up cannot loop, and dependencies
+// and build output inside a skill are left to the tools that make them.
+//
+// A link that leads into the folder being moved is not followed: its files
+// are rewritten with the rest of the tree. The link itself still names the
+// old path, so the owner is told to point it again.
+func (p *Plan) countInstructions(root string, seen map[string]bool) {
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil //nolint:nilerr // an unreadable entry is skipped, not fatal to planning
+		}
+		if path != root && (d.Type()&(fs.ModeSymlink|fs.ModeIrregular) != 0 || d.IsDir() && isLink(path)) {
+			p.followLink(path, seen)
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			if path != root && skipDir(d.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Type().IsRegular() {
+			if k := strings.ToLower(filepath.Clean(path)); !seen[k] {
+				seen[k] = true
+				p.countFile(path, KindInstructions)
+			}
+		}
+		return nil
+	})
+}
+
+// followLink counts what a link inside an instruction folder leads to.
+func (p *Plan) followLink(path string, seen map[string]bool) {
+	real, err := claudestate.RealPath(path)
+	if err != nil {
+		return
+	}
+	if c := filepath.Clean(real); strings.EqualFold(c, p.From) || within(c, p.From) {
+		p.Warnings = append(p.Warnings, fmt.Sprintf("%s is a link into the folder being moved; after the move, point it to %s", path, mapPath(c, p.From, p.To)))
+		return
+	}
+	real, ok := realOnce(real, seen)
+	if !ok {
+		return
+	}
+	info, err := os.Stat(real)
+	switch {
+	case err != nil:
+	case info.IsDir():
+		p.countInstructions(real, seen)
+	case info.Mode().IsRegular():
+		p.countFile(real, KindInstructions)
 	}
 }
 
