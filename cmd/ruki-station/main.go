@@ -20,9 +20,9 @@ var version = "dev"
 const usage = `ruki-station keeps an AI coding workstation portable across machines.
 
 Usage:
-  ruki-station migrate plan  --from <folder> --to <folder> [--claim <folder>] [--leave <key>] [--also <path>] [--json]
-  ruki-station migrate apply --from <folder> --to <folder> [--claim <folder>] [--leave <key>] [--also <path>] [--bridge] --yes
-  ruki-station migrate sweep --from <old folder> --to <new folder> [--also <path>] [--json] [--yes]
+  ruki-station migrate plan  --from <folder> --to <folder> [--claim <folder>] [--leave <key>] [--also <path>] [--keep-entry <key>] [--json]
+  ruki-station migrate apply --from <folder> --to <folder> [--claim <folder>] [--leave <key>] [--also <path>] [--keep-entry <key>] [--bridge] --yes
+  ruki-station migrate sweep --from <old folder> --to <new folder> [--also <path>] [--keep-entry <key>] [--json] [--yes]
   ruki-station migrate unbridge --from <old folder> --to <new folder> [--force]
   ruki-station migrate undo  <journal folder> [--interrupted]
   ruki-station version
@@ -41,6 +41,8 @@ unbridge removes it once no session from before the move is running.
 A project key with no transcript does not record its folder, so the plan
 will not guess and reports it. Settle it with --claim, naming the folder
 inside --from it belongs to, or --leave, naming the key to keep in place.
+Project entries in ~/.claude.json that the move would make name one folder
+are reported the same way; keep one with --keep-entry, naming its exact key.
 
 Environment:
   RUKI_STATION_HOME  where journals are kept (default: ~/.ruki-station)
@@ -108,7 +110,17 @@ func moveFlags(name string, stderr io.Writer) (*flag.FlagSet, *migrate.Options) 
 		return nil
 	})
 	alsoFlag(fs, opts)
+	keepFlag(fs, opts)
 	return fs, opts
+}
+
+// keepFlag adds --keep-entry, for the project entry to keep where a move
+// would make several in a Claude Code state file name one folder.
+func keepFlag(fs *flag.FlagSet, opts *migrate.Options) {
+	fs.Func("keep-entry", "the exact key of the project entry to keep in ~/.claude.json where the move would make several name one folder; the others are cut out (repeatable)", func(s string) error {
+		opts.Keep = append(opts.Keep, s)
+		return nil
+	})
 }
 
 // alsoFlag adds --also, for files and folders outside the move that refer to
@@ -193,6 +205,9 @@ func migrateApply(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "Moved %s\n   to %s\n", res.Plan.From, res.Plan.To)
 	fmt.Fprintf(stdout, "Rewrote %d references in %d files; renamed %d project folders.\n",
 		res.References, res.Rewritten, len(res.Plan.KeyRenames))
+	if res.DroppedEntries > 0 {
+		fmt.Fprintf(stdout, "Cut %d project entries that would have named the same folder as the one kept.\n", res.DroppedEntries)
+	}
 	for _, l := range res.Leftovers {
 		fmt.Fprintf(stdout, "still mentions the old folder (a running Claude Code wrote it back): %s\n", l)
 	}
@@ -233,6 +248,7 @@ func migrateSweep(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&opts.From, "from", "", "where the folder was before it moved")
 	fs.StringVar(&opts.To, "to", "", "where it is now")
 	alsoFlag(fs, &opts)
+	keepFlag(fs, &opts)
 	asJSON := fs.Bool("json", false, "print what would be rewritten as JSON")
 	yes := fs.Bool("yes", false, "rewrite; without it the sweep only shows what it would do")
 	if err := fs.Parse(args); err != nil {
@@ -274,6 +290,9 @@ func migrateSweep(args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 	fmt.Fprintf(stdout, "Rewrote %d references in %d files.\n", res.References, res.Rewritten)
+	if res.DroppedEntries > 0 {
+		fmt.Fprintf(stdout, "Cut %d project entries that would have named the same folder as the one kept.\n", res.DroppedEntries)
+	}
 	for _, l := range res.Leftovers {
 		fmt.Fprintf(stdout, "still mentions the old folder (a running Claude Code wrote it back): %s\n", l)
 	}
@@ -339,6 +358,12 @@ func render(w io.Writer, p *migrate.Plan, header string) {
 
 	fmt.Fprintf(w, "\nClaude Code files to rewrite: %d\n", len(p.Rewrites))
 	byKind(w, p.Rewrites)
+	for _, d := range p.Drops {
+		fmt.Fprintf(w, "  project entries to cut from %s, as --keep-entry chose another for their folder:\n", d.Path)
+		for _, k := range d.Keys {
+			fmt.Fprintf(w, "    %s\n", k)
+		}
+	}
 
 	var tracked, untracked int
 	repos := map[string]int{}

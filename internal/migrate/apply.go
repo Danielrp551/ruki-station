@@ -50,6 +50,9 @@ type Result struct {
 	Leftovers []string
 	// Bridged reports that a link was left at From pointing to To.
 	Bridged bool
+	// DroppedEntries counts the project entries cut out of state files so
+	// that each folder keeps one.
+	DroppedEntries int
 }
 
 var errInjected = errors.New("migrate: injected failure")
@@ -268,12 +271,24 @@ func (a *applier) rewrite(path string) error {
 		if err != nil {
 			return err
 		}
-		out, counts := pathspell.Rewrite(string(b), a.plan.From, a.plan.To)
-		if counts.Total() == 0 {
+		data, dropped := b, 0
+		for _, k := range a.plan.dropsFor(path) {
+			var cut bool
+			if data, cut = removeProject(data, k); cut {
+				dropped++
+			}
+		}
+		out, counts := pathspell.Rewrite(string(data), a.plan.From, a.plan.To)
+		if counts.Total() == 0 && dropped == 0 {
 			return nil
 		}
 		if err := checkRewrite(path, b, []byte(out), a.plan.From); err != nil {
 			return err
+		}
+		if a.plan.kindOf(path) == KindState {
+			if c := newCollisions(b, []byte(out)); len(c) > 0 {
+				return fmt.Errorf("migrate: rewriting %s would leave more than one project entry for %s; refusing", path, strings.Join(c, ", "))
+			}
 		}
 
 		a.seq++
@@ -309,6 +324,7 @@ func (a *applier) rewrite(path string) error {
 		}
 		a.res.Rewritten++
 		a.res.References += counts.Total()
+		a.res.DroppedEntries += dropped
 		a.res.BackupBytes += before.Size()
 		return nil
 	}

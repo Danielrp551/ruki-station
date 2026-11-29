@@ -64,6 +64,10 @@ type Options struct {
 	// tool the plan knows owns, such as a plugin sync manifest or a
 	// launcher. They are rewritten with the rest.
 	Also []string
+	// Keep names, by its exact key, the project entry to keep in a Claude
+	// Code state file where the move would make several name one folder.
+	// The others are cut out.
+	Keep []string
 }
 
 // Plan is what a move would change.
@@ -105,6 +109,10 @@ type Plan struct {
 	// the path inside SQLite databases, where replacing bytes corrupts the
 	// file, so they are reported and not changed.
 	OtherTools []Rewrite
+	// Drops are project entries cut out of Claude Code state files before
+	// the rewrite, so that one folder keeps one entry: the owner named, with
+	// Keep, the entry that stays.
+	Drops []Drop
 	// Warnings are worth reading but do not stop the move.
 	Warnings []string
 	// Problems are things the plan refused to decide. Apply refuses a plan
@@ -208,7 +216,7 @@ func Build(opts Options) (*Plan, error) {
 	p.InsideTree, p.Unscanned, p.VirtualEnvs = scanInsideTree(opts.From, opts.From)
 	classifyByRepo(opts.From, p.InsideTree)
 	p.OtherTools = scanOtherTools(opts.Home, opts.From)
-	p.checkDestinationUnused()
+	p.checkEntries(opts.Keep)
 
 	sort.Slice(p.KeyRenames, func(i, j int) bool { return p.KeyRenames[i].OldKey < p.KeyRenames[j].OldKey })
 	sort.Slice(p.Rewrites, func(i, j int) bool { return p.Rewrites[i].Path < p.Rewrites[j].Path })
@@ -782,24 +790,6 @@ func scanOtherTools(home, from string) []Rewrite {
 		})
 	}
 	return out
-}
-
-// checkDestinationUnused warns when a file already refers to the
-// destination. In a state file it is a problem: ~/.claude.json keys projects
-// by path, and rewriting would leave two entries for one folder.
-func (p *Plan) checkDestinationUnused() {
-	for _, r := range p.Rewrites {
-		if r.Kind != KindState && r.Kind != KindSettings {
-			continue
-		}
-		b, err := os.ReadFile(r.Path)
-		if err != nil {
-			continue
-		}
-		if pathspell.Count(string(b), p.To).Total() > 0 {
-			p.Problems = append(p.Problems, fmt.Sprintf("%s already refers to %s; rewriting it would leave two entries for one folder", r.Path, p.To))
-		}
-	}
 }
 
 // isLink reports whether path is a junction or a symbolic link.
