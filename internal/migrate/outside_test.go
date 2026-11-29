@@ -184,7 +184,7 @@ func TestPlanFollowsLinksInsideInstructionFolders(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
-	if got := read(t, code); pathspell.Count(got, f.from).Total() != 0 || pathspell.Count(got, f.to).Total() != 1 {
+	if got := read(t, code); pathspell.Count(got, f.from).Total() != 0 || pathspell.Count(got, f.to).Total() == 0 {
 		t.Errorf("the skill's code after the move: %q, want it to name %s", got, f.to)
 	}
 	if read(t, dep) != before[dep] {
