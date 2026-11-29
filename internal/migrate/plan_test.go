@@ -216,7 +216,7 @@ func TestPlanReportsVirtualEnvironmentsAndLeavesThemWhole(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}
-	if len(p.VirtualEnvs) != 1 || p.VirtualEnvs[0] != env {
+	if len(p.VirtualEnvs) != 1 || p.VirtualEnvs[0].Path != env {
 		t.Errorf("VirtualEnvs = %v, want only %s, the one that records the folder", p.VirtualEnvs, env)
 	}
 	for _, r := range p.InsideTree {

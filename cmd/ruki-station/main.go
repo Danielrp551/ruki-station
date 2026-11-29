@@ -400,13 +400,22 @@ func render(w io.Writer, p *migrate.Plan, header string) {
 	}
 
 	if len(p.VirtualEnvs) > 0 {
-		fmt.Fprintf(w, "\nPython virtual environments that record the folder, left as they are: %d\n", len(p.VirtualEnvs))
-		fmt.Fprintln(w, "  Python cannot move them. Its python -m keeps working, but activate and")
-		fmt.Fprintln(w, "  launchers such as pip.exe keep the old path. After the move, recreate each:")
-		fmt.Fprintln(w, "  <env>\\Scripts\\python -m pip freeze > req.txt, delete <env>,")
-		fmt.Fprintln(w, "  python -m venv <env>, <env>\\Scripts\\python -m pip install -r req.txt")
+		fmt.Fprintf(w, "\nPython virtual environments the move affects, left as they are: %d\n", len(p.VirtualEnvs))
+		fmt.Fprintln(w, "  Python cannot move one: activate and the launchers pip writes keep the old path,")
+		fmt.Fprintln(w, "  and an editable install of a project inside the folder stops importing. After the")
+		fmt.Fprintln(w, "  move, run each one's steps, in order:")
 		for _, v := range p.VirtualEnvs {
-			fmt.Fprintf(w, "  %s\n", v)
+			dir := v.Path
+			if !v.Outside {
+				dir = migrate.MapPath(v.Path, p.From, p.To)
+			}
+			fmt.Fprintf(w, "  %s\n", dir)
+			for _, e := range v.Editable {
+				fmt.Fprintf(w, "      editable install of %s from %s\n", e.Name, e.Location)
+			}
+			for i, s := range v.RebuildSteps(dir, p.From, p.To) {
+				fmt.Fprintf(w, "      %d. %s\n", i+1, s)
+			}
 		}
 	}
 

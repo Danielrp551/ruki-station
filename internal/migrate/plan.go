@@ -91,11 +91,13 @@ type Plan struct {
 	InsideTree []Rewrite
 	// Unscanned are text files inside From too large to scan in memory.
 	Unscanned []string
-	// VirtualEnvs are Python virtual environments inside From that record
-	// their own path in it. Python does not support moving one: its activate
-	// scripts and its launchers (pip.exe and the like) keep the old path. They
-	// are left whole, never partly rewritten, for their owner to recreate.
-	VirtualEnvs []string
+	// VirtualEnvs are Python virtual environments the move affects: those
+	// inside From that record their own path in it, which Python cannot move
+	// (activate and the launchers pip writes keep the old path), and those
+	// anywhere with an editable install of a project inside From. They are
+	// left whole, never partly rewritten, for their owner to rebuild with the
+	// steps each one carries.
+	VirtualEnvs []VirtualEnv
 	// Live are Claude Code sessions running inside From right now. Moving the
 	// folder under them would split their transcripts across two keys, so
 	// the move is refused until they are closed.
@@ -243,9 +245,10 @@ func Build(opts Options) (*Plan, error) {
 	}
 	p.planBusy()
 	p.Worktrees = findWorktrees(opts.From)
-	var unscanned []string
-	p.InsideTree, unscanned, p.VirtualEnvs = p.scanInsideTree(opts.From, opts.From)
+	inside, unscanned, venvs := p.scanInsideTree(opts.From, opts.From)
+	p.InsideTree = inside
 	p.Unscanned = append(p.Unscanned, unscanned...)
+	p.VirtualEnvs = append(venvs, p.VirtualEnvs...)
 	classifyByRepo(opts.From, p.InsideTree)
 	p.OtherTools = scanOtherTools(opts.Home, opts.From)
 	p.checkEntries(opts.Keep)
@@ -656,7 +659,7 @@ const KindProjectFile = "project-file"
 // being moved; a sweep walks the new folder looking for the old one. A virtual
 // environment is told by its pyvenv.cfg, not by its name, and is never
 // scanned for files to rewrite.
-func (p *Plan) scanInsideTree(root, needle string) (found []Rewrite, unscanned, venvs []string) {
+func (p *Plan) scanInsideTree(root, needle string) (found []Rewrite, unscanned []string, venvs []VirtualEnv) {
 	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil //nolint:nilerr // unreadable entries are skipped
@@ -664,7 +667,7 @@ func (p *Plan) scanInsideTree(root, needle string) (found []Rewrite, unscanned, 
 		if d.IsDir() {
 			if isVirtualEnv(path) {
 				if recordsPath(path, needle) {
-					venvs = append(venvs, path)
+					venvs = append(venvs, VirtualEnv{Path: path, Python: venvPython(path), Editable: venvEditables(path, needle)})
 				}
 				return filepath.SkipDir
 			}

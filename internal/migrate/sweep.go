@@ -83,9 +83,10 @@ func BuildSweep(opts Options) (*Plan, error) {
 			p.Live = append(p.Live, s)
 		}
 	}
-	var unscanned []string
-	p.InsideTree, unscanned, p.VirtualEnvs = p.scanInsideTree(opts.To, opts.From)
+	inside, unscanned, venvs := p.scanInsideTree(opts.To, opts.From)
+	p.InsideTree = inside
 	p.Unscanned = append(p.Unscanned, unscanned...)
+	p.VirtualEnvs = append(venvs, p.VirtualEnvs...)
 	classifyByRepo(opts.To, p.InsideTree)
 
 	sort.Slice(p.Rewrites, func(i, j int) bool { return p.Rewrites[i].Path < p.Rewrites[j].Path })

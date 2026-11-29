@@ -158,6 +158,14 @@ func (p *Plan) walkReferences(root, kind string, planned map[string]bool) {
 			return nil //nolint:nilerr // an unreadable entry is skipped
 		}
 		if d.IsDir() {
+			if path != root && isVirtualEnv(path) {
+				// Outside the move an environment stays where it is; only its
+				// editable installs of projects inside the moved folder break.
+				if e := venvEditables(path, p.From); len(e) > 0 {
+					p.VirtualEnvs = append(p.VirtualEnvs, VirtualEnv{Path: path, Python: venvPython(path), Editable: e, Outside: true})
+				}
+				return filepath.SkipDir
+			}
 			if path != root && (skipDir(d.Name()) || isLink(path)) {
 				return filepath.SkipDir
 			}
