@@ -44,6 +44,8 @@ func BuildSweep(opts Options) (*Plan, error) {
 	for _, pr := range profiles {
 		p.Profiles = append(p.Profiles, pr.Name)
 	}
+	p.setStateDirs(profiles)
+	p.setHome(opts.Home)
 	toKey := pathspell.ProjectKey(opts.To)
 	seenMemory := map[string]bool{}
 	for _, projects := range claudestate.ProjectsDirs(profiles) {
@@ -74,13 +76,16 @@ func BuildSweep(opts Options) (*Plan, error) {
 	}
 	p.planOutside(profiles, seenMemory)
 	p.planAlso(opts.Also)
+	p.planWorkspaces(profiles, opts.Home)
 	p.checkEntries(opts.Keep)
 	for _, s := range claudestate.LiveSessions(profiles) {
 		if c := filepath.Clean(s.Cwd); strings.EqualFold(c, opts.To) || within(c, opts.To) {
 			p.Live = append(p.Live, s)
 		}
 	}
-	p.InsideTree, p.Unscanned, p.VirtualEnvs = scanInsideTree(opts.To, opts.From)
+	var unscanned []string
+	p.InsideTree, unscanned, p.VirtualEnvs = p.scanInsideTree(opts.To, opts.From)
+	p.Unscanned = append(p.Unscanned, unscanned...)
 	classifyByRepo(opts.To, p.InsideTree)
 
 	sort.Slice(p.Rewrites, func(i, j int) bool { return p.Rewrites[i].Path < p.Rewrites[j].Path })

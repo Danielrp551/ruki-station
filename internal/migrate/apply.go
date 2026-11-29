@@ -279,11 +279,19 @@ func (a *applier) rewrite(path string) error {
 			}
 		}
 		out, counts := pathspell.Rewrite(string(data), a.plan.From, a.plan.To)
-		if counts.Total() == 0 && dropped == 0 {
+		rel := 0
+		isProse := prose(path, a.plan.kindOf(path))
+		if isProse {
+			out, rel = a.plan.rewriteRelative(out)
+		}
+		if counts.Total() == 0 && dropped == 0 && rel == 0 {
 			return nil
 		}
 		if err := checkRewrite(path, b, []byte(out), a.plan.From); err != nil {
 			return err
+		}
+		if n := a.plan.relativeCount(out); isProse && n > 0 {
+			return fmt.Errorf("migrate: %s would still mention %s below the home folder %d times after rewriting; refusing", path, a.plan.relTail, n)
 		}
 		if a.plan.kindOf(path) == KindState {
 			if c := newCollisions(b, []byte(out)); len(c) > 0 {
@@ -323,7 +331,7 @@ func (a *applier) rewrite(path string) error {
 			return err
 		}
 		a.res.Rewritten++
-		a.res.References += counts.Total()
+		a.res.References += counts.Total() + rel
 		a.res.DroppedEntries += dropped
 		a.res.BackupBytes += before.Size()
 		return nil

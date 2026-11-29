@@ -109,6 +109,13 @@ type Plan struct {
 	// the path inside SQLite databases, where replacing bytes corrupts the
 	// file, so they are reported and not changed.
 	OtherTools []Rewrite
+	// Workspaces are the other folders Claude Code has worked in, searched for
+	// files that mention the folder being moved.
+	Workspaces []string
+	// RelativeMentions are files of code or configuration that mention the
+	// folder below the home folder, left for the owner to review. In memory
+	// and prose such mentions are rewritten with the rest.
+	RelativeMentions []RelativeMention
 	// Drops are project entries cut out of Claude Code state files before
 	// the rewrite, so that one folder keeps one entry: the owner named, with
 	// Keep, the entry that stays.
@@ -125,6 +132,23 @@ type Plan struct {
 	// own holds the lowered paths of the project folders that belong to the
 	// move, so the search for references from outside leaves them out.
 	own map[string]bool
+	// stateDirs are the profiles' folders and the projects folders they use.
+	// Walks for files that mention the move never enter them: Claude Code's
+	// state is planned by what knows its layout, and other projects'
+	// transcripts are history that is left alone.
+	stateDirs []string
+	// relTail is the folder's path below the home folder, empty when it is not
+	// inside it, and relNewTail the new one's, empty when that is not.
+	relTail, relNewTail string
+}
+
+func (p *Plan) setStateDirs(profiles []claudestate.Profile) {
+	for _, pr := range profiles {
+		p.stateDirs = append(p.stateDirs, filepath.Clean(pr.ConfigDir))
+	}
+	for _, d := range claudestate.ProjectsDirs(profiles) {
+		p.stateDirs = append(p.stateDirs, filepath.Clean(d))
+	}
 }
 
 func (p *Plan) markOwn(dir string) {
@@ -175,6 +199,9 @@ type Rewrite struct {
 	// Approx marks a count taken without path boundaries, for files only
 	// reported.
 	Approx bool `json:",omitempty"`
+	// Relative counts the mentions written below the home folder, rewritten
+	// with the rest in memory and prose.
+	Relative int `json:",omitempty"`
 }
 
 // Build describes what moving opts.From to opts.To would change. It does not
@@ -192,6 +219,8 @@ func Build(opts Options) (*Plan, error) {
 	for _, pr := range profiles {
 		p.Profiles = append(p.Profiles, pr.Name)
 	}
+	p.setStateDirs(profiles)
+	p.setHome(opts.Home)
 
 	d := newDecisions(opts)
 	seenMemory := map[string]bool{}
@@ -206,6 +235,7 @@ func Build(opts Options) (*Plan, error) {
 	}
 	p.planOutside(profiles, seenMemory)
 	p.planAlso(opts.Also)
+	p.planWorkspaces(profiles, opts.Home)
 	for _, s := range claudestate.LiveSessions(profiles) {
 		if c := filepath.Clean(s.Cwd); strings.EqualFold(c, p.From) || within(c, p.From) {
 			p.Live = append(p.Live, s)
@@ -213,7 +243,9 @@ func Build(opts Options) (*Plan, error) {
 	}
 	p.planBusy()
 	p.Worktrees = findWorktrees(opts.From)
-	p.InsideTree, p.Unscanned, p.VirtualEnvs = scanInsideTree(opts.From, opts.From)
+	var unscanned []string
+	p.InsideTree, unscanned, p.VirtualEnvs = p.scanInsideTree(opts.From, opts.From)
+	p.Unscanned = append(p.Unscanned, unscanned...)
 	classifyByRepo(opts.From, p.InsideTree)
 	p.OtherTools = scanOtherTools(opts.Home, opts.From)
 	p.checkEntries(opts.Keep)
@@ -469,8 +501,9 @@ func (p *Plan) countFile(path, kind string) {
 	if !ok {
 		return
 	}
-	if counts := pathspell.Count(string(b), p.From); counts.Total() > 0 {
-		p.Rewrites = append(p.Rewrites, Rewrite{Path: path, Kind: kind, Bytes: int64(len(b)), Counts: counts})
+	counts := pathspell.Count(string(b), p.From)
+	if rewrite, rel := p.planned(path, kind, counts.Total(), p.relativeCount(string(b))); rewrite {
+		p.Rewrites = append(p.Rewrites, Rewrite{Path: path, Kind: kind, Bytes: int64(len(b)), Counts: counts, Relative: rel})
 	}
 }
 
@@ -623,7 +656,7 @@ const KindProjectFile = "project-file"
 // being moved; a sweep walks the new folder looking for the old one. A virtual
 // environment is told by its pyvenv.cfg, not by its name, and is never
 // scanned for files to rewrite.
-func scanInsideTree(root, needle string) (found []Rewrite, unscanned, venvs []string) {
+func (p *Plan) scanInsideTree(root, needle string) (found []Rewrite, unscanned, venvs []string) {
 	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil //nolint:nilerr // unreadable entries are skipped
@@ -662,8 +695,9 @@ func scanInsideTree(root, needle string) (found []Rewrite, unscanned, venvs []st
 		if !ok {
 			return nil // unreadable, or binary past its first bytes
 		}
-		if counts := pathspell.Count(string(b), needle); counts.Total() > 0 {
-			found = append(found, Rewrite{Path: path, Kind: KindProjectFile, Bytes: info.Size(), Counts: counts})
+		counts := pathspell.Count(string(b), needle)
+		if rewrite, rel := p.planned(path, KindProjectFile, counts.Total(), p.relativeCount(string(b))); rewrite {
+			found = append(found, Rewrite{Path: path, Kind: KindProjectFile, Bytes: info.Size(), Counts: counts, Relative: rel})
 		}
 		return nil
 	})

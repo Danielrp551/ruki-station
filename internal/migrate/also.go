@@ -2,7 +2,6 @@ package migrate
 
 import (
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,43 +36,23 @@ func validateAlso(also []string, covered string) error {
 // planAlso counts references in the files and folders the owner named. Each
 // file is counted once: one the plan already counted keeps its own kind. A
 // folder is walked like the moved tree, text files only, without following
-// links.
+// links; a folder that holds the moved one, such as the root of every
+// workspace, is walked around it, since the tree's own files are rewritten as
+// the tree.
 func (p *Plan) planAlso(also []string) {
-	planned := map[string]bool{}
-	for _, r := range p.Rewrites {
-		planned[strings.ToLower(filepath.Clean(r.Path))] = true
-	}
-	add := func(path string) {
-		k := strings.ToLower(filepath.Clean(path))
-		if planned[k] {
-			return
-		}
-		planned[k] = true
-		p.countFile(path, KindAlso)
-	}
+	planned := p.plannedSet()
 	for _, a := range also {
 		info, err := os.Stat(a)
 		if err != nil {
 			continue // validated already; gone since
 		}
 		if !info.IsDir() {
-			add(a)
+			if k := strings.ToLower(filepath.Clean(a)); !planned[k] {
+				planned[k] = true
+				p.countFile(a, KindAlso)
+			}
 			continue
 		}
-		_ = filepath.WalkDir(a, func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return nil //nolint:nilerr // an unreadable entry is skipped
-			}
-			if d.IsDir() {
-				if path != a && (skipDir(d.Name()) || isLink(path)) {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if d.Type().IsRegular() && isText(path) {
-				add(path)
-			}
-			return nil
-		})
+		p.walkReferences(a, KindAlso, planned)
 	}
 }

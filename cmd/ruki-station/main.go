@@ -356,8 +356,16 @@ func render(w io.Writer, p *migrate.Plan, header string) {
 		fmt.Fprintf(w, "  %s\n    -> %s\n", r.OldKey, r.NewKey)
 	}
 
-	fmt.Fprintf(w, "\nClaude Code files to rewrite: %d\n", len(p.Rewrites))
-	byKind(w, p.Rewrites)
+	var state, outside []migrate.Rewrite
+	for _, r := range p.Rewrites {
+		if r.Kind == migrate.KindAlso || r.Kind == migrate.KindWorkspace {
+			outside = append(outside, r)
+		} else {
+			state = append(state, r)
+		}
+	}
+	fmt.Fprintf(w, "\nClaude Code files to rewrite: %d\n", len(state))
+	byKind(w, state)
 	for _, d := range p.Drops {
 		fmt.Fprintf(w, "  project entries to cut from %s, as --keep-entry chose another for their folder:\n", d.Path)
 		for _, k := range d.Keys {
@@ -365,26 +373,23 @@ func render(w io.Writer, p *migrate.Plan, header string) {
 		}
 	}
 
-	var tracked, untracked int
-	repos := map[string]int{}
-	for _, r := range p.InsideTree {
-		if r.Tracked {
-			tracked++
-			repos[r.Repo]++
-		} else {
-			untracked++
+	fmt.Fprintf(w, "\nProject files inside the folder to rewrite: %d", len(p.InsideTree))
+	byRepo(w, p.InsideTree)
+
+	fmt.Fprintf(w, "\nFiles outside the folder that mention it, to rewrite: %d", len(outside))
+	byRepo(w, outside)
+	if len(p.Workspaces) > 0 {
+		fmt.Fprintf(w, "  Searched the %d other folders Claude Code has worked in:\n", len(p.Workspaces))
+		for _, ws := range p.Workspaces {
+			fmt.Fprintf(w, "    %s\n", ws)
 		}
 	}
-	fmt.Fprintf(w, "\nProject files inside the folder to rewrite: %d (%d not tracked by git, %d tracked)\n", len(p.InsideTree), untracked, tracked)
-	if tracked > 0 {
-		fmt.Fprintln(w, "  Tracked files will show as uncommitted changes, to review with git diff:")
-		names := make([]string, 0, len(repos))
-		for r := range repos {
-			names = append(names, r)
-		}
-		sort.Strings(names)
-		for _, r := range names {
-			fmt.Fprintf(w, "  %5d  %s\n", repos[r], r)
+	if len(p.RelativeMentions) > 0 {
+		fmt.Fprintf(w, "\nCode and configuration that name the folder below the home folder, left for review: %d\n", len(p.RelativeMentions))
+		fmt.Fprintln(w, "  Memory and prose that do are rewritten to the new path. Code usually joins such")
+		fmt.Fprintln(w, "  a path to the home folder when it runs, so each of these needs a person's eye:")
+		for _, m := range p.RelativeMentions {
+			fmt.Fprintf(w, "  %4d  %s\n", m.Count, m.Path)
 		}
 	}
 	if len(p.Unscanned) > 0 {
@@ -423,6 +428,34 @@ func render(w io.Writer, p *migrate.Plan, header string) {
 	}
 }
 
+// byRepo ends a heading line with how many of the files git tracks, and lists
+// the repositories where they will show as uncommitted changes.
+func byRepo(w io.Writer, rs []migrate.Rewrite) {
+	var tracked, untracked int
+	repos := map[string]int{}
+	for _, r := range rs {
+		if r.Tracked {
+			tracked++
+			repos[r.Repo]++
+		} else {
+			untracked++
+		}
+	}
+	fmt.Fprintf(w, " (%d not tracked by git, %d tracked)\n", untracked, tracked)
+	if tracked == 0 {
+		return
+	}
+	fmt.Fprintln(w, "  Tracked files will show as uncommitted changes, to review with git diff:")
+	names := make([]string, 0, len(repos))
+	for r := range repos {
+		names = append(names, r)
+	}
+	sort.Strings(names)
+	for _, r := range names {
+		fmt.Fprintf(w, "  %5d  %s\n", repos[r], r)
+	}
+}
+
 func byKind(w io.Writer, rs []migrate.Rewrite) {
 	type agg struct {
 		files, refs int
@@ -437,7 +470,7 @@ func byKind(w io.Writer, rs []migrate.Rewrite) {
 			kinds[r.Kind] = a
 		}
 		a.files++
-		a.refs += r.Counts.Total()
+		a.refs += r.Counts.Total() + r.Relative
 		a.bytes += r.Bytes
 		a.approx = a.approx || r.Approx
 	}
