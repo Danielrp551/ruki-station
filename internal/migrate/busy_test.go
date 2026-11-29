@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -203,6 +204,92 @@ func startSleeper(t *testing.T, dir string) int {
 	}
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
 	return cmd.Process.Pid
+}
+
+// startClaude starts a process that passes for a Claude Code session: this
+// test binary, copied under the name Claude Code's own binary has, sleeping
+// in dir. It returns the pid and, where the system reports it, the creation
+// time a registration records. A registration naming the test binary itself
+// is what another program, such as a peer tool's ghost peer, leaves.
+func startClaude(t *testing.T, dir string) (pid int, created uint64) {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "claude"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	bin := filepath.Join(t.TempDir(), name)
+	b, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bin, b, 0o700); err != nil { //nolint:gosec // G306: the test runs it
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), bin)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), sleepEnv+"=1")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	pid = cmd.Process.Pid
+	if snap, err := proc.Take(); err == nil {
+		for _, p := range snap {
+			if p.PID == pid {
+				created = p.Created
+			}
+		}
+	}
+	return pid, created
+}
+
+// register writes a Claude Code session registration for pid into the default
+// profile of home, recording its start when known, as Claude Code does on
+// Windows.
+func register(t *testing.T, home string, pid int, created uint64, name, cwd string) {
+	t.Helper()
+	start := ""
+	if created != 0 {
+		start = fmt.Sprintf(`,"procStart":"%d"`, created)
+	}
+	reg := fmt.Sprintf(`{"pid":%d,"sessionId":"s-%d","cwd":%q,"name":%q%s}`, pid, pid, cwd, name, start)
+	write(t, filepath.Join(home, ".claude", "sessions", fmt.Sprintf("%d.json", pid)), reg)
+}
+
+// a peer tool's ghost peers register in Claude Code's sessions folder with every
+// field a session has, so that sessions see them. Found holding up the
+// removal of a bridge on a real machine. The program behind the pid is not
+// Claude Code, so the registration is not a session: it neither stops a move
+// nor keeps a bridge in place.
+func TestARegistrationByAnotherProgramIsNotASession(t *testing.T) {
+	switch runtime.GOOS {
+	case "windows", "linux", "darwin":
+	default:
+		t.Skip("this system cannot tell which program another process runs")
+	}
+	t.Parallel()
+	f := newApplyFixture(t)
+	// This test binary is the other program; its start is left out, which
+	// would make a real session count as one from before any bridge.
+	register(t, f.home, os.Getpid(), 0, "ws-home", f.from)
+
+	p, err := Build(Options{Home: f.home, From: f.from, To: f.to})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if len(p.Live) != 0 {
+		t.Errorf("Live = %+v, want no session: the registration is another program's", p.Live)
+	}
+	if _, err := Apply(bridgeOpts(t, f)); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if err := Unbridge(f.home, f.from, f.to, false); err != nil {
+		t.Fatalf("Unbridge held up by another program's registration: %v", err)
+	}
 }
 
 func busy(p *Plan, pid int) bool {

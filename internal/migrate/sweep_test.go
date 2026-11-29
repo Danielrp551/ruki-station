@@ -120,8 +120,8 @@ func TestSweepRefusesUnlessTheMoveIsFinished(t *testing.T) {
 func TestSweepRefusesWhileASessionRunsInTheDestination(t *testing.T) {
 	t.Parallel()
 	f, _ := movedWithLeftovers(t)
-	reg := `{"pid":` + itoa(os.Getpid()) + `,"sessionId":"x","cwd":` + quote(f.to) + `,"name":"busy"}`
-	write(t, filepath.Join(f.home, ".claude", "sessions", itoa(os.Getpid())+".json"), reg)
+	pid, created := startClaude(t, t.TempDir())
+	register(t, f.home, pid, created, "busy", f.to)
 	before := snapshot(t, filepath.Dir(f.home))
 
 	_, err := Sweep(sweepOpts(t, f))
@@ -153,14 +153,4 @@ func TestASweepStoppedAtAnyStepRollsBackExactly(t *testing.T) {
 		}
 		assertSnapshot(t, root, before)
 	}
-}
-
-func itoa(n int) string {
-	b, _ := json.Marshal(n)
-	return string(b)
-}
-
-func quote(s string) string {
-	b, _ := json.Marshal(s)
-	return string(b)
 }

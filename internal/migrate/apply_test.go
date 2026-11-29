@@ -122,8 +122,8 @@ func TestAMigrationStoppedAtAnyStepRollsBackExactly(t *testing.T) {
 func TestApplyRefusesWhileASessionRunsInside(t *testing.T) {
 	t.Parallel()
 	f := newApplyFixture(t)
-	reg := fmt.Sprintf(`{"pid":%d,"sessionId":"x","cwd":%q,"name":"busy"}`, os.Getpid(), f.from)
-	write(t, filepath.Join(f.home, ".claude", "sessions", fmt.Sprintf("%d.json", os.Getpid())), reg)
+	pid, created := startClaude(t, t.TempDir())
+	register(t, f.home, pid, created, "busy", f.from)
 	before := snapshot(t, filepath.Dir(f.home))
 
 	if _, err := Apply(applyOpts(t, f)); err == nil || !strings.Contains(err.Error(), "running inside") {

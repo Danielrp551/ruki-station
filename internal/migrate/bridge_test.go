@@ -2,7 +2,6 @@ package migrate
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/Danielrp551/ruki-station/internal/link"
 	"github.com/Danielrp551/ruki-station/internal/pathspell"
-	"github.com/Danielrp551/ruki-station/internal/proc"
 )
 
 func bridgeOpts(t *testing.T, f fixture) ApplyOptions {
@@ -109,9 +107,10 @@ func TestUnbridgeWaitsForTheSessionsFromBeforeTheMove(t *testing.T) {
 	}
 	elsewhere := filepath.Join(filepath.Dir(f.home), "elsewhere")
 	mkdir(t, elsewhere)
-	reg := fmt.Sprintf(`{"pid":%d,"sessionId":"x","cwd":%q,"name":"old-session"}`, os.Getpid(), elsewhere)
-	session := filepath.Join(f.home, ".claude", "sessions", fmt.Sprintf("%d.json", os.Getpid()))
-	write(t, session, reg)
+	// Registered without its start, which is how it looks where the start is
+	// not recorded: it counts as a session from before the move.
+	pid, _ := startClaude(t, elsewhere)
+	register(t, f.home, pid, 0, "old-session", elsewhere)
 
 	if err := Unbridge(f.home, f.from, f.to, false); err == nil || !strings.Contains(err.Error(), "old-session") {
 		t.Fatalf("Unbridge = %v, want a refusal naming the session from before", err)
@@ -144,22 +143,11 @@ func TestASessionStartedAfterTheBridgeDoesNotHoldItUp(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	elsewhere := filepath.Join(filepath.Dir(f.home), "elsewhere")
 	mkdir(t, elsewhere)
-	pid := startSleeper(t, elsewhere)
-	snap, err := proc.Take()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var created uint64
-	for _, p := range snap {
-		if p.PID == pid {
-			created = p.Created
-		}
-	}
+	pid, created := startClaude(t, elsewhere)
 	if created == 0 {
 		t.Fatalf("could not read when pid %d started", pid)
 	}
-	reg := fmt.Sprintf(`{"pid":%d,"sessionId":"y","cwd":%q,"name":"new-session","procStart":"%d"}`, pid, elsewhere, created)
-	write(t, filepath.Join(f.home, ".claude", "sessions", fmt.Sprintf("%d.json", pid)), reg)
+	register(t, f.home, pid, created, "new-session", elsewhere)
 
 	if err := Unbridge(f.home, f.from, f.to, false); err != nil {
 		t.Fatalf("Unbridge with only a session from after the bridge: %v", err)
