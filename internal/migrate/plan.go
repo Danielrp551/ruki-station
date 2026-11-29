@@ -68,6 +68,9 @@ type Options struct {
 	// Code state file where the move would make several name one folder.
 	// The others are cut out.
 	Keep []string
+
+	// tasks, when set, stands in for the operating system's scheduler.
+	tasks func() (map[string][]taskAction, error)
 }
 
 // Plan is what a move would change.
@@ -114,6 +117,8 @@ type Plan struct {
 	// Workspaces are the other folders Claude Code has worked in, searched for
 	// files that mention the folder being moved.
 	Workspaces []string
+	// Tasks are scheduled tasks that name the folder or run scripts that do.
+	Tasks []ScheduledTask
 	// RelativeMentions are files of code or configuration that mention the
 	// folder below the home folder, left for the owner to review. In memory
 	// and prose such mentions are rewritten with the rest.
@@ -238,6 +243,7 @@ func Build(opts Options) (*Plan, error) {
 	p.planOutside(profiles, seenMemory)
 	p.planAlso(opts.Also)
 	p.planWorkspaces(profiles, opts.Home)
+	p.planLaunchers(opts.Home, opts.tasks)
 	for _, s := range claudestate.LiveSessions(profiles) {
 		if c := filepath.Clean(s.Cwd); strings.EqualFold(c, p.From) || within(c, p.From) {
 			p.Live = append(p.Live, s)

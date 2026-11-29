@@ -358,7 +358,7 @@ func render(w io.Writer, p *migrate.Plan, header string) {
 
 	var state, outside []migrate.Rewrite
 	for _, r := range p.Rewrites {
-		if r.Kind == migrate.KindAlso || r.Kind == migrate.KindWorkspace {
+		if r.Kind == migrate.KindAlso || r.Kind == migrate.KindWorkspace || r.Kind == migrate.KindLauncher {
 			outside = append(outside, r)
 		} else {
 			state = append(state, r)
@@ -382,6 +382,18 @@ func render(w io.Writer, p *migrate.Plan, header string) {
 		fmt.Fprintf(w, "  Searched the %d other folders Claude Code has worked in:\n", len(p.Workspaces))
 		for _, ws := range p.Workspaces {
 			fmt.Fprintf(w, "    %s\n", ws)
+		}
+	}
+	if len(p.Tasks) > 0 {
+		fmt.Fprintf(w, "\nScheduled tasks the move affects: %d\n", len(p.Tasks))
+		for _, t := range p.Tasks {
+			fmt.Fprintf(w, "  %s\n", t.Name)
+			if t.NamesFolder {
+				fmt.Fprintln(w, "      its action names the folder: change it in Task Scheduler after the move")
+			}
+			for _, f := range t.Files {
+				fmt.Fprintf(w, "      runs beside %s, rewritten with the rest\n", f)
+			}
 		}
 	}
 	if len(p.RelativeMentions) > 0 {

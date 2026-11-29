@@ -77,6 +77,7 @@ func BuildSweep(opts Options) (*Plan, error) {
 	p.planOutside(profiles, seenMemory)
 	p.planAlso(opts.Also)
 	p.planWorkspaces(profiles, opts.Home)
+	p.planLaunchers(opts.Home, opts.tasks)
 	p.checkEntries(opts.Keep)
 	for _, s := range claudestate.LiveSessions(profiles) {
 		if c := filepath.Clean(s.Cwd); strings.EqualFold(c, opts.To) || within(c, opts.To) {
