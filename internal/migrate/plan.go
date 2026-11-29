@@ -60,6 +60,10 @@ type Options struct {
 	Claim []string
 	// Leave names project keys the owner chose not to move.
 	Leave []string
+	// Also names files and folders outside From that refer to it and that no
+	// tool the plan knows owns, such as a plugin sync manifest or a
+	// launcher. They are rewritten with the rest.
+	Also []string
 }
 
 // Plan is what a move would change.
@@ -193,6 +197,7 @@ func Build(opts Options) (*Plan, error) {
 		p.planProfileFiles(pr)
 	}
 	p.planOutside(profiles, seenMemory)
+	p.planAlso(opts.Also)
 	for _, s := range claudestate.LiveSessions(profiles) {
 		if c := filepath.Clean(s.Cwd); strings.EqualFold(c, p.From) || within(c, p.From) {
 			p.Live = append(p.Live, s)
@@ -233,6 +238,9 @@ func validate(opts Options) error {
 		if !filepath.IsAbs(c) || !strings.EqualFold(filepath.Clean(c), filepath.Clean(opts.From)) && !within(c, opts.From) {
 			return fmt.Errorf("migrate: a claimed folder has to be an absolute path inside %s, got %q", opts.From, c)
 		}
+	}
+	if err := validateAlso(opts.Also, opts.From); err != nil {
+		return err
 	}
 	for _, path := range []string{opts.From, opts.To} {
 		if pathspell.LongKey(path) {

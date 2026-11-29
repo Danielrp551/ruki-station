@@ -32,6 +32,9 @@ func BuildSweep(opts Options) (*Plan, error) {
 	if info, err := os.Stat(opts.To); err != nil || !info.IsDir() {
 		return nil, fmt.Errorf("migrate: %s is not a folder that exists; a sweep needs the folder at its new place", opts.To)
 	}
+	if err := validateAlso(opts.Also, opts.To); err != nil {
+		return nil, err
+	}
 	profiles, err := claudestate.Profiles(opts.Home)
 	if err != nil {
 		return nil, err
@@ -70,6 +73,7 @@ func BuildSweep(opts Options) (*Plan, error) {
 		p.planProfileFiles(pr)
 	}
 	p.planOutside(profiles, seenMemory)
+	p.planAlso(opts.Also)
 	for _, s := range claudestate.LiveSessions(profiles) {
 		if c := filepath.Clean(s.Cwd); strings.EqualFold(c, opts.To) || within(c, opts.To) {
 			p.Live = append(p.Live, s)

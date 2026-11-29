@@ -20,9 +20,9 @@ var version = "dev"
 const usage = `ruki-station keeps an AI coding workstation portable across machines.
 
 Usage:
-  ruki-station migrate plan  --from <folder> --to <folder> [--claim <folder>] [--leave <key>] [--json]
-  ruki-station migrate apply --from <folder> --to <folder> [--claim <folder>] [--leave <key>] --yes
-  ruki-station migrate sweep --from <old folder> --to <new folder> [--json] [--yes]
+  ruki-station migrate plan  --from <folder> --to <folder> [--claim <folder>] [--leave <key>] [--also <path>] [--json]
+  ruki-station migrate apply --from <folder> --to <folder> [--claim <folder>] [--leave <key>] [--also <path>] --yes
+  ruki-station migrate sweep --from <old folder> --to <new folder> [--also <path>] [--json] [--yes]
   ruki-station migrate undo  <journal folder> [--interrupted]
   ruki-station version
 
@@ -101,7 +101,17 @@ func moveFlags(name string, stderr io.Writer) (*flag.FlagSet, *migrate.Options) 
 		opts.Leave = append(opts.Leave, s)
 		return nil
 	})
+	alsoFlag(fs, opts)
 	return fs, opts
+}
+
+// alsoFlag adds --also, for files and folders outside the move that refer to
+// it and that no known tool owns.
+func alsoFlag(fs *flag.FlagSet, opts *migrate.Options) {
+	fs.Func("also", "a file or folder outside the move that refers to it, such as a plugin sync manifest or a launcher, to rewrite too (repeatable)", func(s string) error {
+		opts.Also = append(opts.Also, s)
+		return nil
+	})
 }
 
 func migratePlan(args []string, stdout, stderr io.Writer) int {
@@ -190,6 +200,7 @@ func migrateSweep(args []string, stdout, stderr io.Writer) int {
 	opts := migrate.Options{}
 	fs.StringVar(&opts.From, "from", "", "where the folder was before it moved")
 	fs.StringVar(&opts.To, "to", "", "where it is now")
+	alsoFlag(fs, &opts)
 	asJSON := fs.Bool("json", false, "print what would be rewritten as JSON")
 	yes := fs.Bool("yes", false, "rewrite; without it the sweep only shows what it would do")
 	if err := fs.Parse(args); err != nil {
