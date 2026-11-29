@@ -29,7 +29,9 @@ Usage:
 
 migrate moves a workspace folder and rewrites every Claude Code reference to
 it: project folders, transcripts, memory, settings and the projects' own
-files. plan only reads. apply keeps a journal and undoes itself if any step
+files, and what refers to it from outside: the other folders Claude Code has
+worked in, terminals' saved layouts, and the scripts scheduled tasks run.
+plan only reads. apply keeps a journal and undoes itself if any step
 fails; undo reverses a finished migration while nothing has changed since.
 sweep finishes a migration that already happened, rewriting references to
 the old folder that are still there, such as those a running Claude Code

@@ -1,0 +1,195 @@
+# Ruki Station
+
+Keep an AI coding workstation portable across machines: sessions, memory,
+instructions and projects, so that work started on one computer goes on in
+another without noticing the change.
+
+**Status: early.** One command, `migrate`, is complete and has been used to
+move every workspace of a real machine, about 11 GB of Claude Code history
+and more than 900 git worktrees. Synchronising machines is designed and not
+built yet. Expect the command line to change before 1.0.
+
+Ruki Station is an independent project, not affiliated with Anthropic.
+
+## Why
+
+Claude Code keys each project by the absolute path of the folder it was
+opened in. That path names the folder that holds the project's sessions and
+memory, and it is recorded again in every transcript line, in `~/.claude.json`
+and in permission rules. Two machines can only share a project when its path is
+the same on both, and a path under the user's home folder never is, since it
+contains the user name.
+
+So the first step to portable machines is to give every workspace one path,
+the same everywhere, such as `C:\src\...`. Moving a workspace by hand breaks
+it silently: old sessions stop resuming, memory is no longer loaded, and git
+worktrees, Python environments and scripts keep pointing at a folder that is
+gone. `migrate` makes that move, and undoes it if anything fails.
+
+## What `migrate` does
+
+`plan` reads and describes. `apply` does what the plan describes, with a
+journal. A plan covers:
+
+**Claude Code's own state**, in every profile on the machine (`~/.claude` and
+every `~/.claude-<name>` that has settings or state):
+
+- the project folders whose transcripts record a working directory inside the
+  moved folder, renamed to their new keys;
+- transcripts, tool results and memory of those projects;
+- the memory of other projects that mentions the folder;
+- `~/.claude.json` (`projects`, `githubRepoPaths`), settings and permission
+  rules, history, plugin and marketplace records;
+- each profile's `CLAUDE.md`, skills, agents, commands, output styles and
+  hooks, following the links skills managers leave there.
+
+**The projects themselves:** every text file inside the moved folder that
+names it, wherever git tracks it or not. Tracked files show up afterwards as
+uncommitted changes, listed by repository, to review before committing. Git
+worktrees are repaired at both ends with `git worktree repair`.
+
+**What refers to the folder from outside:**
+
+- files in every other folder Claude Code has worked in, as its transcripts,
+  project entries and `githubRepoPaths` record them;
+- terminals' saved layouts: Warp's launch configurations and Windows Terminal's
+  settings;
+- on Windows, the scripts that scheduled tasks run, and the tasks themselves;
+- mentions written below the home folder without it, such as
+  `Documents/Projects/acme/secrets/`, in memory and prose files.
+
+Text is told from binary by content. Every spelling of the path is handled:
+`C:\x`, `C:\\x` inside JSON, `C:/x`, `/c/x` from Git Bash, `/mnt/c/x` from WSL,
+and the project key form `C--x`, each only at a path boundary, so that
+`REPOS-old` and `REPOSITORIES` are left alone.
+
+**What it reports and leaves for you**, each with the reason and what to do:
+
+- Python virtual environments, which cannot be moved, with the exact steps to
+  rebuild each one, including editable installs of projects inside the folder;
+- mentions below the home folder in code, which usually joins them to the home
+  folder at run time;
+- scheduled tasks whose own action names the folder;
+- other AI tools that keep the path inside SQLite (Codex, OpenCode), where
+  replacing bytes would corrupt the database;
+- text files too large to rewrite in memory.
+
+**What makes it refuse**, until you settle it:
+
+- a Claude Code session running inside the folder, or any other process
+  working there (named, with how to make it let go);
+- a project folder with no transcript, which does not record its folder
+  (settle with `--claim` or `--leave`);
+- project entries in `~/.claude.json` that the move would make name the same
+  folder (keep one with `--keep-entry`);
+- a destination that exists, or one on another volume.
+
+## Safety
+
+- `plan` never writes.
+- Every step of `apply` is written to an append-only journal before it runs.
+  A file is never written in place: the new content goes to a temporary file
+  beside it, the original gets a hard link in the journal, and the temporary
+  file is renamed over it.
+- If any step fails, every step already taken is undone before `apply`
+  returns. The tests stop a migration at each of its steps in turn and require
+  the machine to come back byte for byte.
+- A rewrite is refused if it would leave a reference behind, break JSON that
+  was valid, or leave two project entries for one folder.
+- `undo` reverses a finished migration while nothing it touched has changed.
+- `apply --bridge` leaves the old path as a link to the new folder, for
+  sessions that started before the move and still use it, such as a plugin
+  hook; `unbridge` removes it once they have restarted.
+- `sweep` finishes a migration that already happened, rewriting what a running
+  Claude Code wrote back or what an earlier version did not recognise.
+
+## Install
+
+With Go 1.26 or later:
+
+```
+go install github.com/Danielrp551/ruki-station/cmd/ruki-station@latest
+```
+
+Tagged releases will carry binaries for Windows, Linux and macOS; there is
+none yet. `git` must be on the `PATH` to repair worktrees.
+
+## Use
+
+```
+ruki-station migrate plan  --from "C:\Users\me\OneDrive\Work\REPOS" --to "C:\src\work"
+```
+
+Read the plan. Close what it says is running inside the folder, settle any
+problem it reports, and apply the same plan:
+
+```
+ruki-station migrate apply --from "C:\Users\me\OneDrive\Work\REPOS" --to "C:\src\work" --yes
+```
+
+It prints where its journal is. To take the move back while nothing has
+changed since:
+
+```
+ruki-station migrate undo "C:\Users\me\.ruki-station\migrations\20260101T120000Z-1a2b3c"
+```
+
+If a Claude Code that kept running wrote the old path back afterwards:
+
+```
+ruki-station migrate sweep --from "C:\Users\me\OneDrive\Work\REPOS" --to "C:\src\work" --yes
+```
+
+| Option | Commands | Meaning |
+|---|---|---|
+| `--from`, `--to` | all | the folder before and after the move, absolute |
+| `--claim <folder>` | plan, apply | a folder inside `--from` whose project key has no transcript and belongs to the move |
+| `--leave <key>` | plan, apply | a project key without a transcript to leave where it is |
+| `--also <path>` | plan, apply, sweep | a file or folder outside the move to rewrite too; a folder that holds the moved one is walked around it |
+| `--keep-entry <key>` | plan, apply, sweep | the exact `~/.claude.json` project entry to keep where several would name one folder |
+| `--bridge` | apply | leave the old path pointing to the new folder |
+| `--json` | plan, sweep | print the plan as JSON |
+| `--yes` | apply, sweep | do it; without it, only show the plan |
+| `--force` | unbridge | remove the bridge even while sessions from before the move run |
+| `--interrupted` | undo | undo a migration whose process was killed before it finished |
+
+Journals are kept in `~/.ruki-station/migrations`, or under
+`$RUKI_STATION_HOME/migrations` when that is set. A journal holds the
+originals of every file rewritten, as hard links, until you delete it.
+
+## Platforms
+
+Windows 10 and 11 are where it is used. Linux passes the same tests, race
+detector included; macOS builds and is linted, and CI runs the tests on all
+three. Scheduled tasks are only read on Windows.
+
+## Limitations
+
+- One workspace per run, and every plan reads all of Claude Code's history:
+  minutes on a machine with about 11 GB of transcripts.
+- Project keys longer than 200 characters are refused, because Claude Code
+  shortens them in a way its documentation does not specify.
+- Moves stay on one volume; a move across volumes would be a copy.
+
+## What comes next
+
+Synchronising machines, as designed: an encrypted remote that each machine
+appends to, never overwrites; memory and configuration merged three ways;
+sessions forked rather than mixed when two machines extend one; credentials
+that never leave the machine they belong to; and a new machine made ready with
+one command and one login per profile.
+
+## Development
+
+```
+go test ./...
+golangci-lint run ./...
+```
+
+Lint each target system too, since some files build for one only:
+`GOOS=linux golangci-lint run ./...`, and the same for `windows` and `darwin`.
+See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+[Apache License 2.0](LICENSE).

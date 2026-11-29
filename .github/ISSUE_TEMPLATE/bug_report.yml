@@ -1,0 +1,41 @@
+name: Bug report
+description: A migration did something it should not have, or failed to do something it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you. Please take your own paths, user names and any secrets out
+        of everything you paste; `C:\Users\me\...` is enough to understand it.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you ran, what happened, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: plan
+    attributes:
+      label: The plan
+      description: The output of `ruki-station migrate plan` for the same move, with private paths replaced.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Ruki Station version
+      description: The output of `ruki-station version`.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Operating system
+      placeholder: Windows 11 24H2
+    validations:
+      required: true
+  - type: input
+    id: claude
+    attributes:
+      label: Claude Code version
+      description: The output of `claude --version`, if it matters here.
