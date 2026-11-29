@@ -258,6 +258,18 @@ func endsAtBoundary(text string, end int, s Spelling) bool {
 		return true
 	}
 	next := text[end]
+	if next == '.' {
+		// A sentence or an ellipsis can end right after a path, as in
+		// "your current working directory is C:\...\REPOS." Windows drops
+		// trailing dots from a name, so no folder ends in one: a run of dots
+		// followed by something that cannot continue a name ends the path
+		// here. REPOS.bak is still a different folder.
+		j := end
+		for j < len(text) && text[j] == '.' {
+			j++
+		}
+		return j == len(text) || !isNameByte(text[j])
+	}
 	if s == ClaudeKey {
 		// In a key every separator became '-', so a '-' after the match is the
 		// start of a subfolder. Anything else that could be part of a name is

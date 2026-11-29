@@ -57,6 +57,37 @@ func TestALongerNameIsNotTheSameFolder(t *testing.T) {
 	}
 }
 
+// A path at the end of a sentence is followed by its full stop, and Windows
+// drops trailing dots from names, so the dot ends the path. Found in real
+// migrations: Claude Code's own error text, "Note: your current working
+// directory is C:\...\CLINICS-WORK.", was left behind in 61 transcript lines
+// of one workspace. A dot that starts an extension still makes another name.
+func TestAPathEndingASentenceIsRewritten(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ in, want string }{
+		{`directory is ` + oldRoot + `.`, `directory is ` + newRoot + `.`},
+		{`"directory is ` + must(spell(oldRoot, JSONEscaped)) + `.","is_error":true`, `"directory is ` + must(spell(newRoot, JSONEscaped)) + `.","is_error":true`},
+		{`in ` + oldRoot + `. Then`, `in ` + newRoot + `. Then`},
+		{`see ` + oldRoot + `...`, `see ` + newRoot + `...`},
+		{`(in ` + must(spell(oldRoot, ForwardSlash)) + `.)`, `(in ` + must(spell(newRoot, ForwardSlash)) + `.)`},
+		{`"at ` + must(spell(oldRoot, JSONEscaped)) + `.\n"`, `"at ` + must(spell(newRoot, JSONEscaped)) + `.\n"`},
+	} {
+		got, n := Rewrite(tc.in, oldRoot, newRoot)
+		if got != tc.want {
+			t.Errorf("Rewrite(%q)\n got %q\nwant %q", tc.in, got, tc.want)
+		}
+		if c := Count(tc.in, oldRoot).Total(); c != n.Total() || n.Total() != 1 {
+			t.Errorf("%q: Rewrite replaced %d, Count found %d, want 1 and 1", tc.in, n.Total(), c)
+		}
+	}
+	for _, in := range []string{oldRoot + `.bak`, oldRoot + `.old\x`, oldRoot + `..2`, oldRoot + `.-x`} {
+		if got, n := Rewrite(in, oldRoot, newRoot); got != in || n.Total() != 0 {
+			t.Errorf("rewrote a different folder: %q became %q", in, got)
+		}
+	}
+}
+
 // The same folder spelled inside a longer path is not the same folder either:
 // D:\backup\C... is not C:\..., and /home/x/c/Users is not /c/Users.
 func TestAMatchMustStartAtAPathBoundary(t *testing.T) {
