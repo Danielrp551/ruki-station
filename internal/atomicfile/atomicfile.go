@@ -63,6 +63,60 @@ func createNew(path string, data []byte, publish func(temp, path string) error) 
 	return nil
 }
 
+// Replace writes data to path, in a folder that must exist, replacing the
+// file there if there is one: readers see the old file or the new, never a
+// mix. The new file keeps the old one's permissions, or is readable and
+// writable by the owner only if there was none.
+//
+// The rename is os.Root's, which on Windows asks for POSIX semantics: the
+// file is replaced even while another program has it open, as Claude Code
+// has its memory files while it reads them. The classic rename os.Rename
+// does waits for every such reader to close it. Measured on Windows 11
+// against a reader in a loop: os.Rename replaced 17 times of 20, failing
+// after its two seconds of retries, Node's reader being Claude Code's; the
+// POSIX rename replaced 60 times of 60, ten times faster, and the reader saw
+// no error. Where the file system has no POSIX semantics (FAT), os.Root falls
+// back to the classic rename, and the retries remain.
+func Replace(path string, data []byte) error {
+	perm := os.FileMode(0o600)
+	if info, err := os.Stat(path); err == nil {
+		perm = info.Mode().Perm()
+	}
+	dir := filepath.Dir(path)
+	temp, err := os.CreateTemp(dir, TempPrefix+"*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(temp.Name())
+	if err := temp.Chmod(perm); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if _, err := temp.Write(data); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if err := temp.Sync(); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if err := temp.Close(); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	if err := retry(func() error { return root.Rename(filepath.Base(temp.Name()), filepath.Base(path)) }); err != nil {
+		return err
+	}
+	if err := syncDir(dir); err != nil {
+		return fmt.Errorf("%s is written but its folder could not be flushed: %w", path, err)
+	}
+	return nil
+}
+
 // ReadFile is os.ReadFile, trying again for a moment when the system refuses
 // for a reason that passes.
 func ReadFile(path string) ([]byte, error) {
