@@ -75,42 +75,71 @@ func (s Station) remoteFolder() (string, error) {
 	return c.Folder, nil
 }
 
-// useRemote records folder as this machine's remote. A machine keeps one
-// remote: naming another is refused, not done silently.
-func (s Station) useRemote(folder string) error {
+// useRemote runs do with folder as this machine's remote, and keeps it as
+// the machine's remote. A machine keeps one remote: naming another is
+// refused, not done silently.
+//
+// Found by the independent review: the folder was recorded before anything
+// checked it, so a typo, or a share out of reach, bound the machine to it,
+// and the right folder was refused from then on. The folder is now opened
+// first, and checked by check when given; and if do fails, a folder that was
+// not this machine's remote before is not kept. It is recorded before do
+// runs, so a command stopped midway is finished by running it again.
+func (s Station) useRemote(ctx context.Context, id *identity.Identity, folder string, check func(context.Context, remote.Remote) error, do func(reconcile.Machine) error) error {
 	if !filepath.IsAbs(folder) {
 		return fmt.Errorf("station: the remote must be an absolute path, got %q", folder)
 	}
 	folder = filepath.Clean(folder)
+	kept := false
 	switch current, err := s.remoteFolder(); {
 	case err == nil && current == folder:
-		return nil
+		kept = true
 	case err == nil:
 		return fmt.Errorf("station: this machine already synchronizes through %s", current)
 	case !errors.Is(err, ErrNotSetUp):
 		return err
 	}
-	if err := os.MkdirAll(s.syncDir(), 0o700); err != nil {
-		return fmt.Errorf("station: %w", err)
-	}
-	data, err := json.MarshalIndent(config{Format: configFormat, Folder: folder}, "", "  ")
+	r, err := remote.OpenFolder(folder)
 	if err != nil {
-		return fmt.Errorf("station: %w", err)
+		return err
 	}
-	return atomicfile.Replace(s.configPath(), append(data, '\n'))
+	if check != nil {
+		if err := check(ctx, r); err != nil {
+			return err
+		}
+	}
+	if !kept {
+		if err := os.MkdirAll(s.syncDir(), 0o700); err != nil {
+			return fmt.Errorf("station: %w", err)
+		}
+		data, err := json.MarshalIndent(config{Format: configFormat, Folder: folder}, "", "  ")
+		if err != nil {
+			return fmt.Errorf("station: %w", err)
+		}
+		if err := atomicfile.Replace(s.configPath(), append(data, '\n')); err != nil {
+			return err
+		}
+	}
+	err = do(reconcile.Machine{Remote: r, Identity: id, State: s.stateDir()})
+	if err != nil && !kept {
+		if rmErr := os.Remove(s.configPath()); rmErr != nil {
+			return errors.Join(err, fmt.Errorf("station: %s was not taken back: %w", s.configPath(), rmErr))
+		}
+	}
+	return err
 }
 
 // machine returns this machine as reconcile sees it.
-func (s Station) machine(id *identity.Identity) (reconcile.Machine, string, error) {
+func (s Station) machine(id *identity.Identity) (reconcile.Machine, error) {
 	folder, err := s.remoteFolder()
 	if err != nil {
-		return reconcile.Machine{}, "", err
+		return reconcile.Machine{}, err
 	}
 	r, err := remote.OpenFolder(folder)
 	if err != nil {
-		return reconcile.Machine{}, "", err
+		return reconcile.Machine{}, err
 	}
-	return reconcile.Machine{Remote: r, Identity: id, State: s.stateDir()}, folder, nil
+	return reconcile.Machine{Remote: r, Identity: id, State: s.stateDir()}, nil
 }
 
 // Init makes folder a remote, with this machine as its first member, and
@@ -120,14 +149,7 @@ func (s Station) Init(ctx context.Context, folder string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := s.useRemote(folder); err != nil {
-		return "", err
-	}
-	m, _, err := s.machine(id)
-	if err != nil {
-		return "", err
-	}
-	if err := reconcile.Init(ctx, m); err != nil {
+	if err := s.useRemote(ctx, id, folder, nil, func(m reconcile.Machine) error { return reconcile.Init(ctx, m) }); err != nil {
 		return "", err
 	}
 	return id.Public().Fingerprint(), nil
@@ -140,14 +162,11 @@ func (s Station) Request(ctx context.Context, folder string) (machine, fingerpri
 	if err != nil {
 		return "", "", err
 	}
-	if err := s.useRemote(folder); err != nil {
-		return "", "", err
-	}
-	m, _, err := s.machine(id)
-	if err != nil {
-		return "", "", err
-	}
-	fp, err := reconcile.Request(ctx, m)
+	var fp string
+	err = s.useRemote(ctx, id, folder, reconcile.CheckRemote, func(m reconcile.Machine) error {
+		fp, err = reconcile.Request(ctx, m)
+		return err
+	})
 	if err != nil {
 		return "", "", err
 	}
@@ -184,7 +203,7 @@ func (s Station) Join(ctx context.Context, fingerprint string) error {
 	if err != nil {
 		return err
 	}
-	m, _, err := s.machine(id)
+	m, err := s.machine(id)
 	if err != nil {
 		return err
 	}
@@ -197,8 +216,7 @@ func (s Station) member() (reconcile.Machine, error) {
 	if err != nil {
 		return reconcile.Machine{}, err
 	}
-	m, _, err := s.machine(id)
-	return m, err
+	return s.machine(id)
 }
 
 // Sync runs one cycle over Claude Code's memory, or only previews it.
@@ -223,17 +241,18 @@ type Status struct {
 	Remote string
 }
 
-// Status returns what this machine knows, from its own state.
+// Status returns what this machine knows, from its own state: the remote is
+// not reached, so it answers with the remote out of reach too.
 func (s Station) Status() (Status, error) {
 	id, err := s.identity(false)
 	if err != nil {
 		return Status{}, err
 	}
-	m, folder, err := s.machine(id)
+	folder, err := s.remoteFolder()
 	if err != nil {
 		return Status{}, err
 	}
-	st, err := reconcile.Inspect(m)
+	st, err := reconcile.Inspect(id, s.stateDir())
 	if err != nil {
 		return Status{}, err
 	}

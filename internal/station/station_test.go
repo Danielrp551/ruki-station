@@ -115,6 +115,11 @@ func TestTwoMachinesKeepTheirMemoryTheSame(t *testing.T) {
 func TestAMachineKeepsItsIdentityAndItsRemote(t *testing.T) {
 	t.Parallel()
 	remote, other := t.TempDir(), t.TempDir()
+	for _, r := range []string{remote, other} {
+		if _, err := machineAt(t).Init(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
 	s := machineAt(t)
 	id1, fp1, err := s.Request(ctx, remote)
 	if err != nil {
@@ -129,6 +134,110 @@ func TestAMachineKeepsItsIdentityAndItsRemote(t *testing.T) {
 	}
 	if _, _, err := s.Request(ctx, "relative"); err == nil {
 		t.Error("a relative remote was accepted")
+	}
+}
+
+// Found by the independent review: init and request recorded the folder
+// before anything checked it, so a typo, or a share out of reach, bound the
+// machine to it, and the right folder was refused from then on; and request
+// took any folder for a remote. A folder is now opened first, request
+// requires a remote init made, and a command that fails does not keep a
+// folder the machine did not have.
+func TestAFolderThatFailsIsNotKept(t *testing.T) {
+	t.Parallel()
+	real := t.TempDir()
+	if _, err := machineAt(t).Init(ctx, real); err != nil {
+		t.Fatal(err)
+	}
+	typo := filepath.Join(t.TempDir(), "kuov")
+	empty := t.TempDir()
+	newer := t.TempDir()
+	if err := os.WriteFile(filepath.Join(newer, "format"), []byte(`{"format":2}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := machineAt(t)
+	for name, folder := range map[string]string{"missing": typo, "not a remote": empty, "another format": newer} {
+		_, _, err := s.Request(ctx, folder)
+		if err == nil {
+			t.Fatalf("a request through a folder %s succeeded", name)
+		}
+		if name == "not a remote" && !errors.Is(err, reconcile.ErrNotARemote) {
+			t.Errorf("a request through an empty folder = %v, want ErrNotARemote", err)
+		}
+		if name == "another format" && !strings.Contains(err.Error(), "format 2") {
+			t.Errorf("a request through a remote of another format = %v", err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(s.Home, "sync", "remote.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a failed request left the remote recorded: %v", err)
+	}
+	if _, _, err := s.Request(ctx, real); err != nil {
+		t.Errorf("after failed requests, the right remote is refused: %v", err)
+	}
+
+	i := machineAt(t)
+	if _, err := i.Init(ctx, typo); err == nil {
+		t.Fatal("init through a folder that does not exist succeeded")
+	}
+	if _, err := os.Stat(typo); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("init made the folder that did not exist: %v", err)
+	}
+	if _, _, err := i.Request(ctx, real); err != nil {
+		t.Errorf("after a failed init, a request through the right remote = %v", err)
+	}
+	// A remote already made by another machine is joined, not made again;
+	// the folder of the failed init is not kept, and another may be made.
+	j := machineAt(t)
+	if _, err := j.Init(ctx, real); err == nil || !strings.Contains(err.Error(), "join it instead") {
+		t.Errorf("init over another machine's remote = %v", err)
+	}
+	if _, err := j.Init(ctx, t.TempDir()); err != nil {
+		t.Errorf("after a failed init, init through another folder = %v", err)
+	}
+}
+
+// The folder is recorded before the command runs, so one stopped midway is
+// finished by running it again, through the same folder.
+func TestTheRemoteIsRecordedBeforeTheCommandRuns(t *testing.T) {
+	t.Parallel()
+	s := machineAt(t)
+	folder := t.TempDir()
+	id, err := s.identity(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorded := ""
+	err = s.useRemote(ctx, id, folder, nil, func(reconcile.Machine) error {
+		recorded, _ = s.remoteFolder()
+		return nil
+	})
+	if err != nil || recorded != filepath.Clean(folder) {
+		t.Errorf("while the command ran, the recorded remote was %q (%v), want %s", recorded, err, folder)
+	}
+}
+
+// Found by the independent review: status opened the remote first, so with
+// the share out of reach it failed instead of saying what the machine knows.
+func TestStatusNeedsNoRemote(t *testing.T) {
+	t.Parallel()
+	laptop, _, remote := joined(t)
+	writeMemory(t, laptop, "C--src-a", "a.md", "- note\n")
+	if _, err := laptop.Sync(ctx, DefaultPolicy(), false); err != nil {
+		t.Fatal(err)
+	}
+	moved := remote + "-offline"
+	if err := os.Rename(remote, moved); err != nil {
+		t.Fatal(err)
+	}
+	st, err := laptop.Status()
+	if err != nil || st.Remote != filepath.Clean(remote) || st.Files != 1 || len(st.Members) != 2 {
+		t.Errorf("status with the remote out of reach = %+v, %v", st, err)
+	}
+	if _, err := os.Stat(remote); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("status made the remote's folder again: %v", err)
+	}
+	if err := os.Rename(moved, remote); err != nil {
+		t.Fatal(err)
 	}
 }
 

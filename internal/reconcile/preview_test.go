@@ -116,7 +116,7 @@ func TestInspectSaysWhatAMachineKnows(t *testing.T) {
 	laptop.write(t, laterPath, "- a note\n")
 	laptop.cycle(t)
 	pc.cycle(t)
-	st, err := Inspect(pc.Machine)
+	st, err := Inspect(pc.Identity, pc.State)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +143,7 @@ func TestInspectSaysWhatAMachineKnows(t *testing.T) {
 	view := behind(pc, h)
 	h.set(func(name string) bool { return strings.HasPrefix(name, "blobs/"+laptop.Identity.Machine+"/") })
 	view.cycle(t)
-	st, err = Inspect(pc.Machine)
+	st, err = Inspect(pc.Identity, pc.State)
 	if err != nil {
 		t.Fatal(err)
 	}

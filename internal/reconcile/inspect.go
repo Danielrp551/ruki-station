@@ -1,8 +1,12 @@
 package reconcile
 
 import (
+	"context"
+	"errors"
 	"maps"
 	"slices"
+
+	"github.com/Danielrp551/ruki-station/internal/identity"
 )
 
 // Status is what a machine knows of its remote, from its own state alone.
@@ -31,9 +35,15 @@ type MemberStatus struct {
 	Self bool
 }
 
-// Inspect returns what m knows of its remote. It reads only this machine's
-// state, holding its lock for the moment it takes.
-func Inspect(m Machine) (Status, error) {
+// Inspect returns what the machine of id knows of its remote, from its state
+// in the folder state alone, holding its lock for the moment it takes.
+//
+// Found by the independent review: status opened the remote first, so with
+// the share out of reach, as on a laptop away from home, it failed instead
+// of saying what the machine knows. Inspect is given no remote at all: one
+// that refuses every use.
+func Inspect(id *identity.Identity, state string) (Status, error) {
+	m := Machine{Remote: noRemote{}, Identity: id, State: state}
 	s, err := open(m)
 	if err != nil {
 		return Status{}, err
@@ -62,3 +72,13 @@ func Inspect(m Machine) (Status, error) {
 	}
 	return st, nil
 }
+
+// errNoRemote reports a use of the remote where none is to be used.
+var errNoRemote = errors.New("reconcile: this reads only the machine's own state, never the remote")
+
+// noRemote is a remote that refuses every use.
+type noRemote struct{}
+
+func (noRemote) Get(context.Context, string, int64) ([]byte, error) { return nil, errNoRemote }
+func (noRemote) Put(context.Context, string, []byte) error          { return errNoRemote }
+func (noRemote) List(context.Context, string) ([]string, error)     { return nil, errNoRemote }

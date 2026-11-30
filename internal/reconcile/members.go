@@ -43,6 +43,32 @@ type formatMark struct {
 	Format int `json:"format"`
 }
 
+// ErrNotARemote reports a folder that Init has not made a remote.
+var ErrNotARemote = errors.New("reconcile: the folder is not a remote: run init there on the first machine, or check the path")
+
+// CheckRemote tells whether r is a remote Init made, of the format this
+// program knows: a request sent to any other folder would never be seen.
+func CheckRemote(ctx context.Context, r remote.Remote) error {
+	data, err := r.Get(ctx, formatObject, maxFormat)
+	if errors.Is(err, fs.ErrNotExist) {
+		return ErrNotARemote
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrNotARemote, err)
+	}
+	var mark formatMark
+	if err := json.Unmarshal(data, &mark); err != nil {
+		return fmt.Errorf("%w: its format mark does not read", ErrNotARemote)
+	}
+	if mark.Format != remoteFormat {
+		return fmt.Errorf("reconcile: the remote is of format %d, and this program knows only %d", mark.Format, remoteFormat)
+	}
+	return nil
+}
+
+// maxFormat is the most bytes the format mark read from a remote may hold.
+const maxFormat = 1 << 10
+
 // enrollment is the body of a genesis or enroll record: the machine let in,
 // the epoch key wrapped for it, and every member the writer trusted then, the
 // new one included, which a joining machine adopts once it has checked the
