@@ -26,18 +26,20 @@ with a journal that undoes the move if any step fails.
 The smallest slice of synchronisation that is worth having: Claude Code's
 auto memory, kept the same on two machines.
 
-- A machine id, generated locally and never copied.
-- A remote that is a plain folder (a shared drive, a USB disk), behind an
-  interface the next milestone implements again.
-- One append-only log per machine on the remote: a machine only ever adds to
-  its own, so the remote cannot have write conflicts.
-- Blobs compressed and encrypted on the client before they leave it.
-- Three-way merge of each memory file against the last version both sides
-  agreed on; edits that overlap keep both versions, visibly.
-- Guards that work unattended: a file that does not parse, is all zeros or
+- [x] Three-way merge of memory files: frontmatter by key, the body by lines;
+  edits that overlap keep both versions, visibly. Checked against
+  `git merge-file` on 20,000 random cases.
+- [x] A remote that is a plain folder (a local disk, a network share), behind
+  an interface the next milestone implements again. A name, once taken, is
+  never taken again or overwritten.
+- [ ] A machine id, generated locally and never copied.
+- [ ] One append-only log per machine on the remote: a machine only ever adds
+  to its own, so the remote cannot have write conflicts.
+- [ ] Blobs compressed and encrypted on the client before they leave it.
+- [ ] Guards that work unattended: a file that does not parse, is all zeros or
   collapsed in size is never published; a cycle that would change too many
   files stops; every authored file keeps its history.
-- `ruki-station init`, `sync` and `status`.
+- [ ] `ruki-station init`, `sync` and `status`.
 
 ## 2. Anywhere
 
