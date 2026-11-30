@@ -41,7 +41,7 @@ func movedWithLeftovers(t *testing.T) (fixture, []string) {
 
 func sweepOpts(t *testing.T, f fixture) ApplyOptions {
 	t.Helper()
-	return ApplyOptions{Options: Options{Home: f.home, From: f.from, To: f.to}, StateDir: t.TempDir()}
+	return ApplyOptions{Options: Options{Home: f.home, From: f.from, To: f.to}, StateDir: tempDir(t)}
 }
 
 func TestSweepRewritesWhatAMoveLeftBehind(t *testing.T) {
@@ -120,7 +120,7 @@ func TestSweepRefusesUnlessTheMoveIsFinished(t *testing.T) {
 func TestSweepRefusesWhileASessionRunsInTheDestination(t *testing.T) {
 	t.Parallel()
 	f, _ := movedWithLeftovers(t)
-	pid, created := startClaude(t, t.TempDir())
+	pid, created := startClaude(t, tempDir(t))
 	register(t, f.home, pid, created, "busy", f.to)
 	before := snapshot(t, filepath.Dir(f.home))
 

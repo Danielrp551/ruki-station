@@ -112,7 +112,7 @@ func TestTheTerminalTheMoveRunsFromIsNamedAsSuch(t *testing.T) {
 // and the rename only says "Access is denied". The plan names the process
 // first, and apply refuses before touching anything.
 func TestAProcessWorkingInsideIsNamedAndBlocksTheMove(t *testing.T) {
-	if _, err := proc.WorkingIn(t.TempDir()); errors.Is(err, proc.ErrUnsupported) {
+	if _, err := proc.WorkingIn(tempDir(t)); errors.Is(err, proc.ErrUnsupported) {
 		t.Skip("this system cannot tell a process's working directory")
 	}
 	f := newApplyFixture(t)
@@ -140,7 +140,7 @@ func TestAProcessWorkingInsideIsNamedAndBlocksTheMove(t *testing.T) {
 	}
 
 	before := snapshot(t, filepath.Dir(f.from))
-	_, err = Apply(ApplyOptions{Options: Options{Home: f.home, From: f.from, To: f.to}, StateDir: t.TempDir()})
+	_, err = Apply(ApplyOptions{Options: Options{Home: f.home, From: f.from, To: f.to}, StateDir: tempDir(t)})
 	if err == nil {
 		t.Fatal("Apply moved a folder a process is working in")
 	}
@@ -153,11 +153,11 @@ func TestAProcessWorkingInsideIsNamedAndBlocksTheMove(t *testing.T) {
 // folder would otherwise stop it from moving back after the files had been
 // restored, leaving the two halves of the migration apart.
 func TestUndoRefusesWhileAProcessWorksInTheMovedFolder(t *testing.T) {
-	if _, err := proc.WorkingIn(t.TempDir()); errors.Is(err, proc.ErrUnsupported) {
+	if _, err := proc.WorkingIn(tempDir(t)); errors.Is(err, proc.ErrUnsupported) {
 		t.Skip("this system cannot tell a process's working directory")
 	}
 	f := newApplyFixture(t)
-	res, err := Apply(ApplyOptions{Options: Options{Home: f.home, From: f.from, To: f.to}, StateDir: t.TempDir()})
+	res, err := Apply(ApplyOptions{Options: Options{Home: f.home, From: f.from, To: f.to}, StateDir: tempDir(t)})
 	if err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
@@ -221,7 +221,7 @@ func startClaude(t *testing.T, dir string) (pid int, created uint64) {
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
-	bin := filepath.Join(t.TempDir(), name)
+	bin := filepath.Join(tempDir(t), name)
 	b, err := os.ReadFile(self)
 	if err != nil {
 		t.Fatal(err)

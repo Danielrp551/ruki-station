@@ -49,7 +49,7 @@ func TestFilesTheOwnerNamesAreRewrittenWithTheMove(t *testing.T) {
 		}
 	}
 
-	res, err := Apply(ApplyOptions{Options: opts, StateDir: t.TempDir()})
+	res, err := Apply(ApplyOptions{Options: opts, StateDir: tempDir(t)})
 	if err != nil {
 		t.Fatalf("Apply: %v", err)
 	}

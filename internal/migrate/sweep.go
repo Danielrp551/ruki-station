@@ -21,6 +21,7 @@ import (
 // working directory their transcripts record, as Build does, so a sibling
 // whose key only shares the prefix is never swept.
 func BuildSweep(opts Options) (*Plan, error) {
+	opts = canonicalOptions(opts)
 	for name, path := range map[string]string{"from": opts.From, "to": opts.To, "home": opts.Home} {
 		if !filepath.IsAbs(path) {
 			return nil, fmt.Errorf("migrate: %s must be an absolute path, got %q", name, path)

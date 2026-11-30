@@ -261,6 +261,7 @@ type Rewrite struct {
 // Build describes what moving opts.From to opts.To would change. It does not
 // change anything.
 func Build(opts Options) (*Plan, error) {
+	opts = canonicalOptions(opts)
 	if err := validate(opts); err != nil {
 		return nil, err
 	}

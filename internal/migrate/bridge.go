@@ -3,7 +3,6 @@ package migrate
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/Danielrp551/ruki-station/internal/claudestate"
@@ -14,7 +13,7 @@ import (
 // migration leaves.
 func bridged(from, to string) bool {
 	t, ok := link.Target(from)
-	return ok && strings.EqualFold(filepath.Clean(t), filepath.Clean(to))
+	return ok && strings.EqualFold(canonical(t), canonical(to))
 }
 
 // Unbridge removes the link a migration left at from. While a Claude Code
@@ -22,6 +21,7 @@ func bridged(from, to string) bool {
 // so removing it is refused unless forced; a session whose start cannot be
 // told counts as one from before.
 func Unbridge(home, from, to string, force bool) error {
+	home, from, to = canonical(home), canonical(from), canonical(to)
 	if !bridged(from, to) {
 		return fmt.Errorf("migrate: %s is not a bridge to %s", from, to)
 	}

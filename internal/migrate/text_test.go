@@ -12,7 +12,7 @@ import (
 // file found in a real workspace, or the shape of one.
 func TestTextIsToldByContentWhereTheExtensionSaysNothing(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
+	dir := tempDir(t)
 	path := `C:\Users\me\OneDrive\ACME\BILLING\REPOS`
 	utf16 := []byte{0xFF, 0xFE}
 	for _, r := range "ROOT=" + path {

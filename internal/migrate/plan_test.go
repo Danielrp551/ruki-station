@@ -16,9 +16,16 @@ type fixture struct {
 	home, from, to, projects string
 }
 
+// tempDir is a temporary folder in the canonical form the plan works in, as
+// Claude Code, git and the process table report it.
+func tempDir(t *testing.T) string {
+	t.Helper()
+	return canonical(t.TempDir())
+}
+
 func newFixture(t *testing.T) fixture {
 	t.Helper()
-	root := t.TempDir()
+	root := tempDir(t)
 	f := fixture{
 		home: filepath.Join(root, "home"),
 		from: filepath.Join(root, "OneDrive", "ACME", "BILLING", "REPOS"),

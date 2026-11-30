@@ -15,7 +15,7 @@ import (
 // listed.
 func TestMentionsBelowTheHomeFolderAreRewrittenInProseAndReportedInCode(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
+	root := tempDir(t)
 	home := filepath.Join(root, "home")
 	from := filepath.Join(home, "Documents", "Projects", "companies")
 	to := filepath.Join(root, "src", "personal", "ventures")
@@ -69,7 +69,7 @@ func TestMentionsBelowTheHomeFolderAreRewrittenInProseAndReportedInCode(t *testi
 		t.Errorf("Claude Code history listed for review: %s", history)
 	}
 
-	res, err := Apply(ApplyOptions{Options: Options{Home: home, From: from, To: to}, StateDir: t.TempDir()})
+	res, err := Apply(ApplyOptions{Options: Options{Home: home, From: from, To: to}, StateDir: tempDir(t)})
 	if err != nil {
 		t.Fatalf("Apply: %v", err)
 	}

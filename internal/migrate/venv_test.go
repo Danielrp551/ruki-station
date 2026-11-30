@@ -86,7 +86,7 @@ func TestPlanGivesEachAffectedEnvironmentStepsThatWork(t *testing.T) {
 
 func TestEditableLocationReadsFileURLs(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
+	dir := tempDir(t)
 	cases := map[string]string{
 		`{"dir_info":{"editable":true},"url":"file:///opt/my%20proj"}`: filepath.Clean(filepath.FromSlash("/opt/my proj")),
 		`{"dir_info":{"editable":false},"url":"file:///opt/x"}`:        "",

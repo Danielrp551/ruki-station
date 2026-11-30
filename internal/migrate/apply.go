@@ -83,6 +83,7 @@ func execute(opts ApplyOptions, build func(Options) (*Plan, error), run func(*ap
 	if !filepath.IsAbs(opts.StateDir) {
 		return nil, fmt.Errorf("migrate: the state folder must be an absolute path, got %q", opts.StateDir)
 	}
+	opts.StateDir = canonical(opts.StateDir)
 	unlock, err := lock(opts.StateDir)
 	if err != nil {
 		return nil, err

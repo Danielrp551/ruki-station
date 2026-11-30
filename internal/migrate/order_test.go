@@ -12,7 +12,7 @@ import (
 func TestUndoWaitsForLaterMigrationsInsideItsFolder(t *testing.T) {
 	t.Parallel()
 	f := newApplyFixture(t)
-	state := t.TempDir()
+	state := tempDir(t)
 	first, err := Apply(ApplyOptions{Options: Options{Home: f.home, From: f.from, To: f.to}, StateDir: state})
 	if err != nil {
 		t.Fatalf("first Apply: %v", err)

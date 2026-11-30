@@ -37,6 +37,9 @@ func RealPath(path string) (string, error) {
 	}
 	final := windows.UTF16ToString(buf[:n])
 	// The API answers in the \\?\ form; everything else here uses plain paths.
-	final = strings.TrimPrefix(final, `\\?\UNC\`)
+	// A network path keeps the two backslashes it starts with.
+	if rest, ok := strings.CutPrefix(final, `\\?\UNC\`); ok {
+		return `\\` + rest, nil
+	}
 	return strings.TrimPrefix(final, `\\?\`), nil
 }

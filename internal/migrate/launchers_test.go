@@ -98,7 +98,7 @@ func TestPlanFindsLaunchersAndScheduledTasks(t *testing.T) {
 // folder, a copy or a test, does not ask the scheduler.
 func TestTasksAreOnlyReadForTheRunningUsersHome(t *testing.T) {
 	t.Parallel()
-	tasks, err := tasksFor(t.TempDir(), nil)
+	tasks, err := tasksFor(tempDir(t), nil)
 	if err != nil || tasks != nil {
 		t.Errorf("tasksFor(another home) = %v, %v; want none", tasks, err)
 	}

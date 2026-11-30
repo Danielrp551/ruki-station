@@ -27,7 +27,7 @@ func newApplyFixture(t *testing.T) fixture {
 
 func applyOpts(t *testing.T, f fixture) ApplyOptions {
 	t.Helper()
-	return ApplyOptions{Options: Options{Home: f.home, From: f.from, To: f.to}, StateDir: t.TempDir()}
+	return ApplyOptions{Options: Options{Home: f.home, From: f.from, To: f.to}, StateDir: tempDir(t)}
 }
 
 func TestApplyMovesEverythingAndUndoPutsItBack(t *testing.T) {
@@ -147,7 +147,7 @@ func TestAMigrationThatPanicsAtAnyStepRollsBackExactly(t *testing.T) {
 func TestApplyRefusesWhileASessionRunsInside(t *testing.T) {
 	t.Parallel()
 	f := newApplyFixture(t)
-	pid, created := startClaude(t, t.TempDir())
+	pid, created := startClaude(t, tempDir(t))
 	register(t, f.home, pid, created, "busy", f.from)
 	before := snapshot(t, filepath.Dir(f.home))
 
