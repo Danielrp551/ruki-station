@@ -165,15 +165,18 @@ func ReadFile(path string) ([]byte, error) {
 }
 
 // retry runs op until it succeeds, fails for a reason that does not pass,
-// or patience runs out, waiting twice as long each time.
+// or patience runs out, waiting twice as long each time and never past the
+// deadline. Found by the independent review: stopping when the next wait
+// would cross the deadline gave up after about one second, not two.
 func retry(op func() error) error {
 	deadline := time.Now().Add(patience)
 	for wait := time.Millisecond; ; wait *= 2 {
 		err := op()
-		if err == nil || !passing(err) || time.Now().Add(wait).After(deadline) {
+		left := time.Until(deadline)
+		if err == nil || !passing(err) || left <= 0 {
 			return err
 		}
-		time.Sleep(wait)
+		time.Sleep(min(wait, left))
 	}
 }
 
