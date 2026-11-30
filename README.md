@@ -4,10 +4,11 @@ Keep an AI coding workstation portable across machines: sessions, memory,
 instructions and projects, so that work started on one computer goes on in
 another without noticing the change.
 
-**Status: early.** One command, `migrate`, is complete and has been used to
-move every workspace of a real machine, about 11 GB of Claude Code history
-and more than 900 git worktrees. Synchronising machines is designed and not
-built yet. Expect the command line to change before 1.0.
+**Status: early.** `migrate` is complete and has been used to move every
+workspace of a real machine, about 11 GB of Claude Code history and more than
+900 git worktrees. Synchronising Claude Code's memory between machines is
+built and tested, and not yet proven between two real machines. Expect the
+command line to change before 1.0.
 
 Ruki Station is an independent project, not affiliated with Anthropic.
 
@@ -103,6 +104,38 @@ paths of `REPOS-old` and `REPOSITORIES` are left alone.
 - `sweep` finishes a migration that already happened, rewriting what a running
   Claude Code wrote back or what an earlier version did not recognise.
 
+## Synchronising memory
+
+`init`, `request`, `enroll`, `join`, `sync` and `status` keep Claude Code's
+auto memory the same on every machine, through a remote: a folder every
+machine can reach, such as a network share.
+
+```
+ruki-station init --remote <folder>          # on the first machine
+ruki-station request --remote <folder>       # on another: shows its fingerprint
+ruki-station enroll <machine> --fingerprint <fingerprint read on that machine's screen>
+ruki-station join --fingerprint <fingerprint read on the enrolling machine's screen>
+ruki-station sync --dry-run                  # what a cycle would do, changing nothing
+ruki-station sync                            # one cycle; --every 5m repeats it
+```
+
+- **Nothing leaves a machine in the clear.** Each machine has an identity made
+  on it and never copied (on Windows sealed with DPAPI). Content and records
+  are encrypted with a key wrapped for each machine with age's post-quantum
+  hybrid recipient, and every record is signed by its machine.
+- **A machine is let in by a person**, who compares fingerprints on both
+  screens. A remote cannot make a machine trust another it did not let in.
+- **Edits made apart are merged.** Each memory file's frontmatter merges by
+  key, the later write's timestamp winning, and its body by lines; edits that
+  overlap keep both versions between conflict markers, which `sync` lists.
+- **Damage does not spread.** A file that holds NUL bytes, is not UTF-8, was
+  left empty or lost most of itself is not published; a cycle that would
+  overwrite or delete too many files stops before changing anything; a file
+  that cannot be read is never taken for deleted.
+- **A cycle can stop anywhere** and the next one finishes it: blobs, then the
+  record naming them, then the files, each step journaled once it is durable.
+  The tests stop a cycle at every such step, on either machine.
+
 ## Install
 
 With Go 1.26 or later:
@@ -178,12 +211,12 @@ three. Scheduled tasks are only read on Windows.
 
 ## What comes next
 
-Synchronising machines, as designed: an encrypted remote that each machine
-appends to, never overwrites; memory and configuration merged three ways;
-sessions forked rather than mixed when two machines extend one; credentials
-that never leave the machine they belong to; and a new machine made ready with
-one command and one login per profile. The milestones, and where each stands,
-are in [docs/ROADMAP.md](docs/ROADMAP.md).
+The first real test of synchronisation between two machines; then remotes
+other than a folder, and more than memory: configuration merged three ways,
+sessions forked rather than mixed when two machines extend one, credentials
+that never leave the machine they belong to, and a new machine made ready
+with one command and one login per profile. The milestones, and where each
+stands, are in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Development
 

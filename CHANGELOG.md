@@ -8,6 +8,12 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- Synchronisation of Claude Code's auto memory between machines through a
+  folder remote: `init`, `request`, `enroll`, `join`, `sync` (with
+  `--dry-run` and `--every`) and `status`. Content and records are encrypted
+  and signed; machines are let in by comparing fingerprints; edits made apart
+  are merged, frontmatter by key and the body by lines.
+
 - `migrate plan`, `apply`, `sweep`, `undo` and `unbridge`: move a workspace
   folder and rewrite every reference to it, with a journal that undoes the
   whole migration if any step fails.

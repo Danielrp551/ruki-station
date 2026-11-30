@@ -47,20 +47,33 @@ Project entries in ~/.claude.json that the move would make name one folder
 are reported the same way; keep one with --keep-entry, naming its exact key.
 
 Environment:
-  RUKI_STATION_HOME  where journals are kept (default: ~/.ruki-station)
+  RUKI_STATION_HOME  where migration journals, this machine's identity and its
+                     synchronization state are kept (default: ~/.ruki-station)
 `
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprint(stderr, usage)
+		fmt.Fprint(stderr, usage+syncUsage)
 		return 2
 	}
 	switch args[0] {
 	case "version":
 		fmt.Fprintln(stdout, version)
 		return 0
+	case "init":
+		return syncInit(args[1:], stdout, stderr)
+	case "request":
+		return syncRequest(args[1:], stdout, stderr)
+	case "enroll":
+		return syncEnroll(args[1:], stdout, stderr)
+	case "join":
+		return syncJoin(args[1:], stdout, stderr)
+	case "sync":
+		return syncRun(args[1:], stdout, stderr)
+	case "status":
+		return syncStatus(args[1:], stdout, stderr)
 	case "migrate":
 		if len(args) > 1 {
 			switch args[1] {
@@ -77,7 +90,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			}
 		}
 	}
-	fmt.Fprint(stderr, usage)
+	fmt.Fprint(stderr, usage+syncUsage)
 	return 2
 }
 

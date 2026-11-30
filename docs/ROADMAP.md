@@ -32,14 +32,15 @@ auto memory, kept the same on two machines.
 - [x] A remote that is a plain folder (a local disk, a network share), behind
   an interface the next milestone implements again. A name, once taken, is
   never taken again or overwritten.
-- [ ] A machine id, generated locally and never copied.
-- [ ] One append-only log per machine on the remote: a machine only ever adds
+- [x] A machine id, generated locally and never copied.
+- [x] One append-only log per machine on the remote: a machine only ever adds
   to its own, so the remote cannot have write conflicts.
-- [ ] Blobs compressed and encrypted on the client before they leave it.
-- [ ] Guards that work unattended: a file that does not parse, is all zeros or
+- [x] Blobs compressed and encrypted on the client before they leave it.
+- [x] Guards that work unattended: a file that does not parse, is all zeros or
   collapsed in size is never published; a cycle that would change too many
   files stops; every authored file keeps its history.
-- [ ] `ruki-station init`, `sync` and `status`.
+- [x] `ruki-station init`, `request`, `enroll`, `join`, `sync` and `status`.
+- [ ] The first real test, two machines through a shared folder.
 
 ## 2. Anywhere
 

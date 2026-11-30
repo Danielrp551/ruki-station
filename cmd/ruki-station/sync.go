@@ -1,0 +1,274 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"time"
+
+	"github.com/Danielrp551/ruki-station/internal/reconcile"
+	"github.com/Danielrp551/ruki-station/internal/station"
+)
+
+// syncUsage is the help for synchronization; its defaults are the policy's,
+// read from where they are set, so the two cannot drift apart.
+var syncUsage = func() string {
+	p := station.DefaultPolicy()
+	return fmt.Sprintf(syncHelp, p.MaxChanged, p.ChangedFloor, p.BlobLimit, p.MaxShrink, p.ShrinkFloor)
+}()
+
+const syncHelp = `
+Synchronization keeps Claude Code's memory the same on every machine,
+through a remote: a folder every machine can reach, such as a network share.
+What is stored there is encrypted; a machine is let in only by a person
+comparing fingerprints on both screens.
+
+  ruki-station init    --remote <folder>     on the first machine
+  ruki-station request --remote <folder>     on each other machine: shows its fingerprint
+  ruki-station enroll                        on a machine already in: lists the machines asking
+  ruki-station enroll <machine> --fingerprint <fingerprint read on that machine's screen>
+  ruki-station join --fingerprint <fingerprint read on the enrolling machine's screen>
+  ruki-station sync [--dry-run] [--every <duration>] [--verbose] [policy flags]
+  ruki-station status
+
+sync --dry-run shows what a cycle would do and changes nothing. Policy flags,
+with their defaults: --max-changed %v and --changed-floor %d stop a cycle
+that would overwrite or delete more than that share of the files here and at
+least that many; --blob-limit %d is the largest file synchronized, in
+bytes; --max-shrink %v and --shrink-floor %d refuse to publish a file of
+that many bytes or more that lost more than that share of itself.
+`
+
+func newStation() (station.Station, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return station.Station{}, err
+	}
+	ruki := os.Getenv("RUKI_STATION_HOME")
+	if ruki == "" {
+		ruki = filepath.Join(home, ".ruki-station")
+	}
+	return station.Station{Home: ruki, UserHome: home}, nil
+}
+
+func syncInit(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("init", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	folder := fs.String("remote", "", "the folder to make a remote")
+	if err := fs.Parse(args); err != nil || *folder == "" || fs.NArg() != 0 {
+		fmt.Fprint(stderr, "usage: ruki-station init --remote <folder>\n")
+		return 2
+	}
+	st, err := newStation()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	fp, err := st.Init(context.Background(), *folder)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	fmt.Fprintf(stdout, "This machine is the first member of the remote in %s.\n", *folder)
+	fmt.Fprintf(stdout, "Fingerprint: %s\n\n", fp)
+	fmt.Fprintf(stdout, "To let another machine in, run on it:\n  ruki-station request --remote %s\n", *folder)
+	return 0
+}
+
+func syncRequest(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("request", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	folder := fs.String("remote", "", "the remote's folder")
+	if err := fs.Parse(args); err != nil || *folder == "" || fs.NArg() != 0 {
+		fmt.Fprint(stderr, "usage: ruki-station request --remote <folder>\n")
+		return 2
+	}
+	st, err := newStation()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	id, fp, err := st.Request(context.Background(), *folder)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	fmt.Fprintf(stdout, "This machine asks to join the remote in %s.\n", *folder)
+	fmt.Fprintf(stdout, "Machine:     %s\nFingerprint: %s\n\n", id, fp)
+	fmt.Fprintf(stdout, "On a machine already in, type the fingerprint read on this screen:\n  ruki-station enroll %s --fingerprint %s\n", id, fp)
+	return 0
+}
+
+func syncEnroll(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("enroll", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fingerprint := fs.String("fingerprint", "", "the fingerprint shown on the machine asking to join")
+	machine := ""
+	if len(args) > 0 && args[0] != "" && args[0][0] != '-' {
+		machine, args = args[0], args[1:]
+	}
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || (machine == "") != (*fingerprint == "") {
+		fmt.Fprint(stderr, "usage: ruki-station enroll [<machine> --fingerprint <fingerprint>]\n")
+		return 2
+	}
+	st, err := newStation()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	ctx := context.Background()
+	if machine == "" {
+		asking, err := st.Requests(ctx)
+		if err != nil {
+			return fail(stderr, err)
+		}
+		if len(asking) == 0 {
+			fmt.Fprintln(stdout, "No machine is asking to join.")
+			return 0
+		}
+		fmt.Fprintln(stdout, "Machines asking to join:")
+		for _, id := range asking {
+			fmt.Fprintf(stdout, "  %s\n", id)
+		}
+		fmt.Fprintln(stdout, "\nEnroll one with the fingerprint shown on its own screen, never one read from here:\n  ruki-station enroll <machine> --fingerprint <fingerprint>")
+		return 0
+	}
+	fp, err := st.Enroll(ctx, machine, *fingerprint)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	fmt.Fprintf(stdout, "Machine %s is enrolled.\nFingerprint of this machine: %s\n\n", machine, fp)
+	fmt.Fprintf(stdout, "On machine %s, type the fingerprint read on this screen:\n  ruki-station join --fingerprint %s\n", machine, fp)
+	return 0
+}
+
+func syncJoin(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("join", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fingerprint := fs.String("fingerprint", "", "the fingerprint shown on the machine that enrolled this one")
+	if err := fs.Parse(args); err != nil || *fingerprint == "" || fs.NArg() != 0 {
+		fmt.Fprint(stderr, "usage: ruki-station join --fingerprint <fingerprint>\n")
+		return 2
+	}
+	st, err := newStation()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	if err := st.Join(context.Background(), *fingerprint); err != nil {
+		return fail(stderr, err)
+	}
+	fmt.Fprintln(stdout, "This machine has joined.\nSee what the first synchronization would do, changing nothing:\n  ruki-station sync --dry-run")
+	return 0
+}
+
+func syncRun(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("sync", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	p := station.DefaultPolicy()
+	dry := fs.Bool("dry-run", false, "show what a cycle would do, and change nothing")
+	every := fs.Duration("every", 0, "run a cycle at this interval until interrupted")
+	verbose := fs.Bool("verbose", false, "show every path and note")
+	fs.Float64Var(&p.MaxChanged, "max-changed", p.MaxChanged, "")
+	fs.IntVar(&p.ChangedFloor, "changed-floor", p.ChangedFloor, "")
+	fs.Int64Var(&p.BlobLimit, "blob-limit", p.BlobLimit, "")
+	fs.Float64Var(&p.MaxShrink, "max-shrink", p.MaxShrink, "")
+	fs.IntVar(&p.ShrinkFloor, "shrink-floor", p.ShrinkFloor, "")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || *every < 0 || (*dry && *every > 0) {
+		fmt.Fprint(stderr, "usage: ruki-station sync [--dry-run | --every <duration>] [--verbose] [policy flags]\n")
+		return 2
+	}
+	st, err := newStation()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	if *every == 0 {
+		r, err := st.Sync(context.Background(), p, *dry)
+		renderReport(stdout, r, *verbose)
+		if err != nil {
+			return fail(stderr, err)
+		}
+		return 0
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	for {
+		r, err := st.Sync(ctx, p, false)
+		fmt.Fprintf(stdout, "%s\n", time.Now().Format(time.DateTime))
+		renderReport(stdout, r, *verbose)
+		switch {
+		case errors.Is(err, reconcile.ErrTooManyChanges), errors.Is(err, reconcile.ErrTampered), errors.Is(err, reconcile.ErrCopied):
+			return fail(stderr, fmt.Errorf("%w; stopped, a person must look", err))
+		case err != nil && ctx.Err() == nil:
+			fmt.Fprintln(stderr, "ruki-station:", err)
+		}
+		select {
+		case <-ctx.Done():
+			return 0
+		case <-time.After(*every):
+		}
+	}
+}
+
+// listed is how many paths or notes a report shows without --verbose.
+const listed = 10
+
+func renderReport(w io.Writer, r reconcile.Report, verbose bool) {
+	would := ""
+	if r.Preview {
+		would = "would be "
+		fmt.Fprintln(w, "Dry run: nothing was changed.")
+	}
+	fmt.Fprintf(w, "Read %d records of other machines.\n", r.Read)
+	fmt.Fprintf(w, "Versions %spublished: %d.\n", would, r.Published)
+	list := func(title string, paths []string, all bool) {
+		if len(paths) == 0 {
+			return
+		}
+		fmt.Fprintf(w, "%s (%d):\n", title, len(paths))
+		for i, p := range paths {
+			if i == listed && !all {
+				fmt.Fprintf(w, "  and %d more (--verbose shows them)\n", len(paths)-listed)
+				break
+			}
+			fmt.Fprintf(w, "  %s\n", p)
+		}
+	}
+	list("Files "+would+"written", r.Written, verbose)
+	list("Files "+would+"removed", r.Removed, verbose)
+	list("Files "+would+"merged", r.Merged, verbose)
+	// Conflicts are always shown whole: each one waits for a person.
+	list("Conflicts to resolve, between <<<<<<< and >>>>>>> in each file", r.Conflicts, true)
+	list("Notes", r.Notes, verbose)
+}
+
+func syncStatus(args []string, stdout, stderr io.Writer) int {
+	if len(args) != 0 {
+		fmt.Fprint(stderr, "usage: ruki-station status\n")
+		return 2
+	}
+	st, err := newStation()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	s, err := st.Status()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	fmt.Fprintf(stdout, "Machine:     %s\nFingerprint: %s\nRemote:      %s\nEpoch:       %d\n", s.Machine, s.Fingerprint, s.Remote, s.Epoch)
+	fmt.Fprintln(stdout, "Members:")
+	for _, m := range s.Members {
+		self := ""
+		if m.Self {
+			self = "  (this machine)"
+		}
+		fmt.Fprintf(stdout, "  %s  %s  %d records read%s\n", m.Machine, m.Fingerprint, m.Read, self)
+	}
+	fmt.Fprintf(stdout, "Files: %d. Versions: %d, %d waiting for a parent.\n", s.Files, s.Versions, s.Waiting)
+	if len(s.Unmerged) > 0 {
+		fmt.Fprintf(stdout, "Not merged yet (%d):\n", len(s.Unmerged))
+		for _, p := range s.Unmerged {
+			fmt.Fprintf(stdout, "  %s\n", p)
+		}
+	}
+	return 0
+}
