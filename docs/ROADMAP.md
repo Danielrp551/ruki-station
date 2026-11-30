@@ -40,7 +40,9 @@ auto memory, kept the same on two machines.
   collapsed in size is never published; a cycle that would change too many
   files stops; every authored file keeps its history.
 - [x] `ruki-station init`, `request`, `enroll`, `join`, `sync` and `status`.
-- [ ] The first real test, two machines through a shared folder.
+- [x] The first real test, two machines through a shared folder: 1,380
+  memory files identical on both, edits made apart on each merged with no
+  conflict, a deletion carried across, idle cycles in about a second.
 
 ## 2. Anywhere
 

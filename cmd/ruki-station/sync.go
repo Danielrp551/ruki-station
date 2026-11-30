@@ -257,11 +257,14 @@ func syncStatus(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "Machine:     %s\nFingerprint: %s\nRemote:      %s\nEpoch:       %d\n", s.Machine, s.Fingerprint, s.Remote, s.Epoch)
 	fmt.Fprintln(stdout, "Members:")
 	for _, m := range s.Members {
-		self := ""
+		// This machine's own log holds what it published; the others' what
+		// it read of them. Found in the first real test, where one column
+		// counting both read as if this machine had read its own records.
 		if m.Self {
-			self = "  (this machine)"
+			fmt.Fprintf(stdout, "  %s  %s  %d records published  (this machine)\n", m.Machine, m.Fingerprint, m.Read)
+			continue
 		}
-		fmt.Fprintf(stdout, "  %s  %s  %d records read%s\n", m.Machine, m.Fingerprint, m.Read, self)
+		fmt.Fprintf(stdout, "  %s  %s  %d records read\n", m.Machine, m.Fingerprint, m.Read)
 	}
 	fmt.Fprintf(stdout, "Files: %d. Versions: %d, %d waiting for a parent.\n", s.Files, s.Versions, s.Waiting)
 	if len(s.Unmerged) > 0 {

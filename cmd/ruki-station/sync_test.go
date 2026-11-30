@@ -113,7 +113,7 @@ func TestTheCommandLineFromInitToSync(t *testing.T) {
 	}
 
 	out, _, code = pc.cli(t, "status")
-	if code != 0 || !strings.Contains(out, "(this machine)") || strings.Count(out, "records read") != 2 || !strings.Contains(out, "Files: 1.") {
+	if code != 0 || !strings.Contains(out, "0 records published  (this machine)") || strings.Count(out, "records read") != 1 || !strings.Contains(out, "Files: 1.") {
 		t.Errorf("status: %d\n%s", code, out)
 	}
 }
