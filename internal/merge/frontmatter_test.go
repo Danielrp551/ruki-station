@@ -37,6 +37,11 @@ func TestBothMachinesEditingAMemoryFileMergeClean(t *testing.T) {
 	}
 }
 
+// theirsBlock is what a frontmatter conflict appends after the body.
+func theirsBlock(lines string) string {
+	return "<<<<<<< ours, in the frontmatter above\n=======\n" + lines + ">>>>>>> theirs\n"
+}
+
 func TestFrontmatterKeys(t *testing.T) {
 	t.Parallel()
 	base := memoryFile("notes", "s", "2026-11-28T10:00:00Z", body)
@@ -47,18 +52,24 @@ func TestFrontmatterKeys(t *testing.T) {
 		{"one side describes it anew",
 			memoryFile("better notes", "s", "2026-11-28T10:00:00Z", body), base,
 			memoryFile("better notes", "s", "2026-11-28T10:00:00Z", body), nil},
-		{"both describe it differently: ours kept, the key reported",
+		{"both describe it differently: ours kept, theirs after the body",
 			memoryFile("laptop notes", "s", "2026-11-28T10:00:00Z", body), memoryFile("pc notes", "s", "2026-11-28T10:00:00Z", body),
-			memoryFile("laptop notes", "s", "2026-11-28T10:00:00Z", body), []string{"description"}},
+			memoryFile("laptop notes", "s", "2026-11-28T10:00:00Z", body) + theirsBlock("description: \"pc notes\"\n"), []string{"description"}},
+		{"changed against removed: ours kept, the removal said after the body",
+			strings.Replace(base, "name: billing-notes", "name: billing", 1), strings.Replace(base, "name: billing-notes\n", "", 1),
+			strings.Replace(base, "name: billing-notes", "name: billing", 1) + theirsBlock("# theirs removes name\n"), []string{"name"}},
+		{"a nested key both changed: theirs shown under its mapping",
+			strings.Replace(base, "  type: project\n", "  type: reference\n", 1), strings.Replace(base, "  type: project\n", "  type: user\n", 1),
+			strings.Replace(base, "  type: project\n", "  type: reference\n", 1) + theirsBlock("metadata:\n  type: user\n"), []string{"metadata.type"}},
 		{"a key added on one side",
 			base, strings.Replace(base, "  type: project\n", "  type: project\n  pinned: true\n", 1),
 			strings.Replace(base, "  type: project\n", "  type: project\n  pinned: true\n", 1), nil},
 		{"a key removed on one side",
 			strings.Replace(base, "  node_type: memory\n", "", 1), base,
 			strings.Replace(base, "  node_type: memory\n", "", 1), nil},
-		{"removed against changed: ours kept, the key reported",
+		{"removed against changed: ours kept, theirs after the body",
 			strings.Replace(base, "name: billing-notes\n", "", 1), strings.Replace(base, "name: billing-notes", "name: billing", 1),
-			strings.Replace(base, "name: billing-notes\n", "", 1), []string{"name"}},
+			strings.Replace(base, "name: billing-notes\n", "", 1) + theirsBlock("name: billing\n"), []string{"name"}},
 	}
 	for _, tc := range cases {
 		r, err := Memory([]byte(base), []byte(tc.ours), []byte(tc.theirs), Labels{}, memoryRules)
@@ -115,6 +126,21 @@ func TestFrontmatterKeepsItsBytesAndFallsBack(t *testing.T) {
 	want := crlf(memoryFile("notes", "s2", "2026-11-29T10:00:00Z", "Uno paragraph.\n\nSecond paragraph.\n\nTres paragraph.\n"))
 	if r.Conflicts != 0 || string(r.Content) != want {
 		t.Errorf("CRLF: got %d conflicts\n%q\nwant\n%q", r.Conflicts, r.Content, want)
+	}
+
+	// A conflict in a CRLF file whose body has no final newline: the block
+	// starts on a line of its own, every line of it ends as the file's do,
+	// and the labels given name the sides.
+	base = crlf(memoryFile("notes", "s", "2026-11-28T10:00:00Z", "No newline at the end."))
+	ours = crlf(strings.Replace(memoryFile("laptop notes", "s", "2026-11-28T10:00:00Z", "No newline at the end."), "name: billing-notes", "name: billing", 1))
+	theirs = crlf(strings.Replace(memoryFile("pc notes", "s", "2026-11-28T10:00:00Z", "No newline at the end."), "name: billing-notes\n", "", 1))
+	r, err = Memory([]byte(base), []byte(ours), []byte(theirs), Labels{Ours: "version 1a2b", Theirs: "version 3c4d"}, memoryRules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = ours + "\r\n<<<<<<< version 1a2b, in the frontmatter above\r\n=======\r\n# theirs removes name\r\ndescription: \"pc notes\"\r\n>>>>>>> version 3c4d\r\n"
+	if r.Conflicts != 2 || string(r.Content) != want {
+		t.Errorf("CRLF conflict: got %d conflicts\n%q\nwant\n%q", r.Conflicts, r.Content, want)
 	}
 
 	plain := "no frontmatter\n" + body

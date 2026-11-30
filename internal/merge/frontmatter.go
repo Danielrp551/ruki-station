@@ -31,8 +31,10 @@ type FrontmatterRules struct {
 type MemoryResult struct {
 	Result
 	// FrontmatterConflicts are the frontmatter keys both versions changed
-	// differently. The merged file keeps ours for them, so that its YAML stays
-	// valid; the caller keeps theirs beside it.
+	// differently. The merged frontmatter keeps ours for them, so that its YAML
+	// stays valid, and what theirs had is written after the body between
+	// conflict markers, so that neither is lost and the conflict is found as
+	// any other is.
 	FrontmatterConflicts []string
 }
 
@@ -51,7 +53,7 @@ func Memory(base, ours, theirs []byte, labels Labels, rules FrontmatterRules) (M
 	if err != nil {
 		return MemoryResult{}, err
 	}
-	front, conflicts := mergeEntries(fb.entries, fo.entries, ft.entries, "", rules, map[string]int{})
+	front, conflicts, theirsLines := mergeEntries(fb.entries, fo.entries, ft.entries, "", rules, map[string]int{})
 	var out bytes.Buffer
 	out.Write(fo.open)
 	for _, e := range front {
@@ -59,6 +61,17 @@ func Memory(base, ours, theirs []byte, labels Labels, rules FrontmatterRules) (M
 	}
 	out.Write(fo.close)
 	out.Write(body.Content)
+	if len(conflicts) > 0 {
+		labels = withDefaults(labels)
+		eol := markerEOL(splitLines(ours))
+		if b := body.Content; len(b) > 0 && b[len(b)-1] != '\n' {
+			out.WriteString(eol)
+		}
+		out.WriteString("<<<<<<< " + labels.Ours + ", in the frontmatter above" + eol)
+		out.WriteString("=======" + eol)
+		out.Write(theirsLines)
+		out.WriteString(">>>>>>> " + labels.Theirs + eol)
+	}
 	return MemoryResult{
 		Result:               Result{Content: out.Bytes(), Conflicts: body.Conflicts + len(conflicts)},
 		FrontmatterConflicts: conflicts,
@@ -155,10 +168,11 @@ func parseEntries(lines [][]byte, indent int) []entry {
 
 // mergeEntries merges three versions of one mapping by key. It returns the
 // merged entries, in ours' order with keys only theirs added placed after the
-// key they follow there, and the paths of keys that conflict. Where a Latest
-// field is settled, winners records which side won it: 1 for ours, 2 for
-// theirs.
-func mergeEntries(base, ours, theirs []entry, prefix string, rules FrontmatterRules, winners map[string]int) ([]entry, []string) {
+// key they follow there, the paths of keys that conflict, and what theirs had
+// for them: its lines, under the head of the mapping they are in, or a
+// comment where theirs removed the key. Where a Latest field is settled,
+// winners records which side won it: 1 for ours, 2 for theirs.
+func mergeEntries(base, ours, theirs []entry, prefix string, rules FrontmatterRules, winners map[string]int) ([]entry, []string, []byte) {
 	index := func(es []entry) map[string]*entry {
 		m := map[string]*entry{}
 		for i := range es {
@@ -168,6 +182,7 @@ func mergeEntries(base, ours, theirs []entry, prefix string, rules FrontmatterRu
 	}
 	inBase, inOurs, inTheirs := index(base), index(ours), index(theirs)
 	var conflicts []string
+	var theirsLines []byte
 	resolved := map[string]*entry{}
 	dropped := map[string]bool{}
 	path := func(k string) string {
@@ -212,8 +227,11 @@ func mergeEntries(base, ours, theirs []entry, prefix string, rules FrontmatterRu
 			if b != nil {
 				bc = b.children
 			}
-			children, c := mergeEntries(bc, o.children, t.children, path(k), rules, winners)
+			children, c, lines := mergeEntries(bc, o.children, t.children, path(k), rules, winners)
 			conflicts = append(conflicts, c...)
+			if len(lines) > 0 {
+				theirsLines = append(append(theirsLines, t.head...), lines...)
+			}
 			merged := entry{key: k, head: o.head, children: children}
 			merged.raw = append(merged.raw, o.head...)
 			for _, ch := range children {
@@ -234,6 +252,16 @@ func mergeEntries(base, ours, theirs []entry, prefix string, rules FrontmatterRu
 			}
 		default:
 			conflicts = append(conflicts, path(k))
+			if t == nil {
+				// Ours has the key here, so its line says which ending the file uses.
+				eol := "\n"
+				if bytes.HasSuffix(o.raw, []byte("\r\n")) {
+					eol = "\r\n"
+				}
+				theirsLines = append(theirsLines, "# theirs removes "+path(k)+eol...)
+			} else {
+				theirsLines = append(theirsLines, t.raw...)
+			}
 			if o == nil {
 				dropped[k] = true // ours deleted it: ours stays as it is
 			} else {
@@ -249,7 +277,7 @@ func mergeEntries(base, ours, theirs []entry, prefix string, rules FrontmatterRu
 		}
 		out = append(out, *resolved[k])
 	}
-	return out, conflicts
+	return out, conflicts, theirsLines
 }
 
 func keysOf(es []entry) []string {
