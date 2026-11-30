@@ -7,8 +7,9 @@ another without noticing the change.
 **Status: early.** `migrate` is complete and has been used to move every
 workspace of a real machine, about 11 GB of Claude Code history and more than
 900 git worktrees. Synchronising Claude Code's memory between machines works
-between two real machines through a network share: 1,380 memory files kept
-identical, edits made apart on each merged, a deletion carried across. Expect
+between two real machines through a network share, on its own every five
+minutes: 1,385 memory files kept identical, edits made apart on each merged,
+a deletion carried across. Expect
 the command line to change before 1.0.
 
 Ruki Station is an independent project, not affiliated with Anthropic.
