@@ -29,6 +29,8 @@ All notable changes to this project are recorded here. The format follows
 - A memory that quotes a NUL byte on purpose is published and merged: only
   zeros at the end of a file, or sixteen or more in a row, are taken for a
   write a power loss cut.
+- `scripts/schedule-sync.ps1` no longer starts a second series of cycles at
+  every logon.
 
 - `migrate plan`, `apply`, `sweep`, `undo` and `unbridge`: move a workspace
   folder and rewrite every reference to it, with a journal that undoes the

@@ -152,10 +152,11 @@ ruki-station status                          # what this machine knows, the remo
 wrote, removed and merged, and its notes and errors when they change. A
 cycle that did nothing new writes nothing, and the file is moved aside at
 1 MiB. A cycle that does nothing writes nothing at all, its state included,
-so running one every few minutes costs about a second each time.
+so running one every few minutes costs little: over a network share, an idle
+cycle has taken 4 seconds.
 
 On Windows, [`scripts/schedule-sync.ps1`](scripts/schedule-sync.ps1) registers
-a task of your own that runs a cycle at logon and every five minutes after,
+a task of your own that runs a cycle every five minutes and once at logon,
 with no window, logging to `~/.ruki-station/sync/sync.log`:
 
 ```
@@ -163,7 +164,11 @@ powershell -ExecutionPolicy Bypass -File scripts\schedule-sync.ps1 -Exe <path to
 ```
 
 It runs while you are logged on, as you: the identity is sealed for your
-user, and a share is reached with your credentials. Elsewhere, a cron entry
+user, and a share is reached with your credentials. It runs at the priority
+Windows gives background tasks, so it yields to your work and takes longer:
+the idle cycle of 4 seconds took 13 there, and on a busy machine a cycle that
+published four files took a minute. Running the script again replaces the
+task. Elsewhere, a cron entry
 or a systemd user timer running `ruki-station sync --log <file>` does the
 same.
 

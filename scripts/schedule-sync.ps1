@@ -5,8 +5,8 @@ window, and logs what each cycle did.
 
 .DESCRIPTION
 Registers, or replaces, a scheduled task of the user running it, named
-'ruki-station sync', that runs one synchronization cycle at logon and every
--Minutes after, for as long as the user is logged on. It must run as that
+'ruki-station sync', that runs one synchronization cycle every -Minutes and
+once at logon, while the user is logged on. It must run as that
 user, logged on: the machine's identity is sealed for the user (DPAPI), and a
 network share is reached with the user's saved credentials. It needs no
 administrator rights.
@@ -38,12 +38,13 @@ $user = "$env:USERDOMAIN\$env:USERNAME"
 $action = New-ScheduledTaskAction -Execute (Join-Path $env:WINDIR 'System32\conhost.exe') `
     -Argument ('--headless "{0}" sync --log "{1}"' -f $exePath, $Log)
 
-# At logon, then every few minutes for as long as the user is logged on; and
-# from a minute from now, so it runs without logging on again. A repetition
-# with no duration repeats indefinitely.
-$every = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes $Minutes)
+# Every few minutes from a minute from now, indefinitely (a repetition with no
+# duration does not end), and once at logon, so a cycle runs as soon as the
+# user is back. Each trigger that repeats is a series of its own, so the one
+# at logon must not: it would start a second series at every logon, and with
+# it two cycles every few minutes. While the user is logged off nothing runs,
+# since the task runs only in their session.
 $atLogon = New-ScheduledTaskTrigger -AtLogOn -User $user
-$atLogon.Repetition = $every.Repetition
 $fromNow = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes $Minutes)
 
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
@@ -58,7 +59,12 @@ $task = Get-ScheduledTask -TaskName $name
 "Registered '$name' for $user."
 "Runs:  $($task.Actions[0].Execute) $($task.Actions[0].Arguments)"
 foreach ($t in $task.Triggers) {
+    $kind = $t.CimClass.CimClassName -replace 'MSFT_Task', '' -replace 'Trigger', ''
+    if (-not $t.Repetition.Interval) {
+        "When:  $kind, once"
+        continue
+    }
     $duration = if ($t.Repetition.Duration) { $t.Repetition.Duration } else { 'indefinitely' }
-    "When:  $($t.CimClass.CimClassName -replace 'MSFT_Task', '' -replace 'Trigger', ''), every $($t.Repetition.Interval), $duration"
+    "When:  $kind, every $($t.Repetition.Interval), $duration"
 }
 "Log:   $Log"
