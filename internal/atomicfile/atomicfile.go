@@ -4,7 +4,6 @@
 package atomicfile
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -170,11 +169,12 @@ func ReadFile(path string) ([]byte, error) {
 var ErrTooLarge = errors.New("atomicfile: the file holds more than allowed")
 
 // ReadFileLimit is ReadFile for a file of at most limit bytes. A larger one
-// is an error matching ErrTooLarge, and no more than limit+1 bytes of it are
-// ever held, whatever its size: a reader of files others write is not made
-// to fill its memory. A file that says it is larger is not read at all; one
-// within the limit is read into room for what it says it holds, as
-// os.ReadFile does, not into room doubled as it grows.
+// is an error matching ErrTooLarge: a reader of files others write is not
+// made to fill its memory. A file that says it is larger is not read at all;
+// one within the limit is read into room for what it says it holds, as
+// os.ReadFile does; and one that holds more than it said, as a file growing
+// or a pipe, is read only until it is past the limit, into room that doubles
+// as it grows.
 func ReadFileLimit(path string, limit int64) ([]byte, error) {
 	var data []byte
 	err := retry(func() error {
@@ -191,12 +191,28 @@ func ReadFileLimit(path string, limit int64) ([]byte, error) {
 			data = nil
 			return nil
 		}
-		buf := bytes.NewBuffer(make([]byte, 0, size+1))
-		if _, err := buf.ReadFrom(io.LimitReader(f, limit+1)); err != nil {
-			return err
+		// Room for what the file says it holds and one byte more, to see the
+		// end without growing. Found by the second independent review:
+		// bytes.Buffer wants 512 free bytes before each read, so it doubled
+		// the room before the read that sees the end, and a file cost three
+		// times its size.
+		data = make([]byte, 0, size+1)
+		for {
+			if len(data) == cap(data) {
+				data = append(data, 0)[:len(data)]
+			}
+			n, err := f.Read(data[len(data):cap(data)])
+			data = data[:len(data)+n]
+			if int64(len(data)) > limit {
+				return nil
+			}
+			if err == io.EOF {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
 		}
-		data = buf.Bytes()
-		return nil
 	})
 	if err != nil {
 		return nil, err

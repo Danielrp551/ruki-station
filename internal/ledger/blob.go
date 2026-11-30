@@ -3,6 +3,8 @@ package ledger
 import (
 	"bytes"
 	"compress/flate"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -40,8 +42,25 @@ func BlobNameTry(machine string, key seal.EpochKey, content []byte, try int) str
 	if try == 0 {
 		return BlobName(machine, key, content)
 	}
-	tag := []byte(blobTryLabel + strconv.Itoa(try) + "\x00")
-	return "blobs/" + machine + "/" + seal.Name(key, append(tag, content...)) + "." + strconv.Itoa(try)
+	return blobName(machine, key, content, strconv.Itoa(try))
+}
+
+// BlobNameAfterTries returns a name machine may store content at once every
+// try is taken: keyed like the others, with a random part no one can tell
+// beforehand. Found by the second independent review: a remote that damages
+// each blob of one content as it is stored could use up the tries, and then
+// every cycle stopped. A name of this kind is never needed again: a cycle
+// stopped after storing it draws another.
+func BlobNameAfterTries(machine string, key seal.EpochKey, content []byte) string {
+	var nonce [8]byte
+	_, _ = rand.Read(nonce[:])
+	return blobName(machine, key, content, "r"+hex.EncodeToString(nonce[:]))
+}
+
+// blobName is the name of content under the try suffix.
+func blobName(machine string, key seal.EpochKey, content []byte, suffix string) string {
+	tag := []byte(blobTryLabel + suffix + "\x00")
+	return "blobs/" + machine + "/" + seal.Name(key, append(tag, content...)) + "." + suffix
 }
 
 // blobTryLabel sets the content of the other tries apart from any content.
@@ -97,15 +116,11 @@ func OpenBlob(key seal.EpochKey, epoch uint64, name string, sealed []byte, limit
 	// The name is computed again from the content and the try it says, and
 	// must be the very name: nothing else about it needs checking.
 	machine, last, _ := strings.Cut(strings.TrimPrefix(name, "blobs/"), "/")
-	try := 0
+	want := BlobName(machine, key, content)
 	if _, suffix, ok := strings.Cut(last, "."); ok {
-		n, err := strconv.Atoi(suffix)
-		if err != nil {
-			return nil, fmt.Errorf("ledger: blob %s does not have a blob's name", name)
-		}
-		try = n
+		want = blobName(machine, key, content, suffix)
 	}
-	if BlobNameTry(machine, key, content, try) != name {
+	if want != name {
 		return nil, fmt.Errorf("ledger: blob %s does not hold the content its name says", name)
 	}
 	return content, nil

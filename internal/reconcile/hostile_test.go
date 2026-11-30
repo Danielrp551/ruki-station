@@ -3,6 +3,7 @@ package reconcile
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -71,6 +72,113 @@ func TestADamagedOwnBlobIsPassedBy(t *testing.T) {
 		if r := laptop.cycle(t); r.Published != 0 || len(r.Written) != 0 || len(r.Notes) != 0 {
 			t.Errorf("stopped %v: the next cycle did %+v", stop, r)
 		}
+	}
+}
+
+// Found by the second independent review: a remote that damages each blob
+// of one content as it is stored could use up the tries of keyed names, and
+// then every cycle stopped. Past the tries, the content goes under a name
+// with a random part, which no one can take first.
+func TestDamagedBlobsOfOneContentNeverStopTheCycle(t *testing.T) {
+	t.Parallel()
+	l, p, root := pair(t)
+	laptop, pc := station{l, tree{t.TempDir()}}, station{p, tree{t.TempDir()}}
+	first := memoryText("2026-11-29T10:00:00Z", threeParagraphs)
+	laptop.write(t, notesPath, first)
+	laptop.cycle(t)
+	for i := range ledger.BlobTries + 1 {
+		damaged := headBlob(t, laptop.Machine, notesPath)
+		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(damaged)), []byte("damaged"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		laptop.write(t, notesPath, memoryText("2026-11-29T10:00:00Z", threeParagraphs+fmt.Sprintf("\nEdit %d.\n", i)))
+		laptop.cycle(t)
+		laptop.write(t, notesPath, first)
+		if _, err := Cycle(ctx, laptop.Machine, laptop.tree, policy()); err != nil {
+			t.Fatalf("put back for the %d-th time: %v", i+1, err)
+		}
+	}
+	if got := headBlob(t, laptop.Machine, notesPath); !strings.Contains(got, ".r") {
+		t.Errorf("past the tries, the content is at %s, want a name with a random part", got)
+	}
+	laptop.write(t, laterPath, "- an unrelated note\n")
+	laptop.cycle(t)
+	pc.cycle(t)
+	for path, want := range map[string]string{notesPath: first, laterPath: "- an unrelated note\n"} {
+		if got, ok := pc.read(t, path); !ok || got != want {
+			t.Errorf("the PC holds %q at %s, want %q", got, path, want)
+		}
+	}
+}
+
+// Found by the second independent review: a blob replaced by a folder, as a
+// remote may do, stopped every cycle. It withholds its own file only.
+func TestABlobReplacedByAFolderWithholdsOnlyItsFile(t *testing.T) {
+	t.Parallel()
+	l, p, root := pair(t)
+	laptop, pc := station{l, tree{t.TempDir()}}, station{p, tree{t.TempDir()}}
+	laptop.write(t, notesPath, memoryText("2026-11-29T10:00:00Z", threeParagraphs))
+	laptop.write(t, laterPath, "- a small note\n")
+	laptop.cycle(t)
+	blob := filepath.Join(root, filepath.FromSlash(headBlob(t, laptop.Machine, notesPath)))
+	if err := os.Remove(blob); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(blob, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Cycle(ctx, pc.Machine, pc.tree, policy())
+	if err != nil || !slices.Equal(r.Written, []string{laterPath}) || !strings.Contains(strings.Join(r.Notes, "\n"), notesPath) {
+		t.Errorf("the cycle with a blob replaced by a folder = %+v, %v; want the other file written and a note", r, err)
+	}
+}
+
+// Found by the second independent review: the first record of each log no
+// member knows, read on every cycle, was read up to a record's size, and a
+// remote may plant any number. A genesis is read within its own size, and
+// only the first few strangers are looked at.
+//
+// Not parallel: it counts what the whole program allocates.
+func TestStrangersAreReadWithinAGenesissSizeAndFew(t *testing.T) {
+	l, p, root := pair(t)
+	laptop, pc := station{l, tree{t.TempDir()}}, station{p, tree{t.TempDir()}}
+	laptop.write(t, notesPath, memoryText("2026-11-29T10:00:00Z", threeParagraphs))
+	laptop.cycle(t)
+	pc.cycle(t)
+	for i := range 4 {
+		stranger := fmt.Sprintf("%032x", 0xabc0+i)
+		if err := os.MkdirAll(filepath.Join(root, "logs", stranger), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		plant(t, filepath.Join(root, filepath.FromSlash(ledger.Name(stranger, 1))), ledger.MaxRecord)
+	}
+	var r Report
+	var err error
+	if n := allocated(func() { r, err = Cycle(ctx, pc.Machine, pc.tree, policy()) }); n > 16<<20 || err != nil {
+		t.Errorf("an idle cycle with 4 planted logs allocated %d MiB, and = %v", n>>20, err)
+	}
+	// Many strangers, each with a genesis of its own: a few are said.
+	for i := range maxStrangers + 5 {
+		id := machine(t, root).Identity
+		object, err := ledger.Sign(ledger.Record{Machine: id.Machine, Seq: 1, Epoch: 1, Kind: ledger.Genesis, Body: []byte("{}")}, id.Signing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pc.Remote.Put(ctx, ledger.Name(id.Machine, 1), object); err != nil {
+			t.Fatalf("%d: %v", i, err)
+		}
+	}
+	if r, err = Cycle(ctx, pc.Machine, pc.tree, policy()); err != nil {
+		t.Fatal(err)
+	}
+	said := 0
+	for _, n := range r.Notes {
+		if strings.Contains(n, "made a remote of its own") {
+			said++
+		}
+	}
+	if said == 0 || said > maxStrangers {
+		t.Errorf("of %d strangers with a genesis, %d are said; want some, and at most %d", maxStrangers+5, said, maxStrangers)
 	}
 }
 

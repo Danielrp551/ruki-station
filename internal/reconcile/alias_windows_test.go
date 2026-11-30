@@ -51,4 +51,26 @@ func TestNamesThatDifferOnlyInCaseAreSaidToBeSo(t *testing.T) {
 	if err != nil || string(data) != want {
 		t.Errorf("the PC's %s holds %q, want %q", entries[0].Name(), data, want)
 	}
+
+	// Found by the second independent review: once the laptop deletes the
+	// name the PC could not hold, the deletion is done, and said no more;
+	// the PC's own file stays.
+	held := "C--src-acme-billing/memory/" + entries[0].Name()
+	other := upper
+	if held == upper {
+		other = lower
+	}
+	laptop.remove(t, other)
+	if r := laptop.cycle(t); r.Published != 1 {
+		t.Fatalf("the laptop's deletion: %+v", r)
+	}
+	for i := range 3 {
+		r := pc.cycle(t)
+		if len(r.Removed) != 0 || len(r.Notes) != 0 {
+			t.Errorf("cycle %d after the deletion: removed %v, notes %v", i+1, r.Removed, r.Notes)
+		}
+	}
+	if got, ok := pc.read(t, held); !ok || got != want {
+		t.Errorf("the PC's %s holds %q, %v", held, got, ok)
+	}
 }

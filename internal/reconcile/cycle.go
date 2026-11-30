@@ -579,8 +579,11 @@ func (c *run) rehearse(ctx context.Context, plan []string) (Report, error) {
 // passed by for the next name this machine may store the content at.
 func (c *run) storeBlob(ctx context.Context, content []byte) (string, error) {
 	s := c.s
-	for try := range ledger.BlobTries {
-		name := ledger.BlobNameTry(s.m.Identity.Machine, s.key, content, try)
+	for try := range ledger.BlobTries + 1 {
+		name := ledger.BlobNameAfterTries(s.m.Identity.Machine, s.key, content)
+		if try < ledger.BlobTries {
+			name = ledger.BlobNameTry(s.m.Identity.Machine, s.key, content, try)
+		}
 		sealed, err := ledger.SealBlob(s.key, s.state.Epoch, name, content)
 		if err != nil {
 			return "", err
@@ -602,7 +605,7 @@ func (c *run) storeBlob(ctx context.Context, content []byte) (string, error) {
 			return "", err
 		}
 	}
-	return "", fmt.Errorf("%w: each of the %d names this machine may store one content at holds other content", remote.ErrConflict, ledger.BlobTries)
+	return "", fmt.Errorf("%w: every name this machine tried for one content holds other content", remote.ErrConflict)
 }
 
 // write puts the head of path on this machine's disk, but only if the file
@@ -661,8 +664,15 @@ func (c *run) write(ctx context.Context, path string) error {
 		abort()
 		if exists && !wasHere {
 			if other, ok := alias(disk); ok {
-				c.note(path, "not written: this file system takes its name for "+other+", another file here, and cannot hold both")
-				return nil
+				if !deleted {
+					c.note(path, "not written: this file system takes its name for "+other+", another file here, and cannot hold both")
+					return nil
+				}
+				// The file of this name is not here, only the other: its
+				// deletion is done. Found by the second independent review:
+				// it was noted on every cycle, forever.
+				s.state.Local[path] = head
+				return s.journal(entry{Path: path, Version: head})
 			}
 		}
 		c.note(path, "changed while this cycle ran; left for the next")
@@ -740,13 +750,14 @@ func (c *run) content(ctx context.Context, id string) ([]byte, bool, error) {
 		return data, false, nil
 	}
 	sealed, err := s.m.Remote.Get(ctx, v.Blob, ledger.SealedLimit(c.p.BlobLimit))
+	// Anything else that keeps a blob from being read, as a folder or a link
+	// planted where it belongs, stops its path only: found by the second
+	// independent review, a blob replaced by a folder stopped every cycle.
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return nil, false, errWaiting
-	case errors.Is(err, remote.ErrTooLarge):
-		return nil, false, fmt.Errorf("%w: %w", errUnusable, err)
 	case err != nil:
-		return nil, false, err
+		return nil, false, fmt.Errorf("%w: %w", errUnusable, err)
 	}
 	data, err := ledger.OpenBlob(s.key, s.state.Epoch, v.Blob, sealed, c.p.BlobLimit)
 	if err != nil {
@@ -783,7 +794,14 @@ func (c *run) otherGeneses(ctx context.Context) error {
 			continue
 		}
 		seen[machine] = true
-		object, err := s.m.Remote.Get(ctx, ledger.Name(machine, 1), ledger.MaxRecord)
+		// Found by the second independent review: each log a remote plants
+		// cost a read of up to a record's size on every cycle, and a remote
+		// may plant any number. A genesis is read within its own size, and
+		// only the first few strangers are looked at.
+		if len(seen) > maxStrangers {
+			continue
+		}
+		object, err := s.m.Remote.Get(ctx, ledger.Name(machine, 1), maxGenesis)
 		if err != nil {
 			continue
 		}
@@ -793,6 +811,10 @@ func (c *run) otherGeneses(ctx context.Context) error {
 	}
 	return nil
 }
+
+// maxStrangers is how many logs of machines that are not members a cycle
+// looks at to tell whether one made a remote of its own.
+const maxStrangers = 8
 
 // isUnknown tells whether what is at path here could not be told.
 func (c *run) isUnknown(path string) bool {

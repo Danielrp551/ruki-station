@@ -56,6 +56,32 @@ func TestReadFileLimitHoldsNoMoreThanItAllows(t *testing.T) {
 	}
 }
 
+// Found by the second independent review: a file cost about three times its
+// size to read, and the slice kept twice. It is read into room for what it
+// says it holds, as os.ReadFile does. Not parallel: it counts what the whole
+// program allocates.
+func TestReadFileLimitReadsIntoRoomForWhatTheFileHolds(t *testing.T) {
+	const size = 8 << 20
+	path := filepath.Join(t.TempDir(), "object")
+	if err := os.WriteFile(path, make([]byte, size), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	data, err := ReadFileLimit(path, size)
+	runtime.ReadMemStats(&after)
+	if err != nil || len(data) != size {
+		t.Fatalf("read %d bytes, %v", len(data), err)
+	}
+	if n := after.TotalAlloc - before.TotalAlloc; n > size*5/4 {
+		t.Errorf("reading %d MiB allocated %.1f MiB", size>>20, float64(n)/(1<<20))
+	}
+	if cap(data) > size*5/4 {
+		t.Errorf("the slice read keeps %.1f MiB for %d MiB", float64(cap(data))/(1<<20), size>>20)
+	}
+}
+
 func TestRacingWritersNeverBothWin(t *testing.T) {
 	t.Parallel()
 	for way, publishWith := range map[string]func(string, string) error{"system": publish, "hard link": publishByLink} {

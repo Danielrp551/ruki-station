@@ -229,6 +229,26 @@ func TestEveryTryIsANameOfItsOwnForItsContent(t *testing.T) {
 	if BlobNameTry(laptop, key, content, 0) != BlobName(laptop, key, content) {
 		t.Error("the first try is not the content's own name")
 	}
+	// Past the tries: a name of its own each time, keyed, opening only to
+	// its content.
+	after1, after2 := BlobNameAfterTries(laptop, key, content), BlobNameAfterTries(laptop, key, content)
+	if after1 == after2 || seen[after1] || !strings.Contains(after1, ".r") {
+		t.Errorf("names past the tries: %s, %s", after1, after2)
+	}
+	sealed, err := SealBlob(key, 1, after1, content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := OpenBlob(key, 1, after1, sealed, 1<<20); err != nil || !bytes.Equal(got, content) {
+		t.Errorf("a name past the tries does not open: %q, %v", got, err)
+	}
+	// The same random part, under another content's name.
+	stolen := blobName(laptop, key, other, after1[strings.LastIndex(after1, ".")+1:])
+	if sealed, err := SealBlob(key, 1, stolen, content); err != nil {
+		t.Fatal(err)
+	} else if _, err := OpenBlob(key, 1, stolen, sealed, 1<<20); err == nil {
+		t.Errorf("%s opened, though it is no name of the content", stolen)
+	}
 	base := BlobName(laptop, key, content)
 	for _, name := range []string{
 		base + ".0", base + ".01", base + "." + strconv.Itoa(BlobTries), base + ".x", base + ".-1",
