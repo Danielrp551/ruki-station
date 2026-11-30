@@ -137,6 +137,13 @@ func TestScanFindsTheMemoryOfEveryProject(t *testing.T) {
 	if !strings.Contains(reasons["C--src-c/memory"], "C--src-b") {
 		t.Errorf("the shared folder is not said to be synchronized as the first key: %q", reasons["C--src-c/memory"])
 	}
+	// Nothing must be written into the second key's folder under its own
+	// name: it is reported as unknown, the whole folder.
+	for _, s := range skipped {
+		if strings.HasSuffix(s.Disk, filepath.Join("C--src-c", "memory")) && (!s.Unknown || s.Path != "C--src-c/memory/") {
+			t.Errorf("the second key of a shared folder is reported as %+v, want unknown, the whole folder", s)
+		}
+	}
 	if disk, err := Locate(projects, "C--src-e/memory/new.md"); err != nil || disk != filepath.Join(projects, "C--src-e", "memory", "new.md") {
 		t.Errorf("Locate = %s, %v", disk, err)
 	}

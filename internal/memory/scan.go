@@ -1,13 +1,16 @@
 package memory
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/Danielrp551/ruki-station/internal/atomicfile"
 	"github.com/Danielrp551/ruki-station/internal/claudestate"
+	"github.com/Danielrp551/ruki-station/internal/link"
 )
 
 // File is one memory file on this machine.
@@ -24,6 +27,14 @@ type File struct {
 type Skipped struct {
 	Disk   string
 	Reason string
+	// Path is the memory path the skipped thing would have, or the folder
+	// "<key>/memory/" when a whole memory folder is skipped; "" when it has
+	// none, as a folder inside memory or a name outside the rule.
+	Path string
+	// Unknown says that what is at Path here could not be told: a file that
+	// would not open, a memory folder behind a link that leads nowhere. It is
+	// not absent, and must not be taken for deleted.
+	Unknown bool
 }
 
 // Scan reads every memory file below projects, Claude Code's projects
@@ -32,7 +43,12 @@ type Skipped struct {
 // A memory folder may be a link, as one shared between profiles is; it is
 // followed. Two project keys whose memory is the same folder are synchronized
 // once, as the first key: copying one folder under two names would make
-// every change to it two changes.
+// every change to it two changes, and the second key's folder is reported as
+// unknown, so nothing is written into it under its own name.
+//
+// What could not be read is reported as unknown, never left out silently:
+// left out, it would look deleted, and the deletion would reach every other
+// machine.
 func Scan(projects string) ([]File, []Skipped, error) {
 	keys, err := os.ReadDir(projects)
 	if err != nil {
@@ -44,11 +60,21 @@ func Scan(projects string) ([]File, []Skipped, error) {
 	for _, k := range keys {
 		key := k.Name()
 		dir := filepath.Join(projects, key, folder)
-		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		whole := key + "/" + folder + "/"
+		if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		info, err := os.Stat(dir)
+		if err != nil || !info.IsDir() {
+			reason := "it is not a folder"
+			if err != nil {
+				reason = "it cannot be reached: " + err.Error()
+			}
+			skipped = append(skipped, Skipped{Disk: dir, Reason: reason, Path: whole, Unknown: true})
 			continue
 		}
 		if !projectKey.MatchString(key) {
-			skipped = append(skipped, Skipped{dir, "the project folder's name is not a project key"})
+			skipped = append(skipped, Skipped{Disk: dir, Reason: "the project folder's name is not a project key"})
 			continue
 		}
 		real, err := claudestate.RealPath(dir)
@@ -56,41 +82,56 @@ func Scan(projects string) ([]File, []Skipped, error) {
 			real = dir
 		}
 		if first, ok := claimed[real]; ok {
-			skipped = append(skipped, Skipped{dir, "it is the same folder as the memory of " + first + ", synchronized as that"})
+			skipped = append(skipped, Skipped{Disk: dir, Reason: "it is the same folder as the memory of " + first + ", synchronized as that", Path: whole, Unknown: true})
 			continue
 		}
 		claimed[real] = key
 		entries, err := os.ReadDir(dir)
 		if err != nil {
-			skipped = append(skipped, Skipped{dir, err.Error()})
+			skipped = append(skipped, Skipped{Disk: dir, Reason: err.Error(), Path: whole, Unknown: true})
 			continue
 		}
 		for _, e := range entries {
 			disk := filepath.Join(dir, e.Name())
+			path := Path(key, e.Name())
 			switch {
 			case strings.HasPrefix(e.Name(), "."):
 				continue
 			case e.IsDir():
-				skipped = append(skipped, Skipped{disk, "Claude Code keeps no memory in folders inside memory"})
-				continue
-			case !e.Type().IsRegular():
-				skipped = append(skipped, Skipped{disk, "it is not a regular file"})
+				skipped = append(skipped, Skipped{Disk: disk, Reason: "Claude Code keeps no memory in folders inside memory"})
 				continue
 			}
-			path := Path(key, e.Name())
 			if _, _, err := ParsePath(path); err != nil {
-				skipped = append(skipped, Skipped{disk, err.Error()})
+				skipped = append(skipped, Skipped{Disk: disk, Reason: err.Error()})
+				continue
+			}
+			if !readable(e.Type(), disk) {
+				skipped = append(skipped, Skipped{Disk: disk, Reason: "it is not a regular file", Path: path, Unknown: true})
 				continue
 			}
 			content, err := atomicfile.ReadFile(disk)
 			if err != nil {
-				skipped = append(skipped, Skipped{disk, err.Error()})
+				skipped = append(skipped, Skipped{Disk: disk, Reason: err.Error(), Path: path, Unknown: true})
 				continue
 			}
 			files = append(files, File{Path: path, Disk: disk, Content: content})
 		}
 	}
 	return files, skipped, nil
+}
+
+// readable tells whether a file of this type is read as memory: a regular
+// file, or one Windows reports as irregular because a reparse point other
+// than a link is on it, as on the files cloud-sync clients keep.
+func readable(t fs.FileMode, path string) bool {
+	switch t {
+	case 0:
+		return true
+	case fs.ModeIrregular:
+		_, isLink := link.Target(path)
+		return !isLink
+	}
+	return false
 }
 
 // Locate returns where the memory file known as path is on this machine,

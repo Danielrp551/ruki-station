@@ -23,17 +23,19 @@ import (
 // wire it.
 type tree struct{ projects string }
 
-func (t tree) Files() ([]File, []string, error) {
-	found, skipped, err := memory.Scan(t.projects)
-	var files []File
-	for _, f := range found {
-		files = append(files, File{Path: f.Path, Disk: f.Disk, Content: f.Content})
+func (t tree) Scan() (Found, error) {
+	files, skipped, err := memory.Scan(t.projects)
+	var out Found
+	for _, f := range files {
+		out.Files = append(out.Files, File{Path: f.Path, Disk: f.Disk, Content: f.Content})
 	}
-	var notes []string
 	for _, s := range skipped {
-		notes = append(notes, s.Disk+": "+s.Reason)
+		out.Notes = append(out.Notes, s.Disk+": "+s.Reason)
+		if s.Unknown {
+			out.Unknown = append(out.Unknown, s.Path)
+		}
 	}
-	return files, notes, err
+	return out, err
 }
 
 func (t tree) Locate(path string) (string, error) { return memory.Locate(t.projects, path) }
@@ -106,12 +108,12 @@ func (s station) cycle(t *testing.T) Report {
 // snapshot returns every memory file of s.
 func (s station) snapshot(t *testing.T) map[string]string {
 	t.Helper()
-	files, _, err := s.tree.Files()
+	found, err := s.tree.Scan()
 	if err != nil {
 		t.Fatal(err)
 	}
 	out := map[string]string{}
-	for _, f := range files {
+	for _, f := range found.Files {
 		out[f.Path] = string(f.Content)
 	}
 	return out
@@ -405,10 +407,10 @@ type stale struct {
 	after func()
 }
 
-func (s stale) Files() ([]File, []string, error) {
-	files, notes, err := s.tree.Files()
+func (s stale) Scan() (Found, error) {
+	found, err := s.tree.Scan()
 	s.after()
-	return files, notes, err
+	return found, err
 }
 
 func TestAFileChangedDuringTheCycleIsNotOverwritten(t *testing.T) {

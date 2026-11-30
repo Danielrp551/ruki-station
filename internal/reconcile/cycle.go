@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/Danielrp551/ruki-station/internal/atomicfile"
 	"github.com/Danielrp551/ruki-station/internal/ledger"
@@ -22,12 +23,23 @@ import (
 // Tree is a set of files every machine keeps the same, as it is found on
 // this machine.
 type Tree interface {
-	// Files returns every file of the tree here, and notes on what it left
-	// out and why.
-	Files() ([]File, []string, error)
+	// Scan returns what the tree holds here.
+	Scan() (Found, error)
 	// Locate returns where path is on this machine, whether or not it
 	// exists, and refuses a path that is not one of the tree's.
 	Locate(path string) (string, error)
+}
+
+// Found is what a tree holds on this machine.
+type Found struct {
+	Files []File
+	// Unknown are the paths, and the folders (ending in "/"), whose state here
+	// could not be told: a file that would not open, a folder behind a link
+	// that leads nowhere. Nothing at them is taken for deleted, published or
+	// written over; they wait until they can be read.
+	Unknown []string
+	// Notes say what was left out and why.
+	Notes []string
 }
 
 // File is one file of a tree on this machine.
@@ -107,15 +119,16 @@ func Cycle(ctx context.Context, m Machine, tree Tree, p Policy) (Report, error) 
 
 // run is one cycle in progress.
 type run struct {
-	s      *session
-	tree   Tree
-	p      Policy
-	crash  func(step string) error
-	disk   map[string]File
-	cache  map[string][]byte
-	frozen map[string]bool
-	made   []Version
-	r      Report
+	s       *session
+	tree    Tree
+	p       Policy
+	crash   func(step string) error
+	disk    map[string]File
+	unknown []string
+	cache   map[string][]byte
+	frozen  map[string]bool
+	made    []Version
+	r       Report
 }
 
 func cycle(ctx context.Context, m Machine, tree Tree, p Policy, crash func(string) error) (Report, error) {
@@ -145,12 +158,13 @@ func cycle(ctx context.Context, m Machine, tree Tree, p Policy, crash func(strin
 		}
 	}
 
-	files, notes, err := tree.Files()
+	found, err := tree.Scan()
 	if err != nil {
 		return c.r, err
 	}
-	c.r.Notes = append(c.r.Notes, notes...)
-	for _, f := range files {
+	c.r.Notes = append(c.r.Notes, found.Notes...)
+	c.unknown = found.Unknown
+	for _, f := range found.Files {
 		c.disk[f.Path] = f
 	}
 	paths := map[string]bool{}
@@ -198,6 +212,10 @@ func cycle(ctx context.Context, m Machine, tree Tree, p Policy, crash func(strin
 // it through.
 func (c *run) local(path string) error {
 	s := c.s
+	if c.isUnknown(path) {
+		c.frozen[path] = true
+		return nil
+	}
 	agreed := s.state.Local[path]
 	if _, ok := s.graph.Version(agreed); agreed != "" && !ok {
 		c.note(path, "this machine's state names a version it does not have; taken as new here")
@@ -532,6 +550,16 @@ func (c *run) content(ctx context.Context, id string) ([]byte, bool, error) {
 	}
 	c.cache[id] = data
 	return data, false, nil
+}
+
+// isUnknown tells whether what is at path here could not be told.
+func (c *run) isUnknown(path string) bool {
+	for _, u := range c.unknown {
+		if u == path || (strings.HasSuffix(u, "/") && strings.HasPrefix(path, u)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *run) version(id string) Version {
