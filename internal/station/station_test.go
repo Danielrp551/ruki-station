@@ -555,6 +555,34 @@ func TestResettingClaudeCodeEmptiesNoOtherMachine(t *testing.T) {
 	}
 }
 
+// Found by the second independent review: the reset as it happens in use.
+// Claude Code is used again before the next cycle and writes one memory
+// file; the PC wrote one of its own. Neither lets the 40 deletions through.
+func TestResettingClaudeCodeThenUsingItEmptiesNoOtherMachine(t *testing.T) {
+	t.Parallel()
+	laptop, pc, _ := joined(t)
+	for i := range 40 {
+		writeMemory(t, laptop, fmt.Sprintf("C--src-p%02d", i%4), fmt.Sprintf("note-%02d.md", i), fmt.Sprintf("- note %d\n", i))
+	}
+	if _, err := laptop.Sync(ctx, DefaultPolicy(), false); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := pc.Sync(ctx, DefaultPolicy(), false); err != nil || len(r.Written) != 40 {
+		t.Fatalf("pc: %d written, %v", len(r.Written), err)
+	}
+	if err := os.RemoveAll(filepath.Join(laptop.UserHome, ".claude")); err != nil {
+		t.Fatal(err)
+	}
+	writeMemory(t, laptop, "C--src-fresh", "first.md", "- the first note after the reset\n")
+	writeMemory(t, pc, "C--src-pc", "today.md", "- a note of today\n")
+	if r, err := laptop.Sync(ctx, DefaultPolicy(), false); !errors.Is(err, reconcile.ErrTooManyChanges) {
+		t.Errorf("the laptop after the reset and one new file = %+v, %v; want ErrTooManyChanges", r, err)
+	}
+	if r, err := pc.Sync(ctx, DefaultPolicy(), false); err != nil || len(r.Removed) != 0 {
+		t.Errorf("the PC = %+v, %v", r, err)
+	}
+}
+
 func TestAPolicyOutOfRangeIsRefused(t *testing.T) {
 	t.Parallel()
 	laptop, _, _ := joined(t)

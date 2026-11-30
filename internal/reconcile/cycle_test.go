@@ -495,7 +495,7 @@ func TestAWholeSmallMemoryIsNeverEmptied(t *testing.T) {
 		for _, p := range paths {
 			laptop.remove(t, p)
 		}
-		if _, err := Cycle(ctx, laptop.Machine, laptop.tree, policy()); !errors.Is(err, ErrTooManyChanges) || !strings.Contains(err.Error(), "leave none") {
+		if _, err := Cycle(ctx, laptop.Machine, laptop.tree, policy()); !errors.Is(err, ErrTooManyChanges) || !strings.Contains(err.Error(), "take away every one") {
 			t.Fatalf("%d files: a cycle deleting every file here = %v, want ErrTooManyChanges", n, err)
 		}
 		if r := pc.cycle(t); r.Read != 0 || len(r.Removed) != 0 {
@@ -504,7 +504,7 @@ func TestAWholeSmallMemoryIsNeverEmptied(t *testing.T) {
 		if r, err := Cycle(ctx, laptop.Machine, laptop.tree, all); err != nil || r.Published != n {
 			t.Fatalf("%d files: with a share of 1, the laptop = %+v, %v", n, r, err)
 		}
-		if _, err := Cycle(ctx, pc.Machine, pc.tree, policy()); !errors.Is(err, ErrTooManyChanges) || !strings.Contains(err.Error(), "leave none") {
+		if _, err := Cycle(ctx, pc.Machine, pc.tree, policy()); !errors.Is(err, ErrTooManyChanges) || !strings.Contains(err.Error(), "take away every one") {
 			t.Fatalf("%d files: a cycle applying deletions of every file here = %v, want ErrTooManyChanges", n, err)
 		}
 		if _, ok := pc.read(t, paths[0]); !ok {
@@ -529,6 +529,80 @@ func TestAWholeSmallMemoryIsNeverEmptied(t *testing.T) {
 	}
 	if r := pc.cycle(t); len(r.Removed) != 4 {
 		t.Errorf("the PC removed %v", r.Removed)
+	}
+}
+
+// Found by the second independent review: a rename of every file, as when a
+// project's folder moves with its memory, was taken for taking every file
+// away, and the receiving machine stopped on every cycle. A file whose
+// content comes back under another name in the same cycle is moved.
+func TestARenameOfEveryFileIsAMove(t *testing.T) {
+	t.Parallel()
+	laptop, pc := stations(t)
+	names := []string{"a.md", "b.md", "c.md"}
+	for _, n := range names {
+		laptop.write(t, "C--src-old/memory/"+n, "- a note "+n+"\n")
+	}
+	laptop.cycle(t)
+	pc.cycle(t)
+	for _, n := range names {
+		laptop.remove(t, "C--src-old/memory/"+n)
+		laptop.write(t, "C--src-new/memory/"+n, "- a note "+n+"\n")
+	}
+	if r := laptop.cycle(t); r.Published != 6 {
+		t.Fatalf("the laptop published %d", r.Published)
+	}
+	r, err := Cycle(ctx, pc.Machine, pc.tree, policy())
+	if err != nil || len(r.Written) != 3 || len(r.Removed) != 3 {
+		t.Fatalf("the PC after the rename = %+v, %v", r, err)
+	}
+	for _, n := range names {
+		if got, ok := pc.read(t, "C--src-new/memory/"+n); !ok || got != "- a note "+n+"\n" {
+			t.Errorf("the PC holds %q at C--src-new/memory/%s", got, n)
+		}
+	}
+	// Renamed and changed, every file is taken away: the content is gone.
+	for _, n := range names {
+		laptop.remove(t, "C--src-new/memory/"+n)
+		laptop.write(t, "C--src-other/memory/"+n, "- another note "+n+"\n")
+	}
+	if _, err := Cycle(ctx, laptop.Machine, laptop.tree, policy()); !errors.Is(err, ErrTooManyChanges) {
+		t.Errorf("a rename that changes every file = %v, want ErrTooManyChanges", err)
+	}
+}
+
+// Found by the second independent review: one file that was not held before,
+// new on the machine that lost the others or on the machine receiving their
+// deletions, defeated the rule that a cycle never takes every file away.
+func TestANewFileDoesNotLetEveryFileBeTakenAway(t *testing.T) {
+	t.Parallel()
+	laptop, pc := stations(t)
+	var paths []string
+	for i := range 5 {
+		p := fmt.Sprintf("C--src-acme-billing/memory/note-%02d.md", i)
+		paths = append(paths, p)
+		laptop.write(t, p, fmt.Sprintf("- note %d\n", i))
+	}
+	laptop.cycle(t)
+	pc.cycle(t)
+	for _, p := range paths {
+		laptop.remove(t, p)
+	}
+	laptop.write(t, "C--src-fresh/memory/first.md", "- the first note after a reset\n")
+	if _, err := Cycle(ctx, laptop.Machine, laptop.tree, policy()); !errors.Is(err, ErrTooManyChanges) {
+		t.Fatalf("the laptop with one new file = %v, want ErrTooManyChanges", err)
+	}
+	all := policy()
+	all.MaxChanged = 1
+	if _, err := Cycle(ctx, laptop.Machine, laptop.tree, all); err != nil {
+		t.Fatal(err)
+	}
+	pc.write(t, "C--src-pc/memory/today.md", "- a note of today\n")
+	if _, err := Cycle(ctx, pc.Machine, pc.tree, policy()); !errors.Is(err, ErrTooManyChanges) {
+		t.Errorf("the PC with one new file of its own = %v, want ErrTooManyChanges", err)
+	}
+	if _, ok := pc.read(t, paths[0]); !ok {
+		t.Error("the PC's copies are gone")
 	}
 }
 

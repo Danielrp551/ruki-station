@@ -59,12 +59,13 @@ type Policy struct {
 	Guard func(previous, next []byte) error
 	// MaxChanged and ChangedFloor stop a cycle that would overwrite or delete
 	// more files that exist here than the larger of ChangedFloor and
-	// MaxChanged of the files here before the cycle, counting deletions made
-	// here too: a folder emptied by mistake, or a remote gone wrong, is
-	// stopped before it spreads. Files new to this machine are not counted.
-	// A cycle that would leave none of the files here, by deletions made
-	// here or deletions it would apply, stops whatever the floor, unless
-	// MaxChanged is 1.
+	// MaxChanged of the files this machine held after the cycle before,
+	// counting deletions made here too: a folder emptied by mistake, or a
+	// remote gone wrong, is stopped before it spreads. Files new to this
+	// machine are not counted. A cycle that would take away every file this
+	// machine held, by deletions made here or deletions it would apply,
+	// stops whatever the floor, unless MaxChanged is 1; a file whose content
+	// the cycle brings back under another name is moved, not taken away.
 	MaxChanged   float64
 	ChangedFloor int
 	// BlobLimit is the most bytes a blob's content may expand to.
@@ -159,7 +160,10 @@ type run struct {
 	cache  map[string][]byte
 	frozen map[string]bool
 	made   []Version
-	r      Report
+	// held is what this machine held after the cycle before: the version of
+	// each path it had agreed on.
+	held map[string]string
+	r    Report
 	// preview is set when the cycle only reports what it would do.
 	preview bool
 }
@@ -181,6 +185,7 @@ func runCycle(ctx context.Context, m Machine, tree Tree, p Policy, crash func(st
 	if crash == nil {
 		c.crash = func(string) error { return nil }
 	}
+	c.held = maps.Clone(s.state.Local)
 
 	before := map[string]uint64{}
 	for machine, pos := range s.state.Logs {
@@ -431,38 +436,64 @@ func (c *run) plan(paths []string) []string {
 }
 
 // checkChanges stops the cycle, before anything is published or written,
-// when it would change too many of the files here, or leave none of them.
+// when it would change too many of the files this machine held, or take
+// every one of them away.
 //
-// Found by the independent review: the share was taken of the files left
-// after the deletions made here, and the floor let any memory of up to that
-// many files be deleted whole; a machine with 40 memory files whose
-// ~/.claude was removed, to reset Claude Code, deleted all 40 on every
-// other machine. The share is now of the files here before the cycle, and
-// leaving none of them is never let through by the floor.
+// Found by the first independent review: the share was taken of the files
+// left after the deletions made here, and the floor let any memory of up to
+// that many files be deleted whole; a machine with 40 memory files whose
+// ~/.claude was removed, to reset Claude Code, deleted all 40 on every other
+// machine. Found by the second: counting the files on disk let one new file,
+// written by Claude Code after the reset, or of the receiving machine's own,
+// defeat the rule; and a rename of every file, as when a project's folder
+// moves with its memory, was taken for taking every file away, and stopped
+// the receiving machine on every cycle. The files counted are now those
+// this machine held after the cycle before, and a file is taken away only
+// when its content does not come back, under another name, in the same
+// cycle.
 func (c *run) checkChanges(plan []string) error {
-	changed, removed := 0, 0
+	held := 0
+	for _, id := range c.held {
+		if c.version(id).Content != "" {
+			held++
+		}
+	}
+	// leaving and arriving count, by content, the files the cycle would take
+	// away and the files it would bring that were not here.
+	leaving, arriving := map[string]int{}, map[string]int{}
+	changed := 0
 	for _, path := range plan {
-		if _, here := c.disk[path]; here {
+		head := c.version(c.s.graph.Heads(path)[0])
+		f, here := c.disk[path]
+		switch {
+		case here:
 			changed++
-			if c.version(c.s.graph.Heads(path)[0]).Content == "" {
-				removed++
+			if head.Content == "" {
+				leaving[seal.Name(c.s.key, f.Content)]++
 			}
+		case head.Content != "":
+			arriving[head.Content]++
 		}
 	}
-	deletedHere := 0
 	for _, v := range c.made {
-		if v.Content == "" && len(v.Parents) == 1 {
-			deletedHere++
+		switch {
+		case v.Content == "" && len(v.Parents) == 1:
+			changed++
+			leaving[c.version(v.Parents[0]).Content]++
+		case v.Content != "" && len(v.Parents) == 0:
+			arriving[v.Content]++
 		}
 	}
-	changed += deletedHere
-	before := len(c.disk) + deletedHere
-	limit := max(c.p.ChangedFloor, int(c.p.MaxChanged*float64(before)))
+	limit := max(c.p.ChangedFloor, int(c.p.MaxChanged*float64(held)))
 	if changed > limit {
-		return fmt.Errorf("%w: %d files of the %d here, and at most %d may", ErrTooManyChanges, changed, before, limit)
+		return fmt.Errorf("%w: %d files of the %d here, and at most %d may", ErrTooManyChanges, changed, held, limit)
 	}
-	if c.p.MaxChanged < 1 && before > 0 && removed+deletedHere == before {
-		return fmt.Errorf("%w: it would leave none of the %d files here; if that is meant, let it change every file (a share of 1)", ErrTooManyChanges, before)
+	gone := 0
+	for content, n := range leaving {
+		gone += max(0, n-arriving[content])
+	}
+	if c.p.MaxChanged < 1 && held > 0 && gone >= held {
+		return fmt.Errorf("%w: it would take away every one of the %d files here; if that is meant, let it change every file (a share of 1)", ErrTooManyChanges, held)
 	}
 	return nil
 }
