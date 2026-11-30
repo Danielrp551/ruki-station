@@ -79,6 +79,7 @@ var errNoRemote = errors.New("reconcile: this reads only the machine's own state
 // noRemote is a remote that refuses every use.
 type noRemote struct{}
 
-func (noRemote) Get(context.Context, string, int64) ([]byte, error) { return nil, errNoRemote }
-func (noRemote) Put(context.Context, string, []byte) error          { return errNoRemote }
-func (noRemote) List(context.Context, string) ([]string, error)     { return nil, errNoRemote }
+func (noRemote) Get(context.Context, string, int64) ([]byte, error)  { return nil, errNoRemote }
+func (noRemote) Put(context.Context, string, []byte) error           { return errNoRemote }
+func (noRemote) List(context.Context, string) ([]string, error)      { return nil, errNoRemote }
+func (noRemote) Dirs(context.Context, string, int) ([]string, error) { return nil, errNoRemote }

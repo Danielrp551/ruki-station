@@ -26,6 +26,44 @@ var ctx = context.Background()
 // testLimit is a limit far above any object these tests store.
 const testLimit = 1 << 20
 
+// Dirs reads one level: the folders directly below, by name, never what is
+// below them, none when the folder is not there, and no more than allowed.
+func TestDirsReadsOneLevel(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	f := openFolder(t, root)
+	for _, name := range []string{"logs/aa/000000000001", "logs/bb/000000000001", "logs/bb/000000000002", "logs/file"} {
+		if err := f.Put(ctx, name, []byte("x")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(root, "logs", "Not A Name"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.Dirs(ctx, "logs", 10); err != nil || !slices.Equal(got, []string{"aa", "bb"}) {
+		t.Errorf("Dirs(logs) = %v, %v", got, err)
+	}
+	if got, err := f.Dirs(ctx, "logs", 2); err != nil || len(got) != 2 {
+		t.Errorf("Dirs(logs) with a limit of exactly them = %v, %v", got, err)
+	}
+	if _, err := f.Dirs(ctx, "logs", 1); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("Dirs(logs) past its limit = %v, want ErrTooLarge", err)
+	}
+	if got, err := f.Dirs(ctx, "requests", 10); err != nil || got != nil {
+		t.Errorf("Dirs of a folder not there = %v, %v", got, err)
+	}
+	outside := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(outside, "cc"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := link.Dir(filepath.Join(root, "blobs"), outside); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.Dirs(ctx, "blobs", 10); err == nil {
+		t.Errorf("Dirs through a link = %v, want it refused", got)
+	}
+}
+
 // Store over a name a huge file was planted at answers a conflict without
 // holding the file. Not parallel: it counts what the whole program allocates.
 func TestStoreNeverReadsAHugeObjectWhole(t *testing.T) {

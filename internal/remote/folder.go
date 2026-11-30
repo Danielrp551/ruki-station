@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -127,6 +128,49 @@ func (f *Folder) List(ctx context.Context, dir string) ([]string, error) {
 	}
 	slices.Sort(names)
 	return names, nil
+}
+
+// Dirs returns the folders directly below dir.
+func (f *Folder) Dirs(ctx context.Context, dir string, limit int) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	path, err := f.path(dir)
+	if err != nil {
+		return nil, err
+	}
+	// dir itself is checked as the folders above an object are.
+	if err := f.folders(dir+"/"+"x", false); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	d, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("remote: %w", err)
+	}
+	defer func() { _ = d.Close() }()
+	var out []string
+	for {
+		entries, err := d.ReadDir(256)
+		for _, e := range entries {
+			if e.IsDir() && segmentProblem(e.Name()) == "" {
+				out = append(out, e.Name())
+			}
+		}
+		if len(out) > limit {
+			return nil, fmt.Errorf("%w: %s holds more than %d folders", ErrTooLarge, dir, limit)
+		}
+		if errors.Is(err, io.EOF) || (err == nil && len(entries) == 0) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("remote: %w", err)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
 }
 
 func walk(ctx context.Context, path, name string, names *[]string) error {

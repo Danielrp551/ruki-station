@@ -1,18 +1,22 @@
 package reconcile
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Danielrp551/ruki-station/internal/ledger"
+	"github.com/Danielrp551/ruki-station/internal/remote"
 )
 
 // headBlob returns where the content of path's head is stored, as m knows it.
@@ -179,6 +183,134 @@ func TestStrangersAreReadWithinAGenesissSizeAndFew(t *testing.T) {
 	}
 	if said == 0 || said > maxStrangers {
 		t.Errorf("of %d strangers with a genesis, %d are said; want some, and at most %d", maxStrangers+5, said, maxStrangers)
+	}
+}
+
+// counting is a remote that counts what is listed through it.
+type counting struct {
+	remote.Remote
+	lists atomic.Int32
+}
+
+func (c *counting) List(ctx context.Context, dir string) ([]string, error) {
+	c.lists.Add(1)
+	return c.Remote.List(ctx, dir)
+}
+
+// Found by the third independent review: every cycle listed all of logs/,
+// every record of every machine, so one folder there that could not be
+// listed stopped every cycle on every machine, and the names held grew with
+// the history, or with what a remote planted. A cycle reads only the first
+// level; anything that keeps it from looking is said, never a stop.
+func TestACycleLooksThroughTheLogsOneLevelDeep(t *testing.T) {
+	t.Parallel()
+	l, p, root := pair(t)
+	laptop, pc := station{l, tree{t.TempDir()}}, station{p, tree{t.TempDir()}}
+	laptop.write(t, notesPath, memoryText("2026-11-30T10:00:00Z", threeParagraphs))
+	laptop.cycle(t)
+	pc.cycle(t)
+
+	c := &counting{Remote: pc.Remote}
+	counted := pc
+	counted.Remote = c
+	if _, err := Cycle(ctx, counted.Machine, counted.tree, policy()); err != nil {
+		t.Fatal(err)
+	}
+	if n := c.lists.Load(); n != 0 {
+		t.Errorf("an idle cycle listed the remote %d times; it reads one level of logs/ only", n)
+	}
+
+	planted := filepath.Join(root, "logs", strings.Repeat("ab", 16))
+	if err := os.MkdirAll(planted, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	denyListing(t, planted)
+	edited := memoryText("2026-11-30T11:00:00Z", threeParagraphs+"\nA fourth paragraph.\n")
+	laptop.write(t, notesPath, edited)
+	if r, err := Cycle(ctx, laptop.Machine, laptop.tree, policy()); err != nil || r.Published != 1 {
+		t.Errorf("the laptop with a folder in logs/ it cannot list = %+v, %v", r, err)
+	}
+	if _, err := Cycle(ctx, pc.Machine, pc.tree, policy()); err != nil {
+		t.Errorf("the PC with a folder in logs/ it cannot list = %v", err)
+	}
+	if got, _ := pc.read(t, notesPath); got != edited {
+		t.Errorf("the PC holds %q", got)
+	}
+
+	// More machines' logs than any person keeps the same: said, never a stop.
+	for i := range maxLogs + 1 {
+		if err := os.MkdirAll(filepath.Join(root, "logs", fmt.Sprintf("%032x", i)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, err := Cycle(ctx, pc.Machine, pc.tree, policy())
+	if err != nil || !strings.Contains(strings.Join(r.Notes, "\n"), "could not be looked through") {
+		t.Errorf("a cycle with %d folders in logs/ = %+v, %v; want a note", maxLogs+1, r, err)
+	}
+}
+
+// denyListing makes dir impossible for this user to list until the test ends.
+func denyListing(t *testing.T, dir string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		if out, err := exec.CommandContext(t.Context(), "icacls", dir, "/deny", "*S-1-1-0:(RD)").CombinedOutput(); err != nil {
+			t.Skipf("icacls: %v %s", err, out)
+		}
+		t.Cleanup(func() { _ = exec.CommandContext(context.Background(), "icacls", dir, "/remove:d", "*S-1-1-0").Run() })
+	} else {
+		if err := os.Chmod(dir, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	}
+	if _, err := os.ReadDir(dir); err == nil {
+		t.Skip("this user can list a folder denied to it")
+	}
+}
+
+// Found by the third independent review: Join held every enrollment found
+// before checking any, up to a record's size each. Each is now checked as it
+// is found: forged ones before the real one are refused one by one, and the
+// search stops at the one that holds.
+func TestJoinChecksEachEnrollmentAsItIsFound(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	laptop, pc := machine(t, root), machine(t, root)
+	if err := Init(ctx, laptop); err != nil {
+		t.Fatal(err)
+	}
+	// Forged enrollments of pc, by machines whose ids sort first.
+	for i := range 3 {
+		forger := machine(t, root)
+		forger.Identity.Machine = fmt.Sprintf("%032x", i)
+		body, err := json.Marshal(enrollment{Member: keysOf(pc.Identity), Members: map[string]memberKeys{forger.Identity.Machine: keysOf(forger.Identity)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		object, err := ledger.Sign(ledger.Record{Machine: forger.Identity.Machine, Seq: 1, Epoch: 1, Kind: ledger.Enroll, Body: body}, forger.Identity.Signing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := forger.Remote.Put(ctx, ledger.Name(forger.Identity.Machine, 1), object); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tried := 0
+	if err := eachEnrollment(ctx, pc.Remote, pc.Identity.Machine, func(candidate) bool { tried++; return tried < 2 }); err != nil || tried != 2 {
+		t.Errorf("the search went on past a candidate taken: %d tried, %v", tried, err)
+	}
+	if err := Join(ctx, pc, fingerprintOf(laptop)); err == nil {
+		t.Error("joined with no real enrollment")
+	}
+	fp, err := Request(ctx, pc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Enroll(ctx, laptop, pc.Identity.Machine, fp); err != nil {
+		t.Fatal(err)
+	}
+	if err := Join(ctx, pc, fingerprintOf(laptop)); err != nil {
+		t.Errorf("Join past three forged enrollments = %v", err)
 	}
 }
 

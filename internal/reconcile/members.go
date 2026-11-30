@@ -75,16 +75,12 @@ func CheckMade(ctx context.Context, r remote.Remote) error {
 	if err := CheckRemote(ctx, r); err != nil {
 		return err
 	}
-	names, err := r.List(ctx, "logs")
+	machines, err := r.Dirs(ctx, "logs", maxLogs)
 	if err != nil {
 		return err
 	}
-	for _, n := range names {
-		machine, _, _ := strings.Cut(strings.TrimPrefix(n, "logs/"), "/")
-		if n != ledger.Name(machine, 1) {
-			continue
-		}
-		object, err := r.Get(ctx, n, maxGenesis)
+	for _, machine := range machines {
+		object, err := r.Get(ctx, ledger.Name(machine, 1), maxGenesis)
 		if err != nil {
 			continue
 		}
@@ -466,22 +462,32 @@ func Join(ctx context.Context, m Machine, enrollerFingerprint string) error {
 	if stateExists(m.State) {
 		return errors.New("reconcile: this machine already has a state for this remote")
 	}
+	// Found by the third independent review: every enrollment found was held
+	// before any was checked, up to a record's size each, so a remote that
+	// planted many held them all at once. Each is checked as it is found,
+	// and only why it was refused is kept.
 	me := m.Identity.Machine
-	candidates, err := enrollmentsOf(ctx, m.Remote, me)
-	if err != nil {
-		return err
-	}
-	if len(candidates) == 0 {
-		return errors.New("reconcile: no member has enrolled this machine yet: run enroll on a machine already in, with this machine's fingerprint")
-	}
 	var refused []error
-	for _, c := range candidates {
+	found := false
+	err = eachEnrollment(ctx, m.Remote, me, func(c candidate) bool {
+		found = true
 		st, err := c.check(ctx, m, enrollerFingerprint)
 		if err != nil {
 			refused = append(refused, err)
-			continue
+			return true
 		}
-		return st.save(m.State)
+		refused = nil
+		err = st.save(m.State)
+		if err != nil {
+			refused = []error{err}
+		}
+		return false
+	})
+	switch {
+	case err != nil:
+		return err
+	case !found:
+		return errors.New("reconcile: no member has enrolled this machine yet: run enroll on a machine already in, with this machine's fingerprint")
 	}
 	return errors.Join(refused...)
 }
@@ -540,16 +546,16 @@ func (c candidate) check(ctx context.Context, m Machine, typed string) (*state, 
 		Logs: map[string]position{}, Local: map[string]string{}}, nil
 }
 
-// enrollmentsOf returns every enroll record for machine on the remote that
-// is stored at the name its own machine and place give. None is checked
-// further here.
-func enrollmentsOf(ctx context.Context, r remote.Remote, machine string) ([]candidate, error) {
+// eachEnrollment calls try with each enroll record for machine on the remote
+// that is stored at the name its own machine and place give, in the order of
+// the names, until try returns false. None is checked further here, and
+// none is held past its call.
+func eachEnrollment(ctx context.Context, r remote.Remote, machine string, try func(candidate) bool) error {
 	names, err := r.List(ctx, "logs")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	slices.Sort(names)
-	var out []candidate
 	for _, n := range names {
 		object, err := r.Get(ctx, n, ledger.MaxRecord)
 		if err != nil {
@@ -561,8 +567,10 @@ func enrollmentsOf(ctx context.Context, r remote.Remote, machine string) ([]cand
 		}
 		var e enrollment
 		if json.Unmarshal(rec.Body, &e) == nil && e.Member.Machine == machine {
-			out = append(out, candidate{machine: rec.Machine, seq: rec.Seq, object: object, record: rec, body: e})
+			if !try(candidate{machine: rec.Machine, seq: rec.Seq, object: object, record: rec, body: e}) {
+				return nil
+			}
 		}
 	}
-	return out, nil
+	return nil
 }

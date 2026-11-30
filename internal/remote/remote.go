@@ -34,6 +34,12 @@ type Remote interface {
 	// List returns, sorted, the names of the objects below the folder dir,
 	// or of all objects when dir is "".
 	List(ctx context.Context, dir string) ([]string, error)
+	// Dirs returns, sorted, the names of the folders directly below dir, as
+	// segments, none when dir is not there. More than limit of them is an
+	// error matching ErrTooLarge, found without reading the rest: a reader
+	// that needs only the first level, as of the machines with a log, is not
+	// made to walk, or hold, all a remote holds below it.
+	Dirs(ctx context.Context, dir string, limit int) ([]string, error)
 }
 
 // ErrConflict reports a name that already holds other bytes.

@@ -204,9 +204,7 @@ func runCycle(ctx context.Context, m Machine, tree Tree, p Policy, crash func(st
 			c.r.Read += int(pos.Seq - before[machine]) //nolint:gosec // G115: positions only grow
 		}
 	}
-	if err := c.otherGeneses(ctx); err != nil {
-		return c.r, err
-	}
+	c.otherGeneses(ctx)
 
 	found, err := tree.Scan()
 	if err != nil {
@@ -792,16 +790,23 @@ func (c *run) content(ctx context.Context, id string) ([]byte, bool, error) {
 // either's genesis reaches the other, and from then on keep two remotes in
 // one folder, every cycle clean on both. Nothing can stop that beforehand
 // through such a tool; it is said on every cycle until one of them leaves.
-func (c *run) otherGeneses(ctx context.Context) error {
+//
+// Found by the third independent review: every cycle listed all of logs/,
+// every record of every machine, so one folder there that could not be
+// listed stopped every cycle on every machine, and the names held grew with
+// the history, or with what a remote planted. Only the first level is read
+// now, one folder for each machine, within a bound; and since this only
+// says something, anything that keeps it from looking is said, never a stop.
+func (c *run) otherGeneses(ctx context.Context) {
 	s := c.s
-	names, err := s.m.Remote.List(ctx, "logs")
+	machines, err := s.m.Remote.Dirs(ctx, "logs", maxLogs)
 	if err != nil {
-		return err
+		c.r.Notes = append(c.r.Notes, "the remote's logs could not be looked through for machines that are not members: "+err.Error())
+		return
 	}
 	seen := map[string]bool{}
-	for _, n := range names {
-		machine, _, _ := strings.Cut(strings.TrimPrefix(n, "logs/"), "/")
-		if _, member := s.state.Members[machine]; member || seen[machine] || !machineName.MatchString(machine) {
+	for _, machine := range machines {
+		if _, member := s.state.Members[machine]; member || !machineName.MatchString(machine) {
 			continue
 		}
 		seen[machine] = true
@@ -820,12 +825,15 @@ func (c *run) otherGeneses(ctx context.Context) error {
 			c.r.Notes = append(c.r.Notes, "machine "+machine+" made a remote of its own in this folder: two machines ran init here, and each keeps its own; one of them must leave this folder and join the other")
 		}
 	}
-	return nil
 }
 
 // maxStrangers is how many logs of machines that are not members a cycle
 // looks at to tell whether one made a remote of its own.
 const maxStrangers = 8
+
+// maxLogs is the most machines' logs a remote is looked through for: far
+// more machines than a person keeps the same.
+const maxLogs = 1024
 
 // isUnknown tells whether what is at path here could not be told.
 func (c *run) isUnknown(path string) bool {
