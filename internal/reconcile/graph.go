@@ -68,6 +68,9 @@ type Graph struct {
 	blocked map[string][]string
 	// byPath holds the ids of each file's versions.
 	byPath map[string][]string
+	// steps counts the versions settling and searching have visited, so a
+	// test can hold the work to the length of the history without a clock.
+	steps int
 }
 
 // NewGraph returns an empty graph.
@@ -114,6 +117,7 @@ func (g *Graph) settle(start string) error {
 	for len(queue) > 0 {
 		id := queue[0]
 		queue = queue[1:]
+		g.steps++
 		v, ok := g.waiting[id]
 		if !ok {
 			continue
@@ -247,6 +251,7 @@ func (g *Graph) ancestors(ids ...string) map[string]bool {
 	for len(queue) > 0 {
 		next := queue[0]
 		queue = queue[1:]
+		g.steps++
 		if seen[next] {
 			continue
 		}

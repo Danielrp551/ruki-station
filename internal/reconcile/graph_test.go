@@ -5,7 +5,6 @@ import (
 	"math/rand/v2"
 	"slices"
 	"testing"
-	"time"
 )
 
 const notes = "C--src-acme-billing/memory/notes.md"
@@ -214,30 +213,33 @@ func TestTheOrderVersionsArriveInDoesNotMatter(t *testing.T) {
 // Found by the independent review: loading one file's history and finding
 // an ancestor in it grew with the square of its length, 4.3 and 21.6 seconds
 // at 4,000 versions on the machine this was written on, every cycle. Both
-// are linear now, a few milliseconds there; the bound is loose enough for a
-// slow machine and the race detector, and far below what the square took.
-func TestALongHistoryLoadsAndMergesQuickly(t *testing.T) {
+// are linear now. The work is counted rather than timed: a bound on time
+// failed under the race detector on a loaded machine, and the square of
+// 4,000 is millions of steps where a few times 4,000 is enough.
+func TestALongHistoryLoadsAndMergesInLinearWork(t *testing.T) {
 	t.Parallel()
-	const n, bound = 4000, time.Second
+	const n = 4000
 	g := NewGraph()
 	prev := add(t, g, version("c0"))
 	for i := 1; i < n; i++ {
 		prev = add(t, g, version(fmt.Sprintf("c%d", i), prev))
 	}
+	// Saved sorted by id, which is no order of the history.
 	saved := g.all()
-	began := time.Now()
 	loaded := NewGraph()
 	for _, v := range saved {
 		add(t, loaded, v)
 	}
-	if took := time.Since(began); took > bound {
-		t.Errorf("loading %d versions of one file took %v", n, took)
+	if loaded.steps > 3*n {
+		t.Errorf("loading %d versions of one file took %d steps, want at most %d", n, loaded.steps, 3*n)
 	}
 	a, b := add(t, loaded, version("left", prev)), add(t, loaded, version("right", prev))
-	began = time.Now()
+	before := loaded.steps
 	got, ok := loaded.Ancestor(a, b)
-	if took := time.Since(began); took > bound {
-		t.Errorf("an ancestor in %d versions took %v", n, took)
+	// Three searches of the history: each side's ancestors, and those of
+	// the common ones' parents.
+	if work := loaded.steps - before; work > 5*n {
+		t.Errorf("an ancestor in %d versions took %d steps, want at most %d", n, work, 5*n)
 	}
 	if !ok || got != prev {
 		t.Errorf("the ancestor is %s, want %s", got, prev)
