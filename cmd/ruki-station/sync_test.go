@@ -40,6 +40,14 @@ func (m machine) memory(key, name string) string {
 	return filepath.Join(m.home, ".claude", "projects", key, "memory", name)
 }
 
+// typo returns fp with its first group mistyped, as a person might.
+func typo(fp string) string {
+	if strings.HasPrefix(fp, "ZZZZ") {
+		return "YYYY" + fp[4:]
+	}
+	return "ZZZZ" + fp[4:]
+}
+
 func field(t *testing.T, text, pattern string) string {
 	t.Helper()
 	got := regexp.MustCompile(pattern).FindStringSubmatch(text)
@@ -74,8 +82,17 @@ func TestTheCommandLineFromInitToSync(t *testing.T) {
 	if strings.Contains(out, pcFP) {
 		t.Error("the list of machines asking to join shows a fingerprint, which must be read on the machine itself")
 	}
-	if _, errOut, code := laptop.cli(t, "enroll", pcID, "--fingerprint", laptopFP); code != 1 || !strings.Contains(errOut, "fingerprint") {
-		t.Errorf("enroll with a wrong fingerprint: %d %s", code, errOut)
+	// A fingerprint typed wrong is answered with what to do, and never with
+	// the fingerprint the remote holds: found by the independent review, the
+	// person could copy it from the error, and a hostile remote's with it.
+	for _, wrong := range []string{laptopFP, typo(pcFP)} {
+		_, errOut, code := laptop.cli(t, "enroll", pcID, "--fingerprint", wrong)
+		if code != 1 || !strings.Contains(errOut, "Read the fingerprint again on the screen of machine "+pcID) {
+			t.Errorf("enroll with a wrong fingerprint: %d %s", code, errOut)
+		}
+		if strings.Contains(errOut, pcFP) {
+			t.Errorf("enroll with a wrong fingerprint shows the one the remote holds:\n%s", errOut)
+		}
 	}
 	out, errOut, code = laptop.cli(t, "enroll", pcID, "--fingerprint", pcFP)
 	if code != 0 {
@@ -83,6 +100,17 @@ func TestTheCommandLineFromInitToSync(t *testing.T) {
 	}
 	if got := field(t, out, `join --fingerprint (\S+)`); got != laptopFP {
 		t.Fatalf("enroll says to join with %s, the laptop's fingerprint is %s", got, laptopFP)
+	}
+	// Enrolling a member again is checked as the first time was.
+	if _, errOut, code := laptop.cli(t, "enroll", pcID, "--fingerprint", typo(pcFP)); code != 1 || strings.Contains(errOut, pcFP) {
+		t.Errorf("enroll of a member with a wrong fingerprint: %d %s", code, errOut)
+	}
+	if _, errOut, code := laptop.cli(t, "enroll", pcID, "--fingerprint", pcFP); code != 0 {
+		t.Errorf("enroll of a member with its fingerprint: %d %s", code, errOut)
+	}
+	_, errOut, code = pc.cli(t, "join", "--fingerprint", typo(laptopFP))
+	if code != 1 || !strings.Contains(errOut, "Read the fingerprint again on the screen of the machine that enrolled this one") || strings.Contains(errOut, laptopFP) {
+		t.Errorf("join with a wrong fingerprint: %d %s", code, errOut)
 	}
 	if _, errOut, code := pc.cli(t, "join", "--fingerprint", laptopFP); code != 0 {
 		t.Fatalf("join: %d %s", code, errOut)

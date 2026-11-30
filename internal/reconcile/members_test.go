@@ -135,8 +135,12 @@ func TestAWrongFingerprintLetsNobodyIn(t *testing.T) {
 	if _, err := Request(ctx, pc); err != nil {
 		t.Fatal(err)
 	}
-	if err := Enroll(ctx, laptop, pc.Identity.Machine, fingerprintOf(laptop)); !errors.Is(err, ErrFingerprint) {
+	err := Enroll(ctx, laptop, pc.Identity.Machine, fingerprintOf(laptop))
+	if !errors.Is(err, ErrFingerprint) {
 		t.Fatalf("Enroll with another machine's fingerprint = %v, want ErrFingerprint", err)
+	}
+	if strings.Contains(err.Error(), fingerprintOf(pc)) {
+		t.Errorf("Enroll's refusal shows the fingerprint the remote holds: %v", err)
 	}
 	if err := Join(ctx, pc, fingerprintOf(laptop)); err == nil {
 		t.Error("the PC joined without being enrolled")
@@ -144,8 +148,12 @@ func TestAWrongFingerprintLetsNobodyIn(t *testing.T) {
 	if err := Enroll(ctx, laptop, pc.Identity.Machine, fingerprintOf(pc)); err != nil {
 		t.Fatal(err)
 	}
-	if err := Join(ctx, pc, fingerprintOf(pc)); !errors.Is(err, ErrFingerprint) {
+	err = Join(ctx, pc, fingerprintOf(pc))
+	if !errors.Is(err, ErrFingerprint) {
 		t.Fatalf("Join checking the wrong enroller = %v, want ErrFingerprint", err)
+	}
+	if strings.Contains(err.Error(), fingerprintOf(laptop)) {
+		t.Errorf("Join's refusal shows the fingerprint the remote holds: %v", err)
 	}
 	if stateExists(pc.State) {
 		t.Error("a refused join left a state")
@@ -160,6 +168,53 @@ func TestAWrongFingerprintLetsNobodyIn(t *testing.T) {
 	}
 	if err := Join(ctx, pc, string(typed)); err != nil {
 		t.Errorf("Join with the fingerprint typed in lower case = %v", err)
+	}
+}
+
+// Found by the independent review: a hostile remote swaps a machine's
+// request for a stranger's keys under the machine's id. The person types the
+// fingerprint read on the machine's own screen; the refusal must not show the
+// stranger's, which the person would type back to let the stranger in.
+func TestASwappedRequestIsRefusedWithoutShowingItsFingerprint(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	laptop, pc := machine(t, root), machine(t, root)
+	if err := Init(ctx, laptop); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Request(ctx, pc); err != nil {
+		t.Fatal(err)
+	}
+	stranger := machine(t, root)
+	stranger.Identity.Machine = pc.Identity.Machine
+	if err := os.Remove(filepath.Join(root, "requests", pc.Identity.Machine)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Request(ctx, stranger); err != nil {
+		t.Fatal(err)
+	}
+	err := Enroll(ctx, laptop, pc.Identity.Machine, fingerprintOf(pc))
+	if !errors.Is(err, ErrFingerprint) {
+		t.Fatalf("Enroll of a swapped request = %v, want ErrFingerprint", err)
+	}
+	if strings.Contains(err.Error(), fingerprintOf(stranger)) {
+		t.Errorf("the refusal shows the stranger's fingerprint: %v", err)
+	}
+	if _, member := openSession(t, laptop).state.Members[pc.Identity.Machine]; member {
+		t.Error("the swapped request was let in")
+	}
+}
+
+// Found by the independent review: enrolling a machine already a member was
+// answered as done whatever fingerprint was typed, as if it had been checked.
+func TestEnrollingAMemberAgainChecksItsFingerprint(t *testing.T) {
+	t.Parallel()
+	laptop, pc, _ := pair(t)
+	if err := Enroll(ctx, laptop, pc.Identity.Machine, fingerprintOf(laptop)); !errors.Is(err, ErrFingerprint) {
+		t.Errorf("Enroll of a member with another machine's fingerprint = %v, want ErrFingerprint", err)
+	}
+	if err := Enroll(ctx, laptop, pc.Identity.Machine, fingerprintOf(pc)); err != nil {
+		t.Errorf("Enroll of a member with its own fingerprint = %v, want nil", err)
 	}
 }
 

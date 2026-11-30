@@ -271,13 +271,20 @@ func Requests(ctx context.Context, m Machine) ([]string, error) {
 
 // ErrFingerprint reports a fingerprint that is not the one the keys have:
 // the keys are not the machine the person means, and nothing is done.
+//
+// The error never says which fingerprint the keys have. Found by the
+// independent review: it did, and those keys come from the remote, so a
+// hostile remote that swapped them had the program hand its own fingerprint
+// to the person, who typed it back and let a stranger in. A fingerprint is
+// read on the machine's own screen, never from the remote.
 var ErrFingerprint = errors.New("reconcile: the fingerprint does not match the keys; nothing was done")
 
 // Enroll lets machine in. fingerprint is what the person read on that
 // machine's screen; unless the request's keys have exactly that fingerprint,
 // nothing is done. The epoch key is wrapped for the machine and an enroll
 // record carrying it, with every member this machine trusts, is appended to
-// this machine's log.
+// this machine's log. A machine already a member is checked the same way:
+// enrolling it again does nothing, and only with its own fingerprint.
 func Enroll(ctx context.Context, m Machine, machine, fingerprint string) error {
 	if !machineName.MatchString(machine) {
 		return fmt.Errorf("reconcile: %q is not a machine id", machine)
@@ -292,7 +299,16 @@ func Enroll(ctx context.Context, m Machine, machine, fingerprint string) error {
 	if err := s.readLogs(ctx); err != nil {
 		return err
 	}
-	if _, member := s.state.Members[machine]; member {
+	if keys, member := s.state.Members[machine]; member {
+		// Found by the independent review: a member was answered as enrolled
+		// whatever fingerprint was typed, as if it had been checked.
+		got, err := keys.fingerprint()
+		if err != nil {
+			return err
+		}
+		if !sameFingerprint(got, fingerprint) {
+			return fmt.Errorf("%w: machine %s is a member, and its keys have another", ErrFingerprint, machine)
+		}
 		return s.save()
 	}
 	object, err := m.Remote.Get(ctx, requestName(machine))
@@ -315,7 +331,7 @@ func Enroll(ctx context.Context, m Machine, machine, fingerprint string) error {
 		return err
 	}
 	if !sameFingerprint(got, fingerprint) {
-		return fmt.Errorf("%w: machine %s's keys have %s", ErrFingerprint, machine, got)
+		return fmt.Errorf("%w: the keys machine %s asked to join with have another", ErrFingerprint, machine)
 	}
 	recipient, err := age.ParseHybridRecipient(keys.Recipient)
 	if err != nil {
@@ -400,7 +416,7 @@ func (c candidate) check(ctx context.Context, m Machine, typed string) (*state, 
 		return nil, err
 	}
 	if !sameFingerprint(got, typed) {
-		return nil, fmt.Errorf("%w: machine %s, which enrolled this one, has %s", ErrFingerprint, c.machine, got)
+		return nil, fmt.Errorf("%w: machine %s, which enrolled this one, has another", ErrFingerprint, c.machine)
 	}
 	var prev [32]byte
 	for seq := uint64(1); seq <= c.seq; seq++ {
