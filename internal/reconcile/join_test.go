@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Danielrp551/ruki-station/internal/ledger"
@@ -179,5 +181,48 @@ func TestEnrollRefusesWhatIsNoMachineID(t *testing.T) {
 	}
 	if err := Enroll(ctx, laptop, "abc", fp); err == nil {
 		t.Error("a request under a name that is no machine id was enrolled")
+	}
+}
+
+// Found by the independent review: two machines that each ran Init through
+// a folder a file-sync tool copies, before either's genesis reached the
+// other, kept two remotes in one folder, every cycle clean. Each cycle now
+// says so.
+func TestTwoRemotesMadeInOneFolderAreReported(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	a, b := machine(t, root), machine(t, root)
+	h := &hiding{Remote: b.Remote}
+	h.set(func(name string) bool { return strings.HasPrefix(name, "logs/"+a.Identity.Machine+"/") })
+	bBehind := b
+	bBehind.Remote = h
+	if err := Init(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := Init(ctx, bBehind); err != nil {
+		t.Fatalf("the second Init, not seeing the first's genesis: %v", err)
+	}
+	h.set(nil)
+	for _, m := range []Machine{a, b} {
+		other := b.Identity.Machine
+		if m.Identity.Machine == b.Identity.Machine {
+			other = a.Identity.Machine
+		}
+		r, err := Cycle(ctx, m, tree{t.TempDir()}, policy())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(r.Notes, func(n string) bool { return strings.Contains(n, other) && strings.Contains(n, "two machines ran init") }) {
+			t.Errorf("a cycle does not report the other remote in the folder: %v", r.Notes)
+		}
+	}
+	// A plain pair reports nothing of the kind.
+	laptop, _, _ := pair(t)
+	r, err := Cycle(ctx, laptop, tree{t.TempDir()}, policy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(r.Notes, func(n string) bool { return strings.Contains(n, "ran init") }) {
+		t.Errorf("a remote with one genesis reports another: %v", r.Notes)
 	}
 }

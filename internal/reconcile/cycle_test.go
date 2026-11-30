@@ -206,6 +206,23 @@ func (h *hiding) Get(ctx context.Context, name string) ([]byte, error) {
 	return h.Remote.Get(ctx, name)
 }
 
+func (h *hiding) List(ctx context.Context, dir string) ([]string, error) {
+	names, err := h.Remote.List(ctx, dir)
+	h.mu.Lock()
+	hide := h.hide
+	h.mu.Unlock()
+	if hide == nil || err != nil {
+		return names, err
+	}
+	var out []string
+	for _, n := range names {
+		if !hide(n) {
+			out = append(out, n)
+		}
+	}
+	return out, nil
+}
+
 func (h *hiding) set(hide func(string) bool) {
 	h.mu.Lock()
 	h.hide = hide

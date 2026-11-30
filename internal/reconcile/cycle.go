@@ -173,6 +173,9 @@ func cycle(ctx context.Context, m Machine, tree Tree, p Policy, crash func(strin
 			c.r.Read += int(pos.Seq - before[machine]) //nolint:gosec // G115: positions only grow
 		}
 	}
+	if err := c.otherGeneses(ctx); err != nil {
+		return c.r, err
+	}
 
 	found, err := tree.Scan()
 	if err != nil {
@@ -604,6 +607,36 @@ func (c *run) content(ctx context.Context, id string) ([]byte, bool, error) {
 	}
 	c.cache[id] = data
 	return data, false, nil
+}
+
+// otherGeneses reports every log in the remote that is no member's and
+// opens with a genesis of its own. Found by the independent review: through
+// a folder a file-sync tool copies, two machines can each run Init before
+// either's genesis reaches the other, and from then on keep two remotes in
+// one folder, every cycle clean on both. Nothing can stop that beforehand
+// through such a tool; it is said on every cycle until one of them leaves.
+func (c *run) otherGeneses(ctx context.Context) error {
+	s := c.s
+	names, err := s.m.Remote.List(ctx, "logs")
+	if err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for _, n := range names {
+		machine, _, _ := strings.Cut(strings.TrimPrefix(n, "logs/"), "/")
+		if _, member := s.state.Members[machine]; member || seen[machine] || !machineName.MatchString(machine) {
+			continue
+		}
+		seen[machine] = true
+		object, err := s.m.Remote.Get(ctx, ledger.Name(machine, 1))
+		if err != nil {
+			continue
+		}
+		if r, err := ledger.Peek(object); err == nil && r.Kind == ledger.Genesis && r.Machine == machine {
+			c.r.Notes = append(c.r.Notes, "machine "+machine+" made a remote of its own in this folder: two machines ran init here, and each keeps its own; one of them must leave this folder and join the other")
+		}
+	}
+	return nil
 }
 
 // isUnknown tells whether what is at path here could not be told.
