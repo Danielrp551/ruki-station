@@ -274,9 +274,10 @@ func (s Station) Status() (Status, error) {
 // Policy is what a cycle may do unattended, as the person sets it.
 type Policy struct {
 	// MaxChanged and ChangedFloor stop a cycle that would overwrite or
-	// delete more of the files here than the larger of the two. A cycle
-	// that would leave none of the files here stops whatever the floor,
-	// unless MaxChanged is 1.
+	// delete more of the files here than the larger of the two; one that
+	// would delete more than MaxChanged of them (one may always go), or every
+	// one, stops whatever the floor. A MaxChanged of 1 lets any change
+	// through.
 	MaxChanged   float64
 	ChangedFloor int
 	// BlobLimit is the largest file synchronized, in bytes.
@@ -288,10 +289,10 @@ type Policy struct {
 }
 
 // DefaultPolicy is the policy used where the person sets none: a cycle stops
-// before it overwrites or deletes more than half the files here, and at least
-// 50, or leaves none of them; files up to 64 MiB are synchronized (the largest
-// memory file measured was 433 KB); a file of a kilobyte or more that lost
-// more than half of itself is not published.
+// before it deletes more than half the files here, or overwrites and deletes
+// more than half and at least 50; files up to 64 MiB are synchronized (the
+// largest memory file measured was 433 KB); a file of a kilobyte or more that
+// lost more than half of itself is not published.
 func DefaultPolicy() Policy {
 	g := memory.DefaultGuards()
 	return Policy{MaxChanged: 0.5, ChangedFloor: 50, BlobLimit: 64 << 20, MaxShrink: g.MaxShrink, ShrinkFloor: g.ShrinkFloor}

@@ -514,21 +514,48 @@ func TestAWholeSmallMemoryIsNeverEmptied(t *testing.T) {
 			t.Errorf("%d files: with a share of 1, the PC = %+v, %v", n, r, err)
 		}
 	}
-	// Short of none, a small memory changes freely under the floor.
-	laptop, pc := stations(t)
+	// Deletions are held to the share whatever the floor, and one may always
+	// go: found by the third independent review, the floor let all but one
+	// of a small memory's files be deleted. Of five, two may go, not three.
+	for removed, stops := range map[int]bool{2: false, 3: true} {
+		laptop, pc := stations(t)
+		for i := range 5 {
+			laptop.write(t, fmt.Sprintf("C--src-acme-billing/memory/note-%02d.md", i), fmt.Sprintf("- note %d\n", i))
+		}
+		laptop.cycle(t)
+		pc.cycle(t)
+		for i := range removed {
+			laptop.remove(t, fmt.Sprintf("C--src-acme-billing/memory/note-%02d.md", i))
+		}
+		_, err := Cycle(ctx, laptop.Machine, laptop.tree, policy())
+		if errors.Is(err, ErrTooManyChanges) != stops {
+			t.Errorf("deleting %d of 5 files = %v, want a stop: %v", removed, err, stops)
+		}
+		if !stops {
+			if r := pc.cycle(t); len(r.Removed) != removed {
+				t.Errorf("the PC removed %v", r.Removed)
+			}
+		}
+	}
+	// With a share so small that none would go, one still may.
+	small := policy()
+	small.MaxChanged = 0.1
+	laptop, _ := stations(t)
 	for i := range 5 {
-		laptop.write(t, fmt.Sprintf("C--src-acme-billing/memory/note-%02d.md", i), "- a note\n")
+		laptop.write(t, fmt.Sprintf("C--src-acme-billing/memory/note-%02d.md", i), fmt.Sprintf("- note %d\n", i))
 	}
 	laptop.cycle(t)
-	pc.cycle(t)
-	for i := range 4 {
-		laptop.remove(t, fmt.Sprintf("C--src-acme-billing/memory/note-%02d.md", i))
+	laptop.remove(t, "C--src-acme-billing/memory/note-00.md")
+	if _, err := Cycle(ctx, laptop.Machine, laptop.tree, small); err != nil {
+		t.Errorf("deleting 1 of 5 files with a share of a tenth = %v, want it let through", err)
 	}
-	if r := laptop.cycle(t); r.Published != 4 {
-		t.Errorf("deleting 4 of 5 files published %d", r.Published)
-	}
-	if r := pc.cycle(t); len(r.Removed) != 4 {
-		t.Errorf("the PC removed %v", r.Removed)
+	// Of one, the one may go only with a share of 1: it is every one.
+	laptop, _ = stations(t)
+	laptop.write(t, notesPath, "- the only note\n")
+	laptop.cycle(t)
+	laptop.remove(t, notesPath)
+	if _, err := Cycle(ctx, laptop.Machine, laptop.tree, policy()); !errors.Is(err, ErrTooManyChanges) {
+		t.Errorf("deleting the only file = %v, want ErrTooManyChanges", err)
 	}
 }
 
@@ -658,6 +685,27 @@ func TestAnIdleCycleWritesNothing(t *testing.T) {
 	pc.cycle(t)
 	if after, err := os.Stat(statePath); err != nil || os.SameFile(before, after) {
 		t.Errorf("a cycle that learned a version did not write the state: %v", err)
+	}
+}
+
+// Files overwritten count toward the share too, above the floor: a remote
+// gone wrong rewriting most files is stopped before it spreads.
+func TestManyFilesOverwrittenAreStopped(t *testing.T) {
+	t.Parallel()
+	for edited, stops := range map[int]bool{15: false, 20: true} {
+		laptop, pc := stations(t)
+		for i := range 30 {
+			laptop.write(t, fmt.Sprintf("C--src-acme-billing/memory/note-%02d.md", i), fmt.Sprintf("- note %d\n", i))
+		}
+		laptop.cycle(t)
+		pc.cycle(t)
+		for i := range edited {
+			laptop.write(t, fmt.Sprintf("C--src-acme-billing/memory/note-%02d.md", i), fmt.Sprintf("- note %d, edited\n", i))
+		}
+		laptop.cycle(t)
+		if _, err := Cycle(ctx, pc.Machine, pc.tree, policy()); errors.Is(err, ErrTooManyChanges) != stops {
+			t.Errorf("%d of 30 files overwritten = %v, want a stop: %v", edited, err, stops)
+		}
 	}
 }
 

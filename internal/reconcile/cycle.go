@@ -57,15 +57,20 @@ type Policy struct {
 	// Guard returns why next may not be published over previous, the version
 	// last agreed on (nil when there was none), or nil when it may.
 	Guard func(previous, next []byte) error
-	// MaxChanged and ChangedFloor stop a cycle that would overwrite or delete
-	// more files that exist here than the larger of ChangedFloor and
-	// MaxChanged of the files this machine held after the cycle before,
-	// counting deletions made here too: a folder emptied by mistake, or a
-	// remote gone wrong, is stopped before it spreads. Files new to this
-	// machine are not counted. A cycle that would take away every file this
-	// machine held, by deletions made here or deletions it would apply,
-	// stops whatever the floor, unless MaxChanged is 1; a file whose content
-	// the cycle brings back under another name is moved, not taken away.
+	// MaxChanged and ChangedFloor stop a cycle that would change too much of
+	// what this machine held after the cycle before: a folder emptied by
+	// mistake, or a remote gone wrong, is stopped before it spreads. Files
+	// are taken away by deletions made here and by deletions the cycle would
+	// apply; a file whose content the cycle brings back under another name
+	// is moved, not taken away. A cycle stops when it would:
+	//   - take away every file held, or more than MaxChanged of them (one
+	//     may always go): the floor does not apply, so a small memory is not
+	//     deleted whole, nor nearly whole;
+	//   - overwrite and take away more files than the larger of ChangedFloor
+	//     and MaxChanged of those held: files overwritten keep their history,
+	//     and a few may always change.
+	// Files new to this machine are not counted. A MaxChanged of 1 lets any
+	// change through.
 	MaxChanged   float64
 	ChangedFloor int
 	// BlobLimit is the most bytes a blob's content may expand to.
@@ -458,19 +463,21 @@ func (c *run) checkChanges(plan []string) error {
 			held++
 		}
 	}
+	if c.p.MaxChanged >= 1 {
+		return nil
+	}
 	// leaving and arriving count, by content, the files the cycle would take
 	// away and the files it would bring that were not here.
 	leaving, arriving := map[string]int{}, map[string]int{}
-	changed := 0
+	overwritten := 0
 	for _, path := range plan {
 		head := c.version(c.s.graph.Heads(path)[0])
 		f, here := c.disk[path]
 		switch {
+		case here && head.Content == "":
+			leaving[seal.Name(c.s.key, f.Content)]++
 		case here:
-			changed++
-			if head.Content == "" {
-				leaving[seal.Name(c.s.key, f.Content)]++
-			}
+			overwritten++
 		case head.Content != "":
 			arriving[head.Content]++
 		}
@@ -478,22 +485,26 @@ func (c *run) checkChanges(plan []string) error {
 	for _, v := range c.made {
 		switch {
 		case v.Content == "" && len(v.Parents) == 1:
-			changed++
 			leaving[c.version(v.Parents[0]).Content]++
 		case v.Content != "" && len(v.Parents) == 0:
 			arriving[v.Content]++
 		}
 	}
-	limit := max(c.p.ChangedFloor, int(c.p.MaxChanged*float64(held)))
-	if changed > limit {
-		return fmt.Errorf("%w: %d files of the %d here, and at most %d may", ErrTooManyChanges, changed, held, limit)
-	}
 	gone := 0
 	for content, n := range leaving {
 		gone += max(0, n-arriving[content])
 	}
-	if c.p.MaxChanged < 1 && held > 0 && gone >= held {
+	// Found by the third independent review: after a reset, Claude Code
+	// writing a project's MEMORY.md anew left 39 of 40 files taken away,
+	// short of every one, and the floor let them through.
+	if held > 0 && gone >= held {
 		return fmt.Errorf("%w: it would take away every one of the %d files here; if that is meant, let it change every file (a share of 1)", ErrTooManyChanges, held)
+	}
+	if most := max(1, int(c.p.MaxChanged*float64(held))); gone > most {
+		return fmt.Errorf("%w: it would take away %d of the %d files here, and at most %d may go; if that is meant, let it change every file (a share of 1)", ErrTooManyChanges, gone, held, most)
+	}
+	if limit := max(c.p.ChangedFloor, int(c.p.MaxChanged*float64(held))); overwritten+gone > limit {
+		return fmt.Errorf("%w: %d files of the %d here, and at most %d may", ErrTooManyChanges, overwritten+gone, held, limit)
 	}
 	return nil
 }

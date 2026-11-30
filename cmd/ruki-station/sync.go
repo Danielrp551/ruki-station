@@ -40,10 +40,11 @@ sync --dry-run shows what a cycle would do and changes nothing. sync --log
 appends to the file what each cycle did, when it did anything, failed, or
 said other notes than the cycle before; a cycle that did nothing new writes
 nothing there. Policy flags,
-with their defaults: --max-changed %v and --changed-floor %d stop a cycle
-that would overwrite or delete more than that share of the files here and at
-least that many, and one that would leave none of them unless the share is
-1; --blob-limit %d is the largest file synchronized, in bytes; --max-shrink
+with their defaults: --max-changed %v stops a cycle that would delete more
+than that share of the files here (a move is no deletion), and with
+--changed-floor %d one that would overwrite and delete more than that share
+and at least that many; a share of 1 lets any change through; --blob-limit
+%d is the largest file synchronized, in bytes; --max-shrink
 %v and --shrink-floor %d refuse to publish a file of that many bytes or more
 that lost more than that share of itself.
 `

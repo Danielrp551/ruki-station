@@ -716,6 +716,81 @@ func TestAStateIsUsedOnlyWithItsRemote(t *testing.T) {
 	}
 }
 
+// Found by the third independent review: after a reset, the first file
+// Claude Code writes in a project is that project's MEMORY.md, a path held
+// before, published as an edit or, when much shorter, refused by the guard.
+// Either way 39 of 40 files were taken away, short of every one, and the
+// floor let them through.
+func TestResettingClaudeCodeThenRewritingAnIndexEmptiesNoOtherMachine(t *testing.T) {
+	t.Parallel()
+	for name, line := range map[string]string{
+		"a big index, refused by the guard":  "- [Note %02d](%s) - what note %d says about the project\n",
+		"a small index, published as edited": "- %02d %s %d\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			laptop, pc, _ := joined(t)
+			var index strings.Builder
+			index.WriteString("# Memory\n\n")
+			for i := range 39 {
+				note := fmt.Sprintf("note-%02d.md", i)
+				writeMemory(t, laptop, "C--src-p00", note, fmt.Sprintf("- note %d\n", i))
+				fmt.Fprintf(&index, line, i, note, i)
+			}
+			writeMemory(t, laptop, "C--src-p00", "MEMORY.md", index.String())
+			if _, err := laptop.Sync(ctx, DefaultPolicy(), false); err != nil {
+				t.Fatal(err)
+			}
+			if r, err := pc.Sync(ctx, DefaultPolicy(), false); err != nil || len(r.Written) != 40 {
+				t.Fatalf("pc: %d written, %v", len(r.Written), err)
+			}
+			if err := os.RemoveAll(filepath.Join(laptop.UserHome, ".claude", "projects")); err != nil {
+				t.Fatal(err)
+			}
+			writeMemory(t, laptop, "C--src-p00", "MEMORY.md", "# Memory\n\n- [First](first.md) - the first note after the reset\n")
+			writeMemory(t, laptop, "C--src-p00", "first.md", "- the first note after the reset\n")
+			if r, err := laptop.Sync(ctx, DefaultPolicy(), false); !errors.Is(err, reconcile.ErrTooManyChanges) {
+				t.Errorf("the laptop after the reset = %+v, %v; want ErrTooManyChanges", r, err)
+			}
+			if r, err := pc.Sync(ctx, DefaultPolicy(), false); err != nil || len(r.Removed) != 0 {
+				t.Errorf("the PC = %+v, %v", r, err)
+			}
+		})
+	}
+}
+
+// Found by the third independent review: a move was no removal for the rule
+// on taking every file away, but was still counted as one by the share, so a
+// big project moving with its memory, as migrate moves it, stopped every
+// cycle on both machines.
+func TestMovingABigProjectGoesThrough(t *testing.T) {
+	t.Parallel()
+	laptop, pc, _ := joined(t)
+	for i := range 60 {
+		writeMemory(t, laptop, "C--src-old", fmt.Sprintf("note-%02d.md", i), fmt.Sprintf("- note %d\n", i))
+	}
+	writeMemory(t, laptop, "C--src-other", "a.md", "- another project\n")
+	if _, err := laptop.Sync(ctx, DefaultPolicy(), false); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := pc.Sync(ctx, DefaultPolicy(), false); err != nil || len(r.Written) != 61 {
+		t.Fatalf("pc: %d written, %v", len(r.Written), err)
+	}
+	if err := os.Rename(filepath.Join(projects(laptop), "C--src-old"), filepath.Join(projects(laptop), "C--src-new")); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := laptop.Sync(ctx, DefaultPolicy(), false); err != nil || r.Published != 120 {
+		t.Fatalf("the laptop after the move = published %d, %v", r.Published, err)
+	}
+	r, err := pc.Sync(ctx, DefaultPolicy(), false)
+	if err != nil || len(r.Written) != 60 || len(r.Removed) != 60 {
+		t.Errorf("the PC after the move = written %d, removed %d, %v", len(r.Written), len(r.Removed), err)
+	}
+	if got, ok := readMemory(t, pc, "C--src-new", "note-07.md"); !ok || got != "- note 7\n" {
+		t.Errorf("the PC holds %q, %v", got, ok)
+	}
+}
+
 func TestAPolicyOutOfRangeIsRefused(t *testing.T) {
 	t.Parallel()
 	laptop, _, _ := joined(t)
