@@ -101,8 +101,9 @@ func TestTheCommandLineFromInitToSync(t *testing.T) {
 	if got := field(t, out, `join --fingerprint (\S+)`); got != laptopFP {
 		t.Fatalf("enroll says to join with %s, the laptop's fingerprint is %s", got, laptopFP)
 	}
-	// Enrolling a member again is checked as the first time was.
-	if _, errOut, code := laptop.cli(t, "enroll", pcID, "--fingerprint", typo(pcFP)); code != 1 || strings.Contains(errOut, pcFP) {
+	// Enrolling a member again is checked as the first time was; the hint
+	// speaks of the keys the remote holds, as there is no request then.
+	if _, errOut, code := laptop.cli(t, "enroll", pcID, "--fingerprint", typo(pcFP)); code != 1 || strings.Contains(errOut, pcFP) || !strings.Contains(errOut, "the keys the remote holds for it are not that machine's") {
 		t.Errorf("enroll of a member with a wrong fingerprint: %d %s", code, errOut)
 	}
 	if _, errOut, code := laptop.cli(t, "enroll", pcID, "--fingerprint", pcFP); code != 0 {

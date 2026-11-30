@@ -139,7 +139,7 @@ func syncEnroll(args []string, stdout, stderr io.Writer) int {
 	}
 	fp, err := st.Enroll(ctx, machine, *fingerprint)
 	if errors.Is(err, reconcile.ErrFingerprint) {
-		fmt.Fprintf(stderr, "ruki-station: %v\n%s", err, fingerprintHint("machine "+machine, "the request"))
+		fmt.Fprintf(stderr, "ruki-station: %v\n%s", err, fingerprintHint("machine "+machine, "the keys the remote holds for it are"))
 		return 1
 	}
 	if err != nil {
@@ -164,7 +164,7 @@ func syncJoin(args []string, stdout, stderr io.Writer) int {
 	}
 	err = st.Join(context.Background(), *fingerprint)
 	if errors.Is(err, reconcile.ErrFingerprint) {
-		fmt.Fprintf(stderr, "ruki-station: %v\n%s", err, fingerprintHint("the machine that enrolled this one", "the enrollment"))
+		fmt.Fprintf(stderr, "ruki-station: %v\n%s", err, fingerprintHint("the machine that enrolled this one", "the enrollment the remote holds is"))
 		return 1
 	}
 	if err != nil {
@@ -238,7 +238,7 @@ func syncRun(args []string, stdout, stderr io.Writer) int {
 // read it again where it is shown, and never take one from anywhere else.
 func fingerprintHint(machine, object string) string {
 	return fmt.Sprintf("Read the fingerprint again on the screen of %s, and type it as shown there.\n"+
-		"If it was typed as shown, %s on the remote is not that machine's: do not go on, and find out who wrote it.\n", machine, object)
+		"If it was typed as shown, %s not that machine's: do not go on, and find out who wrote them.\n", machine, object)
 }
 
 // listed is how many paths or notes a report shows without --verbose.

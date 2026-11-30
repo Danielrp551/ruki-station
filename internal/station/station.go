@@ -108,6 +108,16 @@ func (s Station) useRemote(ctx context.Context, id *identity.Identity, folder st
 			return err
 		}
 	}
+	m := reconcile.Machine{Remote: r, Identity: id, State: s.stateDir()}
+	// Suspected by the second independent review: with the record of the
+	// remote lost and the state kept, another folder would be recorded, and
+	// one remote's state used with another. Only the remote the state is of
+	// may be recorded again.
+	if !kept && reconcile.Joined(s.stateDir()) {
+		if err := reconcile.StateMatches(ctx, m); err != nil {
+			return fmt.Errorf("station: this machine keeps a state for a remote, and %s is not that remote: %w", folder, err)
+		}
+	}
 	if !kept {
 		if err := os.MkdirAll(s.syncDir(), 0o700); err != nil {
 			return fmt.Errorf("station: %w", err)
@@ -120,8 +130,10 @@ func (s Station) useRemote(ctx context.Context, id *identity.Identity, folder st
 			return err
 		}
 	}
-	err = do(reconcile.Machine{Remote: r, Identity: id, State: s.stateDir()})
-	if err != nil && !kept {
+	err = do(m)
+	// A state made meanwhile, as by another init through the same folder
+	// that won the race, keeps the record: the machine is set up.
+	if err != nil && !kept && !reconcile.Joined(s.stateDir()) {
 		if rmErr := os.Remove(s.configPath()); rmErr != nil {
 			return errors.Join(err, fmt.Errorf("station: %s was not taken back: %w", s.configPath(), rmErr))
 		}
@@ -163,7 +175,7 @@ func (s Station) Request(ctx context.Context, folder string) (machine, fingerpri
 		return "", "", err
 	}
 	var fp string
-	err = s.useRemote(ctx, id, folder, reconcile.CheckRemote, func(m reconcile.Machine) error {
+	err = s.useRemote(ctx, id, folder, reconcile.CheckMade, func(m reconcile.Machine) error {
 		fp, err = reconcile.Request(ctx, m)
 		return err
 	})

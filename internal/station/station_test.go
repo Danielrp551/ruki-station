@@ -583,6 +583,126 @@ func TestResettingClaudeCodeThenUsingItEmptiesNoOtherMachine(t *testing.T) {
 	}
 }
 
+// Found by the second independent review: a profile whose settings.json is a
+// link to a drive not mounted dropped out of the profiles, and the memory of
+// its own projects folder was published as deleted.
+func TestAProfileWhoseSettingsAreOutOfReachStopsTheCycle(t *testing.T) {
+	t.Parallel()
+	laptop, pc, _ := joined(t)
+	work := filepath.Join(laptop.UserHome, ".claude-work")
+	dotfiles := filepath.Join(t.TempDir(), "dotfiles")
+	writeAt(t, filepath.Join(dotfiles, "settings.json"), "{}")
+	writeAt(t, filepath.Join(work, "projects", "C--src-work", "memory", "a.md"), "- a work note\n")
+	if err := os.Symlink(filepath.Join(dotfiles, "settings.json"), filepath.Join(work, "settings.json")); err != nil {
+		t.Skipf("no file links here: %v", err)
+	}
+	writeMemory(t, laptop, "C--src-home", "notes.md", "- a home note\n")
+	if r, err := laptop.Sync(ctx, DefaultPolicy(), false); err != nil || r.Published != 2 {
+		t.Fatalf("laptop: %+v %v", r, err)
+	}
+	if _, err := pc.Sync(ctx, DefaultPolicy(), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(dotfiles, dotfiles+"-unmounted"); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := laptop.Sync(ctx, DefaultPolicy(), false); !errors.Is(err, ErrOutOfReach) || r.Published != 0 {
+		t.Errorf("with the profile's settings out of reach, the laptop = %+v, %v, want ErrOutOfReach", r, err)
+	}
+	if err := os.Rename(dotfiles+"-unmounted", dotfiles); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := pc.Sync(ctx, DefaultPolicy(), false); err != nil || len(r.Removed) != 0 {
+		t.Errorf("the PC = %+v, %v", r, err)
+	}
+}
+
+// Found by the second independent review: a request was taken by a remote
+// whose init had stored its format mark and stopped before its genesis, and
+// kept that init from ever finishing. A request waits for the genesis.
+func TestARequestWaitsForTheRemoteToBeMade(t *testing.T) {
+	t.Parallel()
+	folder := t.TempDir()
+	if err := os.WriteFile(filepath.Join(folder, "format"), []byte(`{"format":1}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	other := machineAt(t)
+	if _, _, err := other.Request(ctx, folder); !errors.Is(err, reconcile.ErrNotARemote) {
+		t.Fatalf("a request through a remote with no genesis = %v, want ErrNotARemote", err)
+	}
+	// Nor is any file where a genesis would be one.
+	planted := filepath.Join(folder, "logs", strings.Repeat("ab", 16), "000000000001")
+	writeAt(t, planted, "not a record")
+	if _, _, err := other.Request(ctx, folder); !errors.Is(err, reconcile.ErrNotARemote) {
+		t.Fatalf("a request through a remote with a planted genesis = %v, want ErrNotARemote", err)
+	}
+	if err := os.RemoveAll(filepath.Join(folder, "logs")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := machineAt(t).Init(ctx, folder); err != nil {
+		t.Fatalf("the stopped init, run again = %v", err)
+	}
+	if _, _, err := other.Request(ctx, folder); err != nil {
+		t.Errorf("a request through the remote made = %v", err)
+	}
+}
+
+// Suspected by the second independent review: with the record of the remote
+// lost and the state kept, a request through another folder recorded it, and
+// one remote's state would be used with another. Only the remote the state is
+// of is recorded again; and a command that fails once a state is there does
+// not take the record back.
+func TestAStateIsUsedOnlyWithItsRemote(t *testing.T) {
+	t.Parallel()
+	laptop, _, remote := joined(t)
+	other := t.TempDir()
+	if _, err := machineAt(t).Init(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	record := filepath.Join(laptop.Home, "sync", "remote.json")
+	if err := os.Remove(record); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := laptop.Request(ctx, other); err == nil || !strings.Contains(err.Error(), "is not that remote") {
+		t.Errorf("a request through another remote with the state kept = %v", err)
+	}
+	// Another remote holding other bytes where the state's records are.
+	entries, err := os.ReadDir(filepath.Join(remote, "logs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		records, err := os.ReadDir(filepath.Join(remote, "logs", e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range records {
+			writeAt(t, filepath.Join(other, "logs", e.Name(), r.Name()), "other bytes")
+		}
+	}
+	if _, _, err := laptop.Request(ctx, other); err == nil || !strings.Contains(err.Error(), "is not that remote") {
+		t.Errorf("a request through a remote with other records under the same names = %v", err)
+	}
+	if _, err := os.Stat(record); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the other remote was recorded: %v", err)
+	}
+	id, err := laptop.identity(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := errors.New("failed")
+	if err := laptop.useRemote(ctx, id, remote, nil, func(reconcile.Machine) error { return failed }); !errors.Is(err, failed) {
+		t.Fatalf("useRemote = %v", err)
+	}
+	if got, err := laptop.remoteFolder(); err != nil || got != filepath.Clean(remote) {
+		t.Errorf("after a failed command with a state there, the remote recorded is %q, %v", got, err)
+	}
+	writeMemory(t, laptop, "C--src-a", "a.md", "- note\n")
+	if r, err := laptop.Sync(ctx, DefaultPolicy(), false); err != nil || r.Published != 1 {
+		t.Errorf("sync through the remote recorded again = %+v, %v", r, err)
+	}
+}
+
 func TestAPolicyOutOfRangeIsRefused(t *testing.T) {
 	t.Parallel()
 	laptop, _, _ := joined(t)

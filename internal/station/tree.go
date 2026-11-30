@@ -157,19 +157,45 @@ func (t *memoryTree) Scan() (reconcile.Found, error) {
 
 // reachable refuses a profile, or a profile's projects folder, that is there
 // but cannot be reached. A ~/.claude-<name> folder is checked whether or not
-// it is a profile: one that cannot be reached cannot be told not to be.
+// it is a profile: one that cannot be reached cannot be told not to be. So
+// are the files that make a folder a profile, settings.json and .claude.json:
+// found by the second independent review, a settings.json that is a link to
+// a drive not mounted made its profile drop out, and its memory look deleted.
 func reachable(home string, profiles []claudestate.Profile) error {
 	entries, err := os.ReadDir(home)
 	if err != nil {
 		return fmt.Errorf("station: %w", err)
+	}
+	there := func(path string) error {
+		_, err := os.Lstat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err == nil {
+			_, err = os.Stat(path)
+		}
+		if err != nil {
+			return fmt.Errorf("%w: %s: %w", ErrOutOfReach, path, err)
+		}
+		return nil
 	}
 	for _, e := range entries {
 		name := e.Name()
 		if name != ".claude" && !strings.HasPrefix(name, ".claude-") {
 			continue
 		}
-		if _, err := os.Stat(filepath.Join(home, name)); err != nil {
-			return fmt.Errorf("%w: %s: %w", ErrOutOfReach, filepath.Join(home, name), err)
+		dir := filepath.Join(home, name)
+		info, err := os.Stat(dir)
+		if err != nil {
+			return fmt.Errorf("%w: %s: %w", ErrOutOfReach, dir, err)
+		}
+		if !info.IsDir() {
+			continue
+		}
+		for _, marker := range []string{"settings.json", ".claude.json"} {
+			if err := there(filepath.Join(dir, marker)); err != nil {
+				return err
+			}
 		}
 	}
 	for _, p := range profiles {

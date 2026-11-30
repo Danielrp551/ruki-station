@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -64,6 +65,64 @@ func CheckRemote(ctx context.Context, r remote.Remote) error {
 		return fmt.Errorf("reconcile: the remote is of format %d, and this program knows only %d", mark.Format, remoteFormat)
 	}
 	return nil
+}
+
+// CheckMade tells whether r is a remote Init finished: its format mark, and a
+// genesis. Found by the second independent review: Init stores the mark
+// before the genesis, so a request sent between the two, to an Init stopped
+// there, was taken, and kept that Init from ever finishing.
+func CheckMade(ctx context.Context, r remote.Remote) error {
+	if err := CheckRemote(ctx, r); err != nil {
+		return err
+	}
+	names, err := r.List(ctx, "logs")
+	if err != nil {
+		return err
+	}
+	for _, n := range names {
+		machine, _, _ := strings.Cut(strings.TrimPrefix(n, "logs/"), "/")
+		if n != ledger.Name(machine, 1) {
+			continue
+		}
+		object, err := r.Get(ctx, n, maxGenesis)
+		if err != nil {
+			continue
+		}
+		if rec, err := ledger.Peek(object); err == nil && rec.Kind == ledger.Genesis && rec.Machine == machine {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: its first machine has not finished init there; run init there again on that machine", ErrNotARemote)
+}
+
+// maxGenesis is the most bytes a genesis read from a remote may hold. A
+// genesis holds one machine's public keys and the epoch key wrapped for it:
+// the one measured held 11,873 bytes.
+const maxGenesis = 1 << 20
+
+// Joined tells whether a machine keeps a state in the folder state: it ran
+// Init or Join there.
+func Joined(state string) bool { return stateExists(state) }
+
+// StateMatches tells whether the state m keeps is of the remote m reaches: a
+// record it read before is there, as it read it.
+func StateMatches(ctx context.Context, m Machine) error {
+	s, err := open(m)
+	if err != nil {
+		return err
+	}
+	defer s.close()
+	for _, machine := range slices.Sorted(maps.Keys(s.state.Logs)) {
+		pos := s.state.Logs[machine]
+		if pos.Seq == 0 {
+			continue
+		}
+		object, err := m.Remote.Get(ctx, ledger.Name(machine, pos.Seq), ledger.MaxRecord)
+		if err == nil && ledger.Digest(object) == pos.digest() {
+			return nil
+		}
+	}
+	return errors.New("reconcile: this machine's state is not of that remote: none of the records it read is there")
 }
 
 // maxFormat is the most bytes the format mark read from a remote may hold.
