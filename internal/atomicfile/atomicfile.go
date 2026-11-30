@@ -4,8 +4,10 @@
 package atomicfile
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -162,6 +164,47 @@ func ReadFile(path string) ([]byte, error) {
 		return err
 	})
 	return data, err
+}
+
+// ErrTooLarge reports a file holding more bytes than the reader allows.
+var ErrTooLarge = errors.New("atomicfile: the file holds more than allowed")
+
+// ReadFileLimit is ReadFile for a file of at most limit bytes. A larger one
+// is an error matching ErrTooLarge, and no more than limit+1 bytes of it are
+// ever held, whatever its size: a reader of files others write is not made
+// to fill its memory. A file that says it is larger is not read at all; one
+// within the limit is read into room for what it says it holds, as
+// os.ReadFile does, not into room doubled as it grows.
+func ReadFileLimit(path string, limit int64) ([]byte, error) {
+	var data []byte
+	err := retry(func() error {
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = f.Close() }()
+		size := int64(0)
+		if info, err := f.Stat(); err == nil {
+			size = info.Size()
+		}
+		if size > limit {
+			data = nil
+			return nil
+		}
+		buf := bytes.NewBuffer(make([]byte, 0, size+1))
+		if _, err := buf.ReadFrom(io.LimitReader(f, limit+1)); err != nil {
+			return err
+		}
+		data = buf.Bytes()
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if data == nil || int64(len(data)) > limit {
+		return nil, fmt.Errorf("%w: %s holds more than %d bytes", ErrTooLarge, path, limit)
+	}
+	return data, nil
 }
 
 // retry runs op until it succeeds, fails for a reason that does not pass,

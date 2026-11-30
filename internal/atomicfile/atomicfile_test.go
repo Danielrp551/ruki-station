@@ -32,6 +32,30 @@ func leftovers(t *testing.T, dir string) []string {
 // publishing and through hard links. Exactly one wins each, the rest are told
 // it is taken, the file holds the winner's bytes, and no temporary file is
 // left.
+func TestReadFileLimitHoldsNoMoreThanItAllows(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "f")
+	if err := os.WriteFile(path, []byte("0123456789"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ReadFileLimit(path, 10); err != nil || string(got) != "0123456789" {
+		t.Errorf("ReadFileLimit(10) = %q, %v", got, err)
+	}
+	if got, err := ReadFileLimit(path, 9); !errors.Is(err, ErrTooLarge) || got != nil {
+		t.Errorf("ReadFileLimit(9) = %q, %v, want ErrTooLarge", got, err)
+	}
+	if _, err := ReadFileLimit(filepath.Join(t.TempDir(), "missing"), 10); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("ReadFileLimit of a missing file = %v", err)
+	}
+	empty := filepath.Join(t.TempDir(), "empty")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ReadFileLimit(empty, 0); err != nil || got == nil || len(got) != 0 {
+		t.Errorf("ReadFileLimit of an empty file = %q (nil %v), %v", got, got == nil, err)
+	}
+}
+
 func TestRacingWritersNeverBothWin(t *testing.T) {
 	t.Parallel()
 	for way, publishWith := range map[string]func(string, string) error{"system": publish, "hard link": publishByLink} {

@@ -22,8 +22,11 @@ import (
 // grammar CheckName describes; every method refuses any other.
 type Remote interface {
 	// Get returns the bytes stored under name, or an error matching
-	// fs.ErrNotExist when nothing is.
-	Get(ctx context.Context, name string) ([]byte, error)
+	// fs.ErrNotExist when nothing is. An object of more than limit bytes is
+	// an error matching ErrTooLarge, and is never read whole: found by the
+	// independent review, a huge file planted where an object belongs made
+	// every reader hold all of it.
+	Get(ctx context.Context, name string, limit int64) ([]byte, error)
 	// Put stores data under name if the name is free. If it is taken, Put
 	// returns an error matching fs.ErrExist and the object stays as it was.
 	// No reader ever sees an object half written.
@@ -36,6 +39,9 @@ type Remote interface {
 // ErrConflict reports a name that already holds other bytes.
 var ErrConflict = errors.New("remote: the name already holds other content")
 
+// ErrTooLarge reports an object of more bytes than the reader allows.
+var ErrTooLarge = errors.New("remote: the object is larger than allowed")
+
 // ErrName reports a name outside the grammar every remote accepts.
 var ErrName = errors.New("remote: not a valid object name")
 
@@ -47,7 +53,10 @@ func Store(ctx context.Context, r Remote, name string, data []byte) error {
 	if !errors.Is(err, fs.ErrExist) {
 		return err
 	}
-	have, err := r.Get(ctx, name)
+	have, err := r.Get(ctx, name, int64(len(data)))
+	if errors.Is(err, ErrTooLarge) {
+		return fmt.Errorf("%w: %s", ErrConflict, name)
+	}
 	if err != nil {
 		return fmt.Errorf("remote: %s is taken and could not be read: %w", name, err)
 	}

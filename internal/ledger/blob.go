@@ -23,6 +23,36 @@ func BlobName(machine string, key seal.EpochKey, content []byte) string {
 	return "blobs/" + machine + "/" + seal.Name(key, content)
 }
 
+// BlobTries is how many names a machine may try for one content.
+const BlobTries = 16
+
+// BlobNameTry returns the name of the try-th place machine may store content
+// at: BlobName for the first, and for each other a keyed name of its own with
+// the try as a suffix.
+//
+// Found by the independent review: content put back to what a machine had
+// published before needs the blob it stored then, under the same name; if the
+// remote had damaged that blob, the name could never be stored again, and
+// every cycle stopped. The other names are keyed like the first, so the
+// remote cannot tell them, nor take them beforehand: a damaged blob is passed
+// by, never a cause to stop.
+func BlobNameTry(machine string, key seal.EpochKey, content []byte, try int) string {
+	if try == 0 {
+		return BlobName(machine, key, content)
+	}
+	tag := []byte(blobTryLabel + strconv.Itoa(try) + "\x00")
+	return "blobs/" + machine + "/" + seal.Name(key, append(tag, content...)) + "." + strconv.Itoa(try)
+}
+
+// blobTryLabel sets the content of the other tries apart from any content.
+const blobTryLabel = "ruki-station/v1/blob-try/"
+
+// SealedLimit is the most bytes a sealed blob of content of at most limit
+// bytes can hold: DEFLATE adds at most 5 bytes for each 65,535 it cannot
+// compress and a few to end, sealing adds its overhead, and this allows more
+// than all of it.
+func SealedLimit(limit int64) int64 { return limit + limit/1024 + 4096 }
+
 // SealBlob compresses content and seals it to be stored at name.
 func SealBlob(key seal.EpochKey, epoch uint64, name string, content []byte) ([]byte, error) {
 	var plain bytes.Buffer
@@ -64,8 +94,18 @@ func OpenBlob(key seal.EpochKey, epoch uint64, name string, sealed []byte, limit
 	if int64(len(content)) > limit {
 		return nil, fmt.Errorf("%w: %s holds more than %d bytes", ErrTooLarge, name, limit)
 	}
-	machine, _, _ := strings.Cut(strings.TrimPrefix(name, "blobs/"), "/")
-	if BlobName(machine, key, content) != name {
+	// The name is computed again from the content and the try it says, and
+	// must be the very name: nothing else about it needs checking.
+	machine, last, _ := strings.Cut(strings.TrimPrefix(name, "blobs/"), "/")
+	try := 0
+	if _, suffix, ok := strings.Cut(last, "."); ok {
+		n, err := strconv.Atoi(suffix)
+		if err != nil {
+			return nil, fmt.Errorf("ledger: blob %s does not have a blob's name", name)
+		}
+		try = n
+	}
+	if BlobNameTry(machine, key, content, try) != name {
 		return nil, fmt.Errorf("ledger: blob %s does not hold the content its name says", name)
 	}
 	return content, nil

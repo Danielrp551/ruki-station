@@ -58,6 +58,14 @@ const signPurpose = "log record"
 // machineName is the form of a machine id, as internal/identity makes it.
 var machineName = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
+// MaxRecord is the most bytes a stored record may hold. A writer never stores
+// a larger one and a reader never reads one: a record is read whole, and a
+// file planted where a record belongs must not fill the reader's memory. The
+// largest measured, the first record of a machine publishing 1,373 memory
+// files, held 646 KB, about 470 bytes for each version; this allows a cycle
+// some 140,000 versions.
+const MaxRecord = 64 << 20
+
 // seqDigits is how many digits a sequence number is padded to in a name.
 const seqDigits = 12
 

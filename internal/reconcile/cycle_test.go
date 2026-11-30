@@ -196,14 +196,14 @@ type hiding struct {
 	hide func(name string) bool
 }
 
-func (h *hiding) Get(ctx context.Context, name string) ([]byte, error) {
+func (h *hiding) Get(ctx context.Context, name string, limit int64) ([]byte, error) {
 	h.mu.Lock()
 	hide := h.hide
 	h.mu.Unlock()
 	if hide != nil && hide(name) {
 		return nil, fs.ErrNotExist
 	}
-	return h.Remote.Get(ctx, name)
+	return h.Remote.Get(ctx, name, limit)
 }
 
 func (h *hiding) List(ctx context.Context, dir string) ([]string, error) {

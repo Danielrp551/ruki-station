@@ -3,10 +3,12 @@ package ledger
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -175,6 +177,70 @@ func TestAChangeBodyOpensOnlyInItsRecord(t *testing.T) {
 	} {
 		if _, err := OpenBody(key, moved); err == nil {
 			t.Errorf("a body moved to %s opens", name)
+		}
+	}
+}
+
+// SealedLimit must hold every blob of content within the limit, the
+// incompressible included, or a reader would refuse good blobs.
+func TestSealedLimitHoldsEveryBlobWithinTheLimit(t *testing.T) {
+	t.Parallel()
+	key := seal.NewEpochKey()
+	for _, n := range []int{0, 1, 1000, 65535, 65536, 3*65535 + 1, 1<<20 + 7} {
+		content := make([]byte, n)
+		if _, err := rand.Read(content); err != nil {
+			t.Fatal(err)
+		}
+		sealed, err := SealBlob(key, 1, BlobName(laptop, key, content), content)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if int64(len(sealed)) > SealedLimit(int64(n)) {
+			t.Errorf("%d random bytes seal to %d, more than SealedLimit's %d", n, len(sealed), SealedLimit(int64(n)))
+		}
+	}
+}
+
+// Found by the independent review: a blob damaged by the remote kept its name
+// from ever being stored again. The other names a machine may store content
+// at are its own, keyed, and open only to that content.
+func TestEveryTryIsANameOfItsOwnForItsContent(t *testing.T) {
+	t.Parallel()
+	key := seal.NewEpochKey()
+	content, other := []byte("the content"), []byte("other content")
+	seen := map[string]bool{}
+	for try := range BlobTries {
+		name := BlobNameTry(laptop, key, content, try)
+		if seen[name] || (try > 0) != strings.HasSuffix(name, "."+strconv.Itoa(try)) {
+			t.Errorf("try %d: name %s", try, name)
+		}
+		seen[name] = true
+		if try > 0 && strings.Contains(name, seal.Name(key, content)) {
+			t.Errorf("try %d's name holds the first name's: %s", try, name)
+		}
+		sealed, err := SealBlob(key, 1, name, content)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := OpenBlob(key, 1, name, sealed, 1<<20); err != nil || !bytes.Equal(got, content) {
+			t.Errorf("try %d does not open: %q, %v", try, got, err)
+		}
+	}
+	if BlobNameTry(laptop, key, content, 0) != BlobName(laptop, key, content) {
+		t.Error("the first try is not the content's own name")
+	}
+	base := BlobName(laptop, key, content)
+	for _, name := range []string{
+		base + ".0", base + ".01", base + "." + strconv.Itoa(BlobTries), base + ".x", base + ".-1",
+		BlobNameTry(laptop, key, other, 1),
+		strings.TrimSuffix(BlobNameTry(laptop, key, content, 1), ".1") + ".2",
+	} {
+		sealed, err := SealBlob(key, 1, name, content)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := OpenBlob(key, 1, name, sealed, 1<<20); err == nil {
+			t.Errorf("%s opened, though it is no name of the content", name)
 		}
 	}
 }

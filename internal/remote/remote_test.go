@@ -63,7 +63,7 @@ func TestBadNamesTouchNothing(t *testing.T) {
 		if err := f.Put(ctx, name, []byte("x")); !errors.Is(err, ErrName) {
 			t.Errorf("Put(%q) = %v, want ErrName", name, err)
 		}
-		if _, err := f.Get(ctx, name); !errors.Is(err, ErrName) {
+		if _, err := f.Get(ctx, name, testLimit); !errors.Is(err, ErrName) {
 			t.Errorf("Get(%q) = %v, want ErrName", name, err)
 		}
 	}

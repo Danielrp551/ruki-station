@@ -167,6 +167,16 @@ func (g *Graph) readiness(v Version) (readiness, string) {
 	return ready, ""
 }
 
+// setBlob records where the content of version id is stored: a version this
+// machine made, whose blob's own name was taken by other content. Such a
+// version is never waiting: its parent is what this machine held.
+func (g *Graph) setBlob(id, blob string) {
+	if v, ok := g.versions[id]; ok {
+		v.Blob = blob
+		g.versions[id] = v
+	}
+}
+
 // Version returns the version with id, if it is in the graph.
 func (g *Graph) Version(id string) (Version, bool) {
 	v, ok := g.versions[id]

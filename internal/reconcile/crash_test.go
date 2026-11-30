@@ -98,7 +98,7 @@ func publishedOnce(t *testing.T, s station) int {
 	seen := map[string]bool{}
 	for machine := range ses.state.Members {
 		for seq := uint64(1); ; seq++ {
-			object, err := ses.m.Remote.Get(ctx, ledger.Name(machine, seq))
+			object, err := ses.m.Remote.Get(ctx, ledger.Name(machine, seq), ledger.MaxRecord)
 			if err != nil {
 				break
 			}

@@ -53,10 +53,12 @@ func (s *session) readLog(ctx context.Context, machine string) error {
 	keys := s.state.Members[machine]
 	pos := s.state.Logs[machine]
 	if pos.Seq > 0 {
-		object, err := s.m.Remote.Get(ctx, ledger.Name(machine, pos.Seq))
+		object, err := s.m.Remote.Get(ctx, ledger.Name(machine, pos.Seq), ledger.MaxRecord)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
 			return fmt.Errorf("%w: record %d of %s, read before, is gone", ErrTampered, pos.Seq, machine)
+		case errors.Is(err, remote.ErrTooLarge):
+			return fmt.Errorf("%w: record %d of %s, read before, has changed: %w", ErrTampered, pos.Seq, machine, err)
 		case err != nil:
 			return err
 		case ledger.Digest(object) != pos.digest():
@@ -64,9 +66,12 @@ func (s *session) readLog(ctx context.Context, machine string) error {
 		}
 	}
 	for seq := pos.Seq + 1; ; seq++ {
-		object, err := s.m.Remote.Get(ctx, ledger.Name(machine, seq))
+		object, err := s.m.Remote.Get(ctx, ledger.Name(machine, seq), ledger.MaxRecord)
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
+		}
+		if errors.Is(err, remote.ErrTooLarge) {
+			return fmt.Errorf("%w: %w", ErrTampered, err)
 		}
 		if err != nil {
 			return err
@@ -148,6 +153,9 @@ func (s *session) append(ctx context.Context, kind ledger.Kind, body []byte) err
 	object, err := ledger.Sign(r, s.m.Identity.Signing)
 	if err != nil {
 		return err
+	}
+	if len(object) > s.maxRecord {
+		return fmt.Errorf("reconcile: the record would hold %d bytes, more than the %d any machine reads; nothing was published", len(object), s.maxRecord)
 	}
 	err = remote.Store(ctx, s.m.Remote, ledger.Name(me, r.Seq), object)
 	if errors.Is(err, remote.ErrConflict) {

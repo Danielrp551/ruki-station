@@ -148,7 +148,7 @@ func TestAnEnrollRunAgainEnrollsOnce(t *testing.T) {
 	}
 	enrolls := 0
 	for seq := uint64(1); ; seq++ {
-		object, err := laptop.Remote.Get(ctx, ledger.Name(laptop.Identity.Machine, seq))
+		object, err := laptop.Remote.Get(ctx, ledger.Name(laptop.Identity.Machine, seq), ledger.MaxRecord)
 		if err != nil {
 			break
 		}

@@ -455,7 +455,7 @@ func (c *run) publish(ctx context.Context) error {
 	if len(c.made) == 0 {
 		return nil
 	}
-	for _, v := range c.made {
+	for i, v := range c.made {
 		if v.Content == "" {
 			continue
 		}
@@ -463,8 +463,15 @@ func (c *run) publish(ctx context.Context) error {
 		if err := s.objects().put(content); err != nil {
 			return err
 		}
-		if err := c.storeBlob(ctx, v.Blob, content); err != nil {
+		blob, err := c.storeBlob(ctx, content)
+		if err != nil {
 			return err
+		}
+		if blob != v.Blob {
+			// The record names where the content is: its blob's own name
+			// was taken by other content.
+			c.made[i].Blob = blob
+			s.graph.setBlob(v.ID(), blob)
 		}
 		if err := c.crash("blob"); err != nil {
 			return err
@@ -515,28 +522,37 @@ func (c *run) rehearse(ctx context.Context, plan []string) (Report, error) {
 	return c.r, nil
 }
 
-// storeBlob stores content at name. Sealing draws a random nonce, so a blob a
-// stopped cycle already stored holds other bytes for the same content; it
-// counts as stored once it opens to that content.
-func (c *run) storeBlob(ctx context.Context, name string, content []byte) error {
+// storeBlob stores content and returns the name it is stored at. Sealing
+// draws a random nonce, so a blob a stopped cycle already stored holds other
+// bytes for the same content; it counts as stored once it opens to that
+// content. A name that holds anything else, as a blob the remote damaged, is
+// passed by for the next name this machine may store the content at.
+func (c *run) storeBlob(ctx context.Context, content []byte) (string, error) {
 	s := c.s
-	sealed, err := ledger.SealBlob(s.key, s.state.Epoch, name, content)
-	if err != nil {
-		return err
+	for try := range ledger.BlobTries {
+		name := ledger.BlobNameTry(s.m.Identity.Machine, s.key, content, try)
+		sealed, err := ledger.SealBlob(s.key, s.state.Epoch, name, content)
+		if err != nil {
+			return "", err
+		}
+		err = s.m.Remote.Put(ctx, name, sealed)
+		if err == nil {
+			return name, nil
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return "", err
+		}
+		have, err := s.m.Remote.Get(ctx, name, ledger.SealedLimit(c.p.BlobLimit))
+		if err == nil {
+			if got, err := ledger.OpenBlob(s.key, s.state.Epoch, name, have, c.p.BlobLimit); err == nil && bytes.Equal(got, content) {
+				return name, nil
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 	}
-	err = s.m.Remote.Put(ctx, name, sealed)
-	if !errors.Is(err, fs.ErrExist) {
-		return err
-	}
-	have, err := s.m.Remote.Get(ctx, name)
-	if err != nil {
-		return err
-	}
-	got, err := ledger.OpenBlob(s.key, s.state.Epoch, name, have, c.p.BlobLimit)
-	if err != nil || !bytes.Equal(got, content) {
-		return fmt.Errorf("%w: %s holds other content", remote.ErrConflict, name)
-	}
-	return nil
+	return "", fmt.Errorf("%w: each of the %d names this machine may store one content at holds other content", remote.ErrConflict, ledger.BlobTries)
 }
 
 // write puts the head of path on this machine's disk, but only if the file
@@ -635,11 +651,13 @@ func (c *run) content(ctx context.Context, id string) ([]byte, bool, error) {
 		c.cache[id] = data
 		return data, false, nil
 	}
-	sealed, err := s.m.Remote.Get(ctx, v.Blob)
-	if errors.Is(err, fs.ErrNotExist) {
+	sealed, err := s.m.Remote.Get(ctx, v.Blob, ledger.SealedLimit(c.p.BlobLimit))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
 		return nil, false, errWaiting
-	}
-	if err != nil {
+	case errors.Is(err, remote.ErrTooLarge):
+		return nil, false, fmt.Errorf("%w: %w", errUnusable, err)
+	case err != nil:
 		return nil, false, err
 	}
 	data, err := ledger.OpenBlob(s.key, s.state.Epoch, v.Blob, sealed, c.p.BlobLimit)
@@ -677,7 +695,7 @@ func (c *run) otherGeneses(ctx context.Context) error {
 			continue
 		}
 		seen[machine] = true
-		object, err := s.m.Remote.Get(ctx, ledger.Name(machine, 1))
+		object, err := s.m.Remote.Get(ctx, ledger.Name(machine, 1), ledger.MaxRecord)
 		if err != nil {
 			continue
 		}

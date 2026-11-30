@@ -90,6 +90,9 @@ type session struct {
 	// this machine's own log requires: a record a crash left published must
 	// be learned of before the next one takes a place.
 	read bool
+	// maxRecord is the most bytes a record this machine appends may hold:
+	// ledger.MaxRecord, lowered only by tests.
+	maxRecord int
 }
 
 func lockState(m Machine) (*lockfile.Lock, error) {
@@ -111,7 +114,7 @@ func open(m Machine) (*session, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &session{m: m, lock: l}
+	s := &session{m: m, lock: l, maxRecord: ledger.MaxRecord}
 	if err := s.load(); err != nil {
 		_ = l.Release()
 		return nil, err
@@ -179,7 +182,7 @@ func Init(ctx context.Context, m Machine) error {
 
 	st := &state{Format: stateFormat, Machine: me, Epoch: 1, Members: map[string]memberKeys{me: keysOf(m.Identity)},
 		Logs: map[string]position{}, Local: map[string]string{}}
-	object, err := m.Remote.Get(ctx, genesisName)
+	object, err := m.Remote.Get(ctx, genesisName, ledger.MaxRecord)
 	switch {
 	case err == nil:
 		// A genesis this machine published before it stopped.
@@ -229,6 +232,10 @@ type request struct {
 }
 
 func requestName(machine string) string { return "requests/" + machine }
+
+// maxRequest is the most bytes a request read from the remote may hold. A
+// request holds a machine's public keys and a signature, a few kilobytes.
+const maxRequest = 1 << 20
 
 // Request asks to be let into a remote: it publishes this machine's public
 // keys, signed with its own key, and returns its fingerprint for the person
@@ -311,7 +318,7 @@ func Enroll(ctx context.Context, m Machine, machine, fingerprint string) error {
 		}
 		return s.save()
 	}
-	object, err := m.Remote.Get(ctx, requestName(machine))
+	object, err := m.Remote.Get(ctx, requestName(machine), maxRequest)
 	if err != nil {
 		return fmt.Errorf("reconcile: machine %s has not asked to join: %w", machine, err)
 	}
@@ -420,7 +427,7 @@ func (c candidate) check(ctx context.Context, m Machine, typed string) (*state, 
 	}
 	var prev [32]byte
 	for seq := uint64(1); seq <= c.seq; seq++ {
-		object, err := m.Remote.Get(ctx, ledger.Name(c.machine, seq))
+		object, err := m.Remote.Get(ctx, ledger.Name(c.machine, seq), ledger.MaxRecord)
 		if err != nil {
 			return nil, err
 		}
@@ -459,7 +466,7 @@ func enrollmentsOf(ctx context.Context, r remote.Remote, machine string) ([]cand
 	slices.Sort(names)
 	var out []candidate
 	for _, n := range names {
-		object, err := r.Get(ctx, n)
+		object, err := r.Get(ctx, n, ledger.MaxRecord)
 		if err != nil {
 			continue
 		}

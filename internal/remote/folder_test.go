@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -21,6 +22,57 @@ import (
 )
 
 var ctx = context.Background()
+
+// testLimit is a limit far above any object these tests store.
+const testLimit = 1 << 20
+
+// Store over a name a huge file was planted at answers a conflict without
+// holding the file. Not parallel: it counts what the whole program allocates.
+func TestStoreNeverReadsAHugeObjectWhole(t *testing.T) {
+	f := openFolder(t, t.TempDir())
+	if err := f.Put(ctx, "logs/m1/1", []byte("small")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(filepath.Join(f.root, "logs", "m1", "1"), 64<<20); err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	err := Store(ctx, f, "logs/m1/1", []byte("small"))
+	runtime.ReadMemStats(&after)
+	if !errors.Is(err, ErrConflict) {
+		t.Errorf("Store over a planted object = %v, want ErrConflict", err)
+	}
+	if n := after.TotalAlloc - before.TotalAlloc; n > 16<<20 {
+		t.Errorf("Store over a planted object of 64 MiB allocated %d MiB", n>>20)
+	}
+}
+
+// Found by the independent review: an object was read whole whatever its
+// size, so a huge file planted where an object belongs filled every reader's
+// memory. A larger object than the reader allows is refused, unread; and a
+// name taken by a larger object is a conflict, not read either.
+func TestAnObjectLargerThanTheLimitIsRefused(t *testing.T) {
+	t.Parallel()
+	f := openFolder(t, t.TempDir())
+	data := []byte(strings.Repeat("x", 100))
+	if err := f.Put(ctx, "logs/m1/1", data); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.Get(ctx, "logs/m1/1", 100); err != nil || !bytes.Equal(got, data) {
+		t.Errorf("Get with a limit of its size = %d bytes, %v", len(got), err)
+	}
+	if _, err := f.Get(ctx, "logs/m1/1", 99); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("Get with a limit under its size = %v, want ErrTooLarge", err)
+	}
+	if err := Store(ctx, f, "logs/m1/1", data[:99]); !errors.Is(err, ErrConflict) {
+		t.Errorf("Store over a larger object = %v, want ErrConflict", err)
+	}
+	if err := Store(ctx, f, "logs/m1/1", data); err != nil {
+		t.Errorf("Store of what the name holds = %v", err)
+	}
+}
 
 func openFolder(t *testing.T, root string) *Folder {
 	t.Helper()
@@ -100,7 +152,7 @@ func TestTwoMachinesRacingForANameNeverBothWin(t *testing.T) {
 		if winner < 0 {
 			t.Fatalf("%s: no writer stored it: %v", name, results)
 		}
-		got, err := pc.Get(ctx, name)
+		got, err := pc.Get(ctx, name, testLimit)
 		if want := fmt.Sprintf("writer %d of name %d\n", winner, i); err != nil || string(got) != want {
 			t.Fatalf("%s holds %q (%v), want the winner's %q", name, got, err, want)
 		}
@@ -133,7 +185,7 @@ func TestReadersSeeAnObjectWholeOrNotAtAll(t *testing.T) {
 					return
 				}
 				for _, n := range names {
-					data, err := reader.Get(ctx, n)
+					data, err := reader.Get(ctx, n, testLimit)
 					if err != nil {
 						errs <- fmt.Errorf("get %s: %w", n, err)
 						return
@@ -177,7 +229,7 @@ func TestAnObjectIsNeverReplaced(t *testing.T) {
 	if !errors.Is(err, fs.ErrExist) {
 		t.Fatalf("second put = %v, want an error matching fs.ErrExist", err)
 	}
-	if got, _ := f.Get(ctx, "format"); string(got) != "1\n" {
+	if got, _ := f.Get(ctx, "format", testLimit); string(got) != "1\n" {
 		t.Errorf("format = %q after a refused put", got)
 	}
 	if left := leftovers(t, root); len(left) > 0 {
@@ -196,7 +248,7 @@ func TestAnObjectIsNeverReplaced(t *testing.T) {
 		t.Errorf("put over a folder took %v: it was retried", took)
 	}
 
-	if _, err := f.Get(ctx, "missing"); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := f.Get(ctx, "missing", testLimit); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("get of a missing object = %v, want an error matching fs.ErrNotExist", err)
 	}
 
@@ -306,10 +358,10 @@ func TestListShowsObjectsOnly(t *testing.T) {
 			t.Errorf("List(%q) = %v, %v; want %v", dir, got, err, want)
 		}
 	}
-	if _, err := f.Get(ctx, "logs/linked"); err == nil {
+	if _, err := f.Get(ctx, "logs/linked", testLimit); err == nil {
 		t.Error("a link was read as an object")
 	}
-	if _, err := f.Get(ctx, "logs"); err == nil {
+	if _, err := f.Get(ctx, "logs", testLimit); err == nil {
 		t.Error("a folder was read as an object")
 	}
 	if _, err := f.List(ctx, "Logs"); !errors.Is(err, ErrName) {
@@ -363,7 +415,7 @@ func TestLongPathsWork(t *testing.T) {
 	if err := f.Put(ctx, name, []byte("again")); !errors.Is(err, fs.ErrExist) {
 		t.Errorf("second put on a long path = %v", err)
 	}
-	got, err := f.Get(ctx, name)
+	got, err := f.Get(ctx, name, testLimit)
 	if err != nil || string(got) != "deep" {
 		t.Errorf("get on a long path = %q, %v", got, err)
 	}
@@ -418,7 +470,7 @@ func TestAKilledWritersTemporaryFileIsHarmless(t *testing.T) {
 	if got, err := f.List(ctx, ""); err != nil || !slices.Equal(got, []string{"logs/m1/000001"}) {
 		t.Errorf("List = %v, %v", got, err)
 	}
-	if _, err := f.Get(ctx, "logs/m1/"+atomicfile.TempPrefix+"999"); !errors.Is(err, ErrName) {
+	if _, err := f.Get(ctx, "logs/m1/"+atomicfile.TempPrefix+"999", testLimit); !errors.Is(err, ErrName) {
 		t.Errorf("a temporary file was readable: %v", err)
 	}
 }
@@ -444,7 +496,7 @@ func TestALinkPlantedInTheRemoteLeadsNowhere(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(outside, "new")); err == nil {
 		t.Error("the put wrote outside the remote")
 	}
-	if _, err := f.Get(ctx, "blobs/m1/already"); err == nil {
+	if _, err := f.Get(ctx, "blobs/m1/already", testLimit); err == nil {
 		t.Error("a get read through a planted link")
 	}
 	// A file where a folder of the name would be is refused as well.

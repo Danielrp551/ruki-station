@@ -52,8 +52,8 @@ func OpenFolder(root string) (*Folder, error) {
 	return &Folder{root: filepath.Clean(root)}, nil
 }
 
-// Get returns the object stored under name.
-func (f *Folder) Get(ctx context.Context, name string) ([]byte, error) {
+// Get returns the object stored under name, of at most limit bytes.
+func (f *Folder) Get(ctx context.Context, name string, limit int64) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -71,7 +71,10 @@ func (f *Folder) Get(ctx context.Context, name string) ([]byte, error) {
 	if !isObject(info.Mode(), path) {
 		return nil, fmt.Errorf("remote: %s is not an object", path)
 	}
-	data, err := atomicfile.ReadFile(path)
+	data, err := atomicfile.ReadFileLimit(path, limit)
+	if errors.Is(err, atomicfile.ErrTooLarge) {
+		return nil, fmt.Errorf("%w: %s holds more than %d bytes", ErrTooLarge, name, limit)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("remote: %w", err)
 	}
