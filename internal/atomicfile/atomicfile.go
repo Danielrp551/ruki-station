@@ -78,44 +78,79 @@ func createNew(path string, data []byte, publish func(temp, path string) error) 
 // no error. Where the file system has no POSIX semantics (FAT), os.Root falls
 // back to the classic rename, and the retries remain.
 func Replace(path string, data []byte) error {
+	p, err := Prepare(path, data)
+	if err != nil {
+		return err
+	}
+	return p.Commit()
+}
+
+// Pending is a replacement written and flushed beside its file, not yet in
+// its place. Splitting Replace in two lets a caller check, between the two,
+// that the file still holds what it expects, with nothing slow left between
+// that check and the rename.
+type Pending struct {
+	path string
+	temp string
+}
+
+// Prepare writes data beside path, flushed to disk, ready for Commit to put
+// in path's place; Abort throws it away. The permissions are path's, or the
+// owner's only if there is no file there.
+func Prepare(path string, data []byte) (*Pending, error) {
 	perm := os.FileMode(0o600)
 	if info, err := os.Stat(path); err == nil {
 		perm = info.Mode().Perm()
 	}
-	dir := filepath.Dir(path)
-	temp, err := os.CreateTemp(dir, TempPrefix+"*")
+	temp, err := os.CreateTemp(filepath.Dir(path), TempPrefix+"*")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer os.Remove(temp.Name())
+	keep := false
+	defer func() {
+		if !keep {
+			os.Remove(temp.Name())
+		}
+	}()
 	if err := temp.Chmod(perm); err != nil {
 		_ = temp.Close()
-		return err
+		return nil, err
 	}
 	if _, err := temp.Write(data); err != nil {
 		_ = temp.Close()
-		return err
+		return nil, err
 	}
 	if err := temp.Sync(); err != nil {
 		_ = temp.Close()
-		return err
+		return nil, err
 	}
 	if err := temp.Close(); err != nil {
-		return err
+		return nil, err
 	}
+	keep = true
+	return &Pending{path: path, temp: temp.Name()}, nil
+}
+
+// Commit puts the prepared file in its place.
+func (p *Pending) Commit() error {
+	defer os.Remove(p.temp)
+	dir := filepath.Dir(p.path)
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = root.Close() }()
-	if err := retry(func() error { return root.Rename(filepath.Base(temp.Name()), filepath.Base(path)) }); err != nil {
+	if err := retry(func() error { return root.Rename(filepath.Base(p.temp), filepath.Base(p.path)) }); err != nil {
 		return err
 	}
 	if err := syncDir(dir); err != nil {
-		return fmt.Errorf("%s is written but its folder could not be flushed: %w", path, err)
+		return fmt.Errorf("%s is written but its folder could not be flushed: %w", p.path, err)
 	}
 	return nil
 }
+
+// Abort throws the prepared file away.
+func (p *Pending) Abort() { os.Remove(p.temp) }
 
 // ReadFile is os.ReadFile, trying again for a moment when the system refuses
 // for a reason that passes.

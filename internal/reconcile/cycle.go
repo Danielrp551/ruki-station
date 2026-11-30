@@ -138,10 +138,13 @@ type run struct {
 	crash   func(step string) error
 	disk    map[string]File
 	unknown []string
-	cache   map[string][]byte
-	frozen  map[string]bool
-	made    []Version
-	r       Report
+	// mine is, for each path edited or deleted here this cycle, the version
+	// that change made.
+	mine   map[string]string
+	cache  map[string][]byte
+	frozen map[string]bool
+	made   []Version
+	r      Report
 }
 
 func cycle(ctx context.Context, m Machine, tree Tree, p Policy, crash func(string) error) (Report, error) {
@@ -153,7 +156,7 @@ func cycle(ctx context.Context, m Machine, tree Tree, p Policy, crash func(strin
 		return Report{}, err
 	}
 	defer s.close()
-	c := &run{s: s, tree: tree, p: p, crash: crash, disk: map[string]File{}, cache: map[string][]byte{}, frozen: map[string]bool{}}
+	c := &run{s: s, tree: tree, p: p, crash: crash, disk: map[string]File{}, mine: map[string]string{}, cache: map[string][]byte{}, frozen: map[string]bool{}}
 	if crash == nil {
 		c.crash = func(string) error { return nil }
 	}
@@ -287,6 +290,7 @@ func (c *run) local(path string) error {
 		return err
 	}
 	s.state.Local[path] = v.ID()
+	c.mine[path] = v.ID()
 	return nil
 }
 
@@ -450,6 +454,14 @@ func (c *run) publish(ctx context.Context) error {
 		return err
 	}
 	c.r.Published = len(c.made)
+	var entries []entry
+	for path, id := range c.mine {
+		entries = append(entries, entry{Path: path, Version: id})
+	}
+	slices.SortFunc(entries, func(a, b entry) int { return strings.Compare(a.Path, b.Path) })
+	if err := s.journal(entries...); err != nil {
+		return err
+	}
 	return c.crash("record")
 }
 
@@ -497,21 +509,42 @@ func (c *run) write(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
+	scanned, wasHere := c.disk[path]
+	// Everything slow is done before the check: the copy of what is about to
+	// be replaced, and the new file written and flushed beside it. Between
+	// the check and the rename nothing is left but the two.
+	if wasHere {
+		if err := s.objects().put(scanned.Content); err != nil {
+			return err
+		}
+	}
+	var pending *atomicfile.Pending
+	if !deleted {
+		if err := os.MkdirAll(filepath.Dir(disk), 0o700); err != nil {
+			c.note(path, "not written: "+err.Error())
+			return nil //nolint:nilerr // a folder that cannot be made here is noted; the others go on
+		}
+		if pending, err = atomicfile.Prepare(disk, content); err != nil {
+			c.note(path, "not written: "+err.Error())
+			return nil //nolint:nilerr // a file that cannot be written now is noted and tried next cycle
+		}
+	}
+	abort := func() {
+		if pending != nil {
+			pending.Abort()
+		}
+	}
 	current, err := atomicfile.ReadFile(disk)
 	exists := err == nil
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		abort()
 		c.note(path, "not written: "+err.Error())
 		return nil
 	}
-	scanned, wasHere := c.disk[path]
 	if exists != wasHere || (exists && !bytes.Equal(current, scanned.Content)) {
+		abort()
 		c.note(path, "changed while this cycle ran; left for the next")
 		return nil
-	}
-	if exists {
-		if err := s.objects().put(current); err != nil {
-			return err
-		}
 	}
 	switch {
 	case deleted && exists:
@@ -521,17 +554,16 @@ func (c *run) write(ctx context.Context, path string) error {
 		}
 		c.r.Removed = append(c.r.Removed, path)
 	case !deleted:
-		if err := os.MkdirAll(filepath.Dir(disk), 0o700); err != nil {
-			c.note(path, "not written: "+err.Error())
-			return nil //nolint:nilerr // a folder that cannot be made here is noted; the others go on
-		}
-		if err := atomicfile.Replace(disk, content); err != nil {
+		if err := pending.Commit(); err != nil {
 			c.note(path, "not written: "+err.Error())
 			return nil //nolint:nilerr // a file that cannot be written now is noted and tried next cycle
 		}
 		c.r.Written = append(c.r.Written, path)
 	}
 	s.state.Local[path] = head
+	if err := s.journal(entry{Path: path, Version: head}); err != nil {
+		return err
+	}
 	return c.crash("write")
 }
 

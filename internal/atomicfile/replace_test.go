@@ -36,6 +36,41 @@ func TestReplaceWritesAndReplaces(t *testing.T) {
 	}
 }
 
+// A prepared replacement is in place only once committed, and an aborted
+// one leaves nothing behind.
+func TestPrepareCommitAndAbort(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "notes.md")
+	if err := Replace(path, []byte("old")); err != nil {
+		t.Fatal(err)
+	}
+	p, err := Prepare(path, []byte("new"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "old" {
+		t.Fatalf("a prepared replacement is in place before its commit: %q", got)
+	}
+	if err := p.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "new" {
+		t.Fatalf("after the commit the file holds %q", got)
+	}
+	q, err := Prepare(path, []byte("never"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	q.Abort()
+	if got, _ := os.ReadFile(path); string(got) != "new" {
+		t.Errorf("an aborted replacement changed the file: %q", got)
+	}
+	if left := leftovers(t, dir); len(left) > 0 {
+		t.Errorf("temporary files left: %v", left)
+	}
+}
+
 // The folder may be reached through a link, as a memory folder shared
 // between profiles is.
 func TestReplaceThroughALinkedFolder(t *testing.T) {

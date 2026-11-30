@@ -135,14 +135,17 @@ func (s *session) load() error {
 		}
 	}
 	s.state, s.key, s.graph = st, key, g
-	return nil
+	return s.replayJournal()
 }
 
 func (s *session) close() { _ = s.lock.Release() }
 
 func (s *session) save() error {
 	s.state.Versions = append(s.graph.all(), s.graph.Waiting()...)
-	return s.state.save(s.m.State)
+	if err := s.state.save(s.m.State); err != nil {
+		return err
+	}
+	return s.clearJournal()
 }
 
 // Init makes an empty folder a remote, with this machine as its first member.
