@@ -628,6 +628,12 @@ func (c *run) write(ctx context.Context, path string) error {
 	}
 	if exists != wasHere || (exists && !bytes.Equal(current, scanned.Content)) {
 		abort()
+		if exists && !wasHere {
+			if other, ok := alias(disk); ok {
+				c.note(path, "not written: this file system takes its name for "+other+", another file here, and cannot hold both")
+				return nil
+			}
+		}
 		c.note(path, "changed while this cycle ran; left for the next")
 		return nil
 	}
@@ -650,6 +656,38 @@ func (c *run) write(ctx context.Context, path string) error {
 		return err
 	}
 	return c.crash("write")
+}
+
+// alias returns the name of the file the system opens for disk, when that is
+// not disk's own name: a name differing only in case, where case is ignored;
+// an 8.3 short name; a name in another Unicode form. Such a file is another
+// file of the tree, and the two cannot both be held here.
+//
+// Found by the independent review: two memory files whose names differ only
+// in case, as a Linux machine holds them, reached a Windows machine, where
+// the second can never be written; every idle cycle said it had changed while
+// the cycle ran, which nothing had.
+func alias(disk string) (string, bool) {
+	dir, base := filepath.Dir(disk), filepath.Base(disk)
+	target, err := os.Stat(disk)
+	if err != nil {
+		return "", false
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", false
+	}
+	for _, e := range entries {
+		if e.Name() == base {
+			return "", false
+		}
+	}
+	for _, e := range entries {
+		if info, err := os.Stat(filepath.Join(dir, e.Name())); err == nil && os.SameFile(info, target) {
+			return e.Name(), true
+		}
+	}
+	return "", false
 }
 
 // content returns a version's content, or that it deletes its file: from
