@@ -43,6 +43,10 @@ auto memory, kept the same on two machines.
 - [x] The first real test, two machines through a shared folder: 1,380
   memory files identical on both, edits made apart on each merged with no
   conflict, a deletion carried across, idle cycles in about a second.
+- [x] A second independent review of synchronisation, its twelve defects
+  fixed, each with a test.
+- [x] Running on its own: `sync --log`, and a scheduled task on Windows.
+- [ ] Running on its own on the two real machines, for a week of work.
 
 ## 2. Anywhere
 

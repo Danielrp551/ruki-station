@@ -13,6 +13,19 @@ All notable changes to this project are recorded here. The format follows
   `--dry-run` and `--every`) and `status`. Content and records are encrypted
   and signed; machines are let in by comparing fingerprints; edits made apart
   are merged, frontmatter by key and the body by lines.
+- `sync --log`, which appends what each cycle did and says a repeated note
+  or error once, and `scripts/schedule-sync.ps1`, which runs a cycle every
+  few minutes on Windows with no window.
+- Fixes from the second independent review of synchronisation: a fingerprint
+  read from the remote is never shown; a project folder, a profile or a
+  profile's projects folder out of reach is never taken for deleted; a memory
+  folder shared between profiles is one; memory of a project with no memory
+  yet goes where its profile looks; every read from the remote is bounded; a
+  damaged blob of a machine's own is passed by; a cycle never leaves a
+  machine with none of its files; a remote is checked before it is kept;
+  `status` works with the remote out of reach; a name the file system takes
+  for another is said to be so; a share out of reach mid-cycle is not taken
+  for a tampered remote; an idle cycle writes nothing.
 
 - `migrate plan`, `apply`, `sweep`, `undo` and `unbridge`: move a workspace
   folder and rewrite every reference to it, with a journal that undoes the

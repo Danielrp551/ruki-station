@@ -118,6 +118,7 @@ ruki-station enroll <machine> --fingerprint <fingerprint read on that machine's 
 ruki-station join --fingerprint <fingerprint read on the enrolling machine's screen>
 ruki-station sync --dry-run                  # what a cycle would do, changing nothing
 ruki-station sync                            # one cycle; --every 5m repeats it
+ruki-station status                          # what this machine knows, the remote not needed
 ```
 
 - **Nothing leaves a machine in the clear.** Each machine has an identity made
@@ -131,11 +132,36 @@ ruki-station sync                            # one cycle; --every 5m repeats it
   overlap keep both versions between conflict markers, which `sync` lists.
 - **Damage does not spread.** A file that holds NUL bytes, is not UTF-8, was
   left empty or lost most of itself is not published; a cycle that would
-  overwrite or delete too many files stops before changing anything; a file
-  that cannot be read is never taken for deleted.
+  overwrite or delete too many files, or leave none, stops before changing
+  anything; a file, a project folder or a profile that cannot be read or
+  reached is never taken for deleted.
+- **A hostile remote can delay a file, not stop the rest.** Nothing read from
+  the remote is believed unless a member signed it, nothing is read past the
+  size it may have, and a damaged object stops only its own file.
 - **A cycle can stop anywhere** and the next one finishes it: blobs, then the
   record naming them, then the files, each step journaled once it is durable.
   The tests stop a cycle at every such step, on either machine.
+
+### Running it on its own
+
+`sync --log <file>` appends what each cycle did: what it read, published,
+wrote, removed and merged, and its notes and errors when they change. A
+cycle that did nothing new writes nothing, and the file is moved aside at
+1 MiB. A cycle that does nothing writes nothing at all, its state included,
+so running one every few minutes costs about a second each time.
+
+On Windows, [`scripts/schedule-sync.ps1`](scripts/schedule-sync.ps1) registers
+a task of your own that runs a cycle at logon and every five minutes after,
+with no window, logging to `~/.ruki-station/sync/sync.log`:
+
+```
+powershell -ExecutionPolicy Bypass -File scripts\schedule-sync.ps1 -Exe <path to ruki-station.exe>
+```
+
+It runs while you are logged on, as you: the identity is sealed for your
+user, and a share is reached with your credentials. Elsewhere, a cron entry
+or a systemd user timer running `ruki-station sync --log <file>` does the
+same.
 
 ## Install
 
