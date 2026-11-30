@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -229,11 +230,25 @@ func startClaude(t *testing.T, dir string) (pid int, created uint64) {
 	if err := os.WriteFile(bin, b, 0o700); err != nil { //nolint:gosec // G306: the test runs it
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(t.Context(), bin)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), sleepEnv+"=1")
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
+	// Linux refuses to run a file that is open for writing, and another
+	// parallel test that forks in the moment after the write can hold the
+	// descriptor of the file just written (go.dev/issue/22315): "text file
+	// busy". The gate met it once on Linux. The descriptor closes as soon as
+	// that child execs, so starting is tried again, as Go's own script tests
+	// do.
+	var cmd *exec.Cmd
+	for attempt := 0; ; attempt++ {
+		cmd = exec.CommandContext(t.Context(), bin)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), sleepEnv+"=1")
+		err := cmd.Start()
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, syscall.ETXTBSY) || attempt == 20 {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Duration(attempt+1) * 10 * time.Millisecond)
 	}
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
 	pid = cmd.Process.Pid
