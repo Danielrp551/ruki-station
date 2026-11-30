@@ -73,7 +73,9 @@ func (s Snapshot) Ancestors() []Process {
 }
 
 // WorkingIn returns the processes of this user whose current directory is
-// dir or inside it. Processes it cannot read, those of other users or
+// dir or inside it. dir is compared as the system reports a process's
+// directory, links resolved and names long, so it must be given in that form,
+// as migrate gives it. Processes it cannot read, those of other users or
 // protected ones, are skipped: they cannot be told, and a later rename that
 // they block still fails safely.
 func WorkingIn(dir string) ([]Process, error) {

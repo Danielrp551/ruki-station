@@ -73,7 +73,12 @@ func TestAncestorsIncludeTheProcessThatStartedIt(t *testing.T) {
 }
 
 func TestWorkingInFindsAProcessWhoseDirectoryIsInside(t *testing.T) {
-	root := t.TempDir()
+	// In the form the system reports a process's directory, as migrate gives
+	// it: the temporary folder may be reached through a link, as on macOS.
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	inner := filepath.Join(root, "deep", "er")
 	if err := os.MkdirAll(inner, 0o755); err != nil {
 		t.Fatal(err)

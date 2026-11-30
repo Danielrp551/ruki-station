@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Danielrp551/ruki-station/internal/claudestate"
 	"github.com/Danielrp551/ruki-station/internal/link"
 	"github.com/Danielrp551/ruki-station/internal/reconcile"
 )
@@ -31,6 +32,18 @@ func machineAt(t *testing.T) Station {
 }
 
 func projects(s Station) string { return filepath.Join(s.UserHome, ".claude", "projects") }
+
+// realPath returns path as the system reports it, as the tree does: a
+// temporary folder may be named with a short name on Windows (as on GitHub's
+// runners) or through a link on macOS (/var for /private/var).
+func realPath(t *testing.T, path string) string {
+	t.Helper()
+	real, err := claudestate.RealPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return real
+}
 
 func writeMemory(t *testing.T, s Station, key, name, content string) {
 	t.Helper()
@@ -301,8 +314,8 @@ func TestEveryProfilesMemoryIsKept(t *testing.T) {
 		t.Errorf("a project with memory in two folders is not unknown: %v", found.Unknown)
 	}
 	for path, want := range map[string]string{
-		"C--src-b/memory/new.md":   filepath.Join(other, "projects", "C--src-b", "memory", "new.md"),
-		"C--src-new/memory/new.md": filepath.Join(projects(s), "C--src-new", "memory", "new.md"),
+		"C--src-b/memory/new.md":   filepath.Join(realPath(t, filepath.Join(other, "projects")), "C--src-b", "memory", "new.md"),
+		"C--src-new/memory/new.md": filepath.Join(realPath(t, projects(s)), "C--src-new", "memory", "new.md"),
 	} {
 		if got, err := tree.Locate(path); err != nil || got != want {
 			t.Errorf("Locate(%s) = %s, %v, want %s", path, got, err, want)
@@ -488,9 +501,9 @@ func TestMemoryOfAProjectGoesWhereItsProfileLooks(t *testing.T) {
 		t.Fatal(err)
 	}
 	for path, want := range map[string]string{
-		"C--src-w/memory/notes.md":      filepath.Join(work, "C--src-w", "memory", "notes.md"),
-		"C--src-shared/memory/notes.md": filepath.Join(projects(s), "C--src-shared", "memory", "notes.md"),
-		"C--src-new/memory/notes.md":    filepath.Join(projects(s), "C--src-new", "memory", "notes.md"),
+		"C--src-w/memory/notes.md":      filepath.Join(realPath(t, work), "C--src-w", "memory", "notes.md"),
+		"C--src-shared/memory/notes.md": filepath.Join(realPath(t, projects(s)), "C--src-shared", "memory", "notes.md"),
+		"C--src-new/memory/notes.md":    filepath.Join(realPath(t, projects(s)), "C--src-new", "memory", "notes.md"),
 	} {
 		if got, err := tree.Locate(path); err != nil || got != want {
 			t.Errorf("Locate(%s) = %s, %v, want %s", path, got, err, want)
