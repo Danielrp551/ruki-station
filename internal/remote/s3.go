@@ -21,30 +21,28 @@ import (
 	"time"
 )
 
-// S3Config says where a bucket is and how to reach it. Its String and
-// GoString leave the secret out, so it is never printed by mistake.
+// S3Config says where a bucket is and which access key reaches it. It holds
+// no secret, so it can be printed and stored; the secret is given to OpenS3
+// on its own.
 type S3Config struct {
 	// Endpoint is the service's address, for Cloudflare R2
 	// https://<ACCOUNT_ID>.r2.cloudflarestorage.com. Only https is accepted,
 	// but for a service on this machine.
-	Endpoint string
+	Endpoint string `json:"endpoint"`
 	// Bucket is the bucket's name.
-	Bucket string
+	Bucket string `json:"bucket"`
 	// Prefix, when set, is put before every name, so that one bucket can
 	// hold more than one remote: segments of the name grammar ending in "/".
-	Prefix string
+	Prefix string `json:"prefix,omitempty"`
 	// Region is the bucket's region; "auto", what R2 uses, when empty.
-	Region string
-	// KeyID and Secret are the access key the requests are signed with.
-	KeyID, Secret string
+	Region string `json:"region,omitempty"`
+	// KeyID is the id of the access key the requests are signed with.
+	KeyID string `json:"key_id"`
 }
 
 func (c S3Config) String() string {
-	return fmt.Sprintf("s3 bucket %s%s at %s", c.Bucket, "/"+c.Prefix, c.Endpoint)
+	return fmt.Sprintf("s3://%s/%s at %s", c.Bucket, c.Prefix, c.Endpoint)
 }
-
-// GoString keeps %#v from printing the secret.
-func (c S3Config) GoString() string { return c.String() }
 
 // S3 is a remote kept in a bucket of a service that speaks the S3 protocol,
 // Cloudflare R2 first, reached over HTTPS with signed requests (sigv4.go).
@@ -60,18 +58,29 @@ func (c S3Config) GoString() string { return c.String() }
 // then sent again, and the name the first try took reads as taken: callers
 // store through Store, which counts the same bytes as stored, or read the
 // object back, as every caller in this program does.
+//
+// No attempt waits on a connection that has stopped moving: when no byte
+// goes either way for stall, the attempt is cut and tried again. Found by
+// the independent review: without it a stalled answer held a cycle, and the
+// state lock with it, for good.
 type S3 struct {
-	base               *url.URL
-	bucket, prefix     string
-	region, id, secret string
-	client             *http.Client
-	now                func() time.Time
-	sleep              func(context.Context, time.Duration) error
-	maxPages           int
+	base           *url.URL
+	bucket, prefix string
+	region         string
+	// key is behind a pointer so that printing an S3 value, even one held
+	// where String cannot be called, shows an address and not the secret.
+	key      *accessKey
+	client   *http.Client
+	now      func() time.Time
+	sleep    func(context.Context, time.Duration) error
+	stall    time.Duration
+	maxPages int
 }
 
+type accessKey struct{ id, secret string }
+
 func (s *S3) String() string {
-	return fmt.Sprintf("s3 bucket %s/%s at %s", s.bucket, s.prefix, s.base)
+	return fmt.Sprintf("s3://%s/%s at %s", s.bucket, s.prefix, s.base)
 }
 
 // GoString keeps %#v from printing the secret.
@@ -79,10 +88,14 @@ func (s *S3) GoString() string { return s.String() }
 
 var bucketName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`)
 
-// OpenS3 returns the remote kept in the bucket c names. A nil client is one
-// made for it: it follows no redirect, so a signed request never goes
-// anywhere but where it was meant to.
-func OpenS3(c S3Config, client *http.Client) (*S3, error) {
+// stallAfter is how long an attempt may move no byte before it is cut.
+const stallAfter = time.Minute
+
+// OpenS3 returns the remote kept in the bucket c names, reached with the
+// secret of c's access key. A nil client is one made for it: it follows no
+// redirect, so a signed request never goes anywhere but where it was meant
+// to.
+func OpenS3(c S3Config, secret string, client *http.Client) (*S3, error) {
 	base, err := url.Parse(c.Endpoint)
 	if err != nil {
 		return nil, fmt.Errorf("remote: the endpoint %q: %w", c.Endpoint, err)
@@ -94,12 +107,21 @@ func OpenS3(c S3Config, client *http.Client) (*S3, error) {
 		return nil, fmt.Errorf("remote: the endpoint must be https, got %q", c.Endpoint)
 	case !bucketName.MatchString(c.Bucket):
 		return nil, fmt.Errorf("remote: %q is not a bucket name: 3 to 63 lower-case letters, digits and hyphens", c.Bucket)
-	case c.KeyID == "" || c.Secret == "":
+	case c.KeyID == "" || secret == "":
 		return nil, errors.New("remote: the bucket's access key id and secret are both needed")
 	}
 	if c.Prefix != "" {
 		if err := CheckName(strings.TrimSuffix(c.Prefix, "/")); err != nil || !strings.HasSuffix(c.Prefix, "/") {
 			return nil, fmt.Errorf("remote: the prefix %q must be segments of the name grammar ending in \"/\"", c.Prefix)
+		}
+	}
+	// A default port is left out, as the SDKs do: the Host sent, and so the
+	// one signed, is then what any service expects.
+	host := base.Host
+	if p := base.Port(); (base.Scheme == "https" && p == "443") || (base.Scheme == "http" && p == "80") {
+		host = base.Hostname()
+		if strings.Contains(host, ":") {
+			host = "[" + host + "]"
 		}
 	}
 	region := c.Region
@@ -110,12 +132,14 @@ func OpenS3(c S3Config, client *http.Client) (*S3, error) {
 		client = newS3Client()
 	}
 	return &S3{
-		base:   &url.URL{Scheme: base.Scheme, Host: base.Host},
+		base:   &url.URL{Scheme: base.Scheme, Host: host},
 		bucket: c.Bucket, prefix: c.Prefix,
-		region: region, id: c.KeyID, secret: c.Secret,
+		region:   region,
+		key:      &accessKey{id: c.KeyID, secret: secret},
 		client:   client,
 		now:      time.Now,
 		sleep:    sleepContext,
+		stall:    stallAfter,
 		maxPages: maxPages,
 	}, nil
 }
@@ -170,24 +194,38 @@ func (s *S3) Get(ctx context.Context, name string, limit int64) ([]byte, error) 
 	return data, err
 }
 
-// readObject reads the answer to a ranged get of at most limit+1 bytes.
+// readObject reads the answer to a ranged get of at most limit+1 bytes. How
+// many bytes the answer holds must be known, from its range or its length:
+// found by the independent review, a body cut short with neither was taken
+// for the whole object.
 func readObject(r *http.Response, name string, limit int64) ([]byte, error) {
 	switch r.StatusCode {
 	case http.StatusPartialContent:
-		total, ok := rangeTotal(r.Header.Get("Content-Range"))
-		if ok && total > limit {
+		end, total, ok := contentRange(r.Header.Get("Content-Range"))
+		switch {
+		case !ok || end < 0:
+			return nil, fmt.Errorf("remote: get %s: a part sent with no range it is of (%q)", name, r.Header.Get("Content-Range"))
+		case total > limit:
 			return nil, fmt.Errorf("%w: %s holds %d bytes, more than %d", ErrTooLarge, name, total, limit)
+		case total >= 0 && end != total-1:
+			// All of it was asked for, and it fits: a part that ends before
+			// the object does is not it.
+			return nil, retry(fmt.Errorf("remote: get %s: bytes 0-%d sent of an object of %d", name, end, total))
 		}
-		return readBody(r, name, limit)
+		return readBody(r, name, limit, end+1)
 	case http.StatusOK:
 		// A service that ignores the range sends the whole object.
-		if r.ContentLength > limit {
+		switch {
+		case r.ContentLength < 0:
+			return nil, fmt.Errorf("remote: get %s: the object was sent with no length, so a part of it could not be told from all of it", name)
+		case r.ContentLength > limit:
 			return nil, fmt.Errorf("%w: %s holds %d bytes, more than %d", ErrTooLarge, name, r.ContentLength, limit)
 		}
-		return readBody(r, name, limit)
+		return readBody(r, name, limit, r.ContentLength)
 	case http.StatusRequestedRangeNotSatisfiable:
-		// No byte at 0: the object is there and empty.
-		if total, ok := rangeTotal(r.Header.Get("Content-Range")); ok && total == 0 {
+		// Not even byte 0 is there: the object is, and it is empty. A range
+		// from 0 is unsatisfiable for an empty object only (RFC 9110, 15.5.17).
+		if _, total, ok := contentRange(r.Header.Get("Content-Range")); !ok || total == 0 {
 			return []byte{}, nil
 		}
 	}
@@ -195,29 +233,53 @@ func readObject(r *http.Response, name string, limit int64) ([]byte, error) {
 }
 
 // readBody reads all of a body, which must hold no more than limit bytes
-// and as many as it said it would.
-func readBody(r *http.Response, name string, limit int64) ([]byte, error) {
+// and exactly want.
+func readBody(r *http.Response, name string, limit, want int64) ([]byte, error) {
 	data, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	switch {
 	case err != nil:
 		return nil, retry(fmt.Errorf("remote: reading %s: %w", name, err))
 	case int64(len(data)) > limit:
 		return nil, fmt.Errorf("%w: %s holds more than %d bytes", ErrTooLarge, name, limit)
-	case r.ContentLength >= 0 && int64(len(data)) != r.ContentLength:
-		return nil, retry(fmt.Errorf("remote: reading %s: %d bytes of the %d sent", name, len(data), r.ContentLength))
+	case int64(len(data)) != want:
+		return nil, retry(fmt.Errorf("remote: reading %s: %d bytes of the %d sent", name, len(data), want))
 	}
 	return data, nil
 }
 
-// rangeTotal reads the total size from a Content-Range such as
-// "bytes 0-99/1000" or "bytes */0".
-func rangeTotal(v string) (int64, bool) {
-	_, total, ok := strings.Cut(v, "/")
-	if !ok || !strings.HasPrefix(v, "bytes ") {
-		return 0, false
+// contentRange reads a Content-Range: "bytes 0-99/1000" gives the last byte
+// sent, 99, and the total, 1000, or -1 for "*", which HTTP allows when the
+// size is not known; "bytes */0" gives no part and the total. A range that
+// does not start at 0 is not one this asked for.
+func contentRange(v string) (end, total int64, ok bool) {
+	rest, ok := strings.CutPrefix(v, "bytes ")
+	if !ok {
+		return 0, 0, false
 	}
-	n, err := strconv.ParseInt(total, 10, 64)
-	return n, err == nil && n >= 0
+	span, size, ok := strings.Cut(rest, "/")
+	if !ok {
+		return 0, 0, false
+	}
+	total = -1
+	if size != "*" {
+		n, err := strconv.ParseInt(size, 10, 64)
+		if err != nil || n < 0 {
+			return 0, 0, false
+		}
+		total = n
+	}
+	if span == "*" {
+		return -1, total, total >= 0
+	}
+	first, last, ok := strings.Cut(span, "-")
+	if !ok || first != "0" {
+		return 0, 0, false
+	}
+	n, err := strconv.ParseInt(last, 10, 64)
+	if err != nil || n < 0 || (total >= 0 && n >= total) {
+		return 0, 0, false
+	}
+	return n, total, true
 }
 
 // Put stores data under name if no object has the name yet.
@@ -248,10 +310,24 @@ func (s *S3) Put(ctx context.Context, name string, data []byte) error {
 
 // listPage is the part of a ListObjectsV2 answer this reads.
 type listPage struct {
+	XMLName               xml.Name
+	EncodingType          string
 	IsTruncated           bool
 	NextContinuationToken string
 	Contents              []struct{ Key string }
 	CommonPrefixes        []struct{ Prefix string }
+}
+
+// key returns a key or prefix of the page as the service stored it. Keys are
+// asked for URL-encoded, so that a key holding a character XML cannot carry
+// does not make the whole listing unreadable (found by the independent
+// review); they are decoded only when the page says they were encoded.
+func (p listPage) key(k string) (string, bool) {
+	if p.EncodingType != "url" {
+		return k, true
+	}
+	d, err := url.QueryUnescape(k)
+	return d, err == nil
 }
 
 // maxListed bounds the names one List returns, and maxPages the pages one
@@ -277,8 +353,9 @@ func (s *S3) List(ctx context.Context, dir string) ([]string, error) {
 	var names []string
 	err := s.pages(ctx, prefix, "", func(p listPage) error {
 		for _, c := range p.Contents {
-			name, ok := strings.CutPrefix(c.Key, s.prefix)
-			if ok && CheckName(name) == nil {
+			key, ok := p.key(c.Key)
+			name, under := strings.CutPrefix(key, s.prefix)
+			if ok && under && CheckName(name) == nil {
 				names = append(names, name)
 			}
 		}
@@ -306,9 +383,10 @@ func (s *S3) Dirs(ctx context.Context, dir string, limit int) ([]string, error) 
 	var out []string
 	err := s.pages(ctx, prefix, "/", func(p listPage) error {
 		for _, c := range p.CommonPrefixes {
-			seg, ok := strings.CutPrefix(c.Prefix, prefix)
+			key, ok := p.key(c.Prefix)
+			seg, under := strings.CutPrefix(key, prefix)
 			seg, slash := strings.CutSuffix(seg, "/")
-			if ok && slash && segmentProblem(seg) == "" {
+			if ok && under && slash && segmentProblem(seg) == "" {
 				out = append(out, seg)
 			}
 		}
@@ -329,7 +407,7 @@ func (s *S3) Dirs(ctx context.Context, dir string, limit int) ([]string, error) 
 func (s *S3) pages(ctx context.Context, prefix, delimiter string, take func(listPage) error) error {
 	token := ""
 	for range s.maxPages {
-		params := []param{{"list-type", "2"}, {"prefix", prefix}}
+		params := []param{{"list-type", "2"}, {"prefix", prefix}, {"encoding-type", "url"}}
 		if delimiter != "" {
 			params = append(params, param{"delimiter", delimiter})
 		}
@@ -343,6 +421,11 @@ func (s *S3) pages(ctx context.Context, prefix, delimiter string, take func(list
 			}
 			if err := xml.NewDecoder(io.LimitReader(r.Body, 16<<20)).Decode(&page); err != nil {
 				return retry(fmt.Errorf("remote: reading a listing of %q: %w", prefix, err))
+			}
+			// Found by the independent review: any other answer, an error
+			// sent with 200 among them, read as an empty listing.
+			if page.XMLName.Local != "ListBucketResult" {
+				return fmt.Errorf("remote: a listing of %q was answered with <%s>, not a listing", prefix, page.XMLName.Local)
 			}
 			return nil
 		})
@@ -380,6 +463,9 @@ func (r retryable) Unwrap() error { return r.err }
 
 func retry(err error) error { return retryable{err} }
 
+// errStalled reports an attempt cut because no byte moved for too long.
+var errStalled = errors.New("remote: the connection moved no byte for too long")
+
 // do sends a signed request, up to attempts times while it fails in a way
 // a later try may not, and hands the answer to handle, which reads it.
 func (s *S3) do(ctx context.Context, op, method, key string, params []param, extra []header, body []byte, handle func(*http.Response) error) error {
@@ -388,7 +474,6 @@ func (s *S3) do(ctx context.Context, op, method, key string, params []param, ext
 		if try > 0 {
 			wait := backoff << (try - 1)
 			if err := s.sleep(ctx, wait+rand.N(wait)); err != nil { //nolint:gosec // G404: a retry's jitter needs no secrecy
-
 				return err
 			}
 		}
@@ -408,6 +493,24 @@ func (s *S3) do(ctx context.Context, op, method, key string, params []param, ext
 	return fmt.Errorf("remote: %s %s: gave up after %d tries: %w", op, key, attempts, last)
 }
 
+// progress kicks a watchdog on every read, so that an attempt is cut only
+// when nothing moves.
+type progress struct {
+	r    io.Reader
+	kick func()
+}
+
+func (p progress) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	p.kick()
+	return n, err
+}
+
+type progressBody struct {
+	progress
+	io.Closer
+}
+
 // once sends the request one time.
 func (s *S3) once(ctx context.Context, method, key string, params []param, extra []header, body []byte, handle func(*http.Response) error) error {
 	path := "/" + s.bucket
@@ -417,9 +520,23 @@ func (s *S3) once(ctx context.Context, method, key string, params []param, extra
 	u := *s.base
 	u.Path = path
 	u.RawQuery = canonicalQuery(params)
-	req, err := http.NewRequestWithContext(ctx, method, u.String(), bytes.NewReader(body))
+
+	attempt, cut := context.WithCancelCause(ctx)
+	defer cut(nil)
+	watchdog := time.AfterFunc(s.stall, func() { cut(errStalled) })
+	defer watchdog.Stop()
+	kick := func() { watchdog.Reset(s.stall) }
+
+	req, err := http.NewRequestWithContext(attempt, method, u.String(), nil)
 	if err != nil {
 		return err
+	}
+	if len(body) > 0 {
+		req.Body = io.NopCloser(progress{bytes.NewReader(body), kick})
+		req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(progress{bytes.NewReader(body), kick}), nil }
+		req.ContentLength = int64(len(body))
+	} else if method == http.MethodPut {
+		req.Body = http.NoBody
 	}
 	sum := sha256.Sum256(body)
 	payload := hex.EncodeToString(sum[:])
@@ -432,23 +549,31 @@ func (s *S3) once(ctx context.Context, method, key string, params []param, extra
 	for _, h := range signed[1:] {
 		req.Header.Set(h.name, h.value)
 	}
-	req.Header.Set("Authorization", authorization(s.id, s.secret, s.region, "s3", at, method, path, params, signed, payload))
+	req.Header.Set("Authorization", authorization(s.key.id, s.key.secret, s.region, "s3", at, method, path, params, signed, payload))
 	// No compression, so that a ranged body is the object's own bytes.
 	req.Header.Set("Accept-Encoding", "identity")
 	r, err := s.client.Do(req)
 	if err != nil {
-		return retry(err)
+		return retry(stalled(attempt, err))
 	}
 	defer func() { _ = r.Body.Close() }()
-	switch r.StatusCode {
-	case http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable,
-		http.StatusGatewayTimeout, http.StatusTooManyRequests:
+	kick()
+	r.Body = progressBody{progress{r.Body, kick}, r.Body}
+	if r.StatusCode == http.StatusTooManyRequests || (r.StatusCode >= 500 && r.StatusCode != http.StatusNotImplemented) {
 		return retry(answerError(method, key, r))
 	}
 	err = handle(r)
 	var a *answer
-	if errors.As(err, &a) && a.code == "ConditionalRequestConflict" {
+	if errors.As(err, &a) && (a.code == "ConditionalRequestConflict" || a.code == "RequestTimeout") {
 		return retry(err)
+	}
+	return stalled(attempt, err)
+}
+
+// stalled says so when the watchdog cut the attempt err comes from.
+func stalled(attempt context.Context, err error) error {
+	if err != nil && errors.Is(context.Cause(attempt), errStalled) {
+		return retry(fmt.Errorf("%w: %w", errStalled, err))
 	}
 	return err
 }

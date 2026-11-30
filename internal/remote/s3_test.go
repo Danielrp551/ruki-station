@@ -21,12 +21,27 @@ import (
 // nothing.
 func openFake(t *testing.T, f *s3fake.Server, prefix string) *S3 {
 	t.Helper()
-	s, err := OpenS3(S3Config{Endpoint: f.URL, Bucket: s3fake.Bucket, Prefix: prefix, KeyID: s3fake.KeyID, Secret: s3fake.Secret}, nil)
+	s, err := OpenS3(S3Config{Endpoint: f.URL, Bucket: s3fake.Bucket, Prefix: prefix, KeyID: s3fake.KeyID}, s3fake.Secret, f.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
 	s.sleep = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
 	return s
+}
+
+// raw answers a request with exactly the bytes given, then closes the
+// connection: for answers net/http would not write, as a body with no
+// length that ends early.
+func raw(t *testing.T, w http.ResponseWriter, answer string) {
+	t.Helper()
+	conn, buf, err := w.(http.Hijacker).Hijack()
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	defer func() { _ = conn.Close() }()
+	_, _ = buf.WriteString(answer)
+	_ = buf.Flush()
 }
 
 func TestS3UnderAPrefixSeesNothingBeside(t *testing.T) {
@@ -62,7 +77,10 @@ func TestS3RetriesWhatMaySucceed(t *testing.T) {
 		{http.StatusInternalServerError, "InternalError", 3, true, 4},
 		{http.StatusTooManyRequests, "SlowDown", 1, true, 2},
 		{http.StatusConflict, "ConditionalRequestConflict", 1, true, 2},
+		{http.StatusBadRequest, "RequestTimeout", 1, true, 2},
+		{520, "", 1, true, 2}, // Cloudflare's own
 		{http.StatusInternalServerError, "InternalError", 100, false, attempts},
+		{http.StatusNotImplemented, "NotImplemented", 100, false, 1},
 		{http.StatusForbidden, "AccessDenied", 100, false, 1},
 		{http.StatusBadRequest, "InvalidArgument", 100, false, 1},
 	} {
@@ -115,6 +133,111 @@ func TestS3StopsRetryingWhenCancelled(t *testing.T) {
 	}
 }
 
+// Found by the independent review: a connection that stops moving, in an
+// answer or in an upload, held the request, and a cycle with it, for good.
+// An attempt that moves no byte for the stall time is cut and tried again,
+// and the request fails in bounded time.
+func TestS3AStalledConnectionIsCut(t *testing.T) {
+	t.Parallel()
+	// Closing a test server waits for its handlers; release lets the stalled
+	// ones go, so it is registered after the servers, to run before them.
+	release := make(chan struct{})
+	f := s3fake.New(t)
+	f.Plant("blobs/m1/x", bytes.Repeat([]byte("x"), 1000))
+	f.Fault = func(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+		if r.Method != http.MethodGet {
+			return false
+		}
+		if strings.HasSuffix(r.URL.Path, "/silent") { // takes the request, never answers
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+			return true
+		}
+		w.Header().Set("Content-Range", "bytes 0-999/1000")
+		w.Header().Set("Content-Length", "1000")
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write([]byte("xxxx"))
+		w.(http.Flusher).Flush()
+		select { // and nothing more
+		case <-release:
+		case <-r.Context().Done():
+		}
+		return true
+	}
+	s := openFake(t, f, "")
+	s.stall = 150 * time.Millisecond
+	began := time.Now()
+	_, err := s.Get(t.Context(), "blobs/m1/x", 1<<20)
+	if err == nil || !errors.Is(err, errStalled) {
+		t.Errorf("a get whose answer stalls = %v, want errStalled", err)
+	}
+	if took := time.Since(began); took > 20*time.Second {
+		t.Errorf("the stalled get took %v", took)
+	}
+
+	// No answer at all: cut by the watchdog, well before the transport's
+	// minute of waiting for headers.
+	began = time.Now()
+	_, err = s.Get(t.Context(), "blobs/m1/silent", 100)
+	if err == nil || !errors.Is(err, errStalled) {
+		t.Errorf("a get never answered = %v, want errStalled", err)
+	}
+	if took := time.Since(began); took > 20*time.Second {
+		t.Errorf("the unanswered get took %v", took)
+	}
+
+	// An upload the service stops reading.
+	sink := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(sink.Close)
+	t.Cleanup(func() { close(release) })
+	s2, err := OpenS3(S3Config{Endpoint: sink.URL, Bucket: s3fake.Bucket, KeyID: s3fake.KeyID}, s3fake.Secret, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2.sleep = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
+	s2.stall = 150 * time.Millisecond
+	began = time.Now()
+	err = s2.Put(t.Context(), "blobs/m1/big", bytes.Repeat([]byte("y"), 64<<20))
+	if err == nil || !errors.Is(err, errStalled) {
+		t.Errorf("a put the service stops reading = %v, want errStalled", err)
+	}
+	if took := time.Since(began); took > 30*time.Second {
+		t.Errorf("the stalled put took %v", took)
+	}
+}
+
+// A connection that moves slowly but steadily is not cut.
+func TestS3ASlowConnectionIsNotCut(t *testing.T) {
+	t.Parallel()
+	f := s3fake.New(t)
+	f.Fault = func(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+		if r.Method != http.MethodGet {
+			return false
+		}
+		w.Header().Set("Content-Range", "bytes 0-9/10")
+		w.Header().Set("Content-Length", "10")
+		w.WriteHeader(http.StatusPartialContent)
+		for range 10 {
+			time.Sleep(40 * time.Millisecond)
+			_, _ = w.Write([]byte("z"))
+			w.(http.Flusher).Flush()
+		}
+		return true
+	}
+	s := openFake(t, f, "")
+	s.stall = 150 * time.Millisecond
+	if got, err := s.Get(t.Context(), "blobs/m1/slow", 100); err != nil || string(got) != "zzzzzzzzzz" {
+		t.Errorf("a slow, steady get = %q, %v", got, err)
+	}
+}
+
 // The answer to a put is lost after the bucket stored it: the put is sent
 // again and finds the name taken, by itself. Store, as every caller uses,
 // counts the same bytes as stored.
@@ -147,32 +270,44 @@ func TestS3ALostAnswerToAPutIsSettled(t *testing.T) {
 	}
 }
 
-// A body cut short is never taken for the object: the get is tried again,
-// and if every try is cut, it fails.
+// A body cut short is never taken for the object, whether it said how long
+// it was or only which part it was; and one that says neither is refused.
+// The last two were found by the independent review.
 func TestS3ACutBodyIsNeverAnObject(t *testing.T) {
 	t.Parallel()
-	for _, always := range []bool{false, true} {
-		f := s3fake.New(t)
-		s := openFake(t, f, "")
-		f.Plant("blobs/m1/x", bytes.Repeat([]byte("abcdefgh"), 1000))
-		var cuts atomic.Int64
-		f.Fault = func(w http.ResponseWriter, r *http.Request, _ []byte) bool {
-			if r.Method != http.MethodGet || (!always && cuts.Load() > 0) {
-				return false
+	for name, c := range map[string]struct {
+		answer string
+		// final answers are not tried again: no later try mends them.
+		final bool
+	}{
+		"length":            {"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-7999/8000\r\nContent-Length: 8000\r\nConnection: close\r\n\r\nabcdefgh", false},
+		"range, no length":  {"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-7999/8000\r\nConnection: close\r\n\r\nabcdefgh", false},
+		"a part short":      {"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-7/8000\r\nContent-Length: 8\r\nConnection: close\r\n\r\nabcdefgh", false},
+		"neither":           {"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nabcdefgh", true},
+		"a part of nothing": {"HTTP/1.1 206 Partial Content\r\nContent-Length: 8\r\nConnection: close\r\n\r\nabcdefgh", true},
+	} {
+		for _, always := range []bool{false, true} {
+			f := s3fake.New(t)
+			s := openFake(t, f, "")
+			f.Plant("blobs/m1/x", bytes.Repeat([]byte("abcdefgh"), 1000))
+			var cuts atomic.Int64
+			f.Fault = func(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+				if r.Method != http.MethodGet || (!always && cuts.Load() > 0) {
+					return false
+				}
+				cuts.Add(1)
+				raw(t, w, c.answer)
+				return true
 			}
-			cuts.Add(1)
-			w.Header().Set("Content-Length", "8000")
-			w.Header().Set("Content-Range", "bytes 0-7999/8000")
-			w.WriteHeader(http.StatusPartialContent)
-			_, _ = w.Write([]byte("abcdefgh")) // and the connection ends
-			return true
-		}
-		got, err := s.Get(t.Context(), "blobs/m1/x", 1<<20)
-		switch {
-		case always && err == nil:
-			t.Errorf("every body cut: Get = %d bytes, want an error", len(got))
-		case !always && (err != nil || len(got) != 8000):
-			t.Errorf("one body cut: Get = %d bytes, %v; want the 8000", len(got), err)
+			got, err := s.Get(t.Context(), "blobs/m1/x", 1<<20)
+			switch {
+			case (always || c.final) && err == nil:
+				t.Errorf("%s, always %v: Get = %d bytes, want an error", name, always, len(got))
+			case !always && !c.final && (err != nil || len(got) != 8000):
+				t.Errorf("%s, one body cut: Get = %d bytes, %v; want the 8000", name, len(got), err)
+			case c.final && f.Requests() != 1:
+				t.Errorf("%s: %d requests, want 1: no later try mends it", name, f.Requests())
+			}
 		}
 	}
 }
@@ -190,6 +325,61 @@ func TestS3KeepsTheLimitWhenTheRangeIsIgnored(t *testing.T) {
 	}
 	if got, err := s.Get(t.Context(), "blobs/m1/x", 100); err != nil || len(got) != 100 {
 		t.Errorf("Get within the limit = %d bytes, %v", len(got), err)
+	}
+}
+
+// A get asks for no more than one byte past the limit, so that a larger
+// object is never sent whole.
+func TestS3AsksForNoMoreThanItMayRead(t *testing.T) {
+	t.Parallel()
+	f := s3fake.New(t)
+	s := openFake(t, f, "")
+	f.Plant("blobs/m1/x", bytes.Repeat([]byte("x"), 1000))
+	for _, limit := range []int64{0, 99, 1 << 20} {
+		_, _ = s.Get(t.Context(), "blobs/m1/x", limit)
+	}
+	if got, want := f.Ranges(), []string{"bytes=0-0", "bytes=0-99", "bytes=0-1048576"}; !slices.Equal(got, want) {
+		t.Errorf("ranges asked for = %q, want %q", got, want)
+	}
+}
+
+// When the service does not say an object's size, which HTTP allows, the
+// byte past the limit is what tells an object of exactly the limit from a
+// larger one.
+func TestS3KeepsTheLimitWhenTheSizeIsUnknown(t *testing.T) {
+	t.Parallel()
+	f := s3fake.New(t)
+	f.UnknownTotal = true
+	s := openFake(t, f, "")
+	f.Plant("blobs/m1/x", bytes.Repeat([]byte("x"), 100))
+	for limit, ok := range map[int64]bool{99: false, 100: true, 101: true, 0: false} {
+		got, err := s.Get(t.Context(), "blobs/m1/x", limit)
+		switch {
+		case ok && (err != nil || len(got) != 100):
+			t.Errorf("Get with a limit of %d = %d bytes, %v; want all 100", limit, len(got), err)
+		case !ok && !errors.Is(err, ErrTooLarge):
+			t.Errorf("Get with a limit of %d = %d bytes, %v; want ErrTooLarge", limit, len(got), err)
+		}
+	}
+}
+
+// A range from 0 is unsatisfiable only for an empty object, so a 416 is an
+// empty object even without the Content-Range that says so (found by the
+// independent review); one that says the object is not empty is an error.
+func TestS3A416IsAnEmptyObject(t *testing.T) {
+	t.Parallel()
+	for answer, empty := range map[string]bool{
+		"HTTP/1.1 416 Requested Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n":                             true,
+		"HTTP/1.1 416 Requested Range Not Satisfiable\r\nContent-Range: bytes */0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n": true,
+		"HTTP/1.1 416 Requested Range Not Satisfiable\r\nContent-Range: bytes */5\r\nContent-Length: 0\r\nConnection: close\r\n\r\n": false,
+	} {
+		f := s3fake.New(t)
+		f.Fault = func(w http.ResponseWriter, r *http.Request, _ []byte) bool { raw(t, w, answer); return true }
+		s := openFake(t, f, "")
+		got, err := s.Get(t.Context(), "blobs/m1/x", 100)
+		if empty != (err == nil && got != nil && len(got) == 0) {
+			t.Errorf("%q: Get = %q, %v; want empty %v", answer[:60], got, err, empty)
+		}
 	}
 }
 
@@ -229,38 +419,64 @@ func TestS3AListingWithoutEndIsCut(t *testing.T) {
 	}
 }
 
-// A get asks for no more than one byte past the limit, so that a larger
-// object is never sent whole.
-func TestS3AsksForNoMoreThanItMayRead(t *testing.T) {
+// Found by the independent review: an answer of 200 that is not a listing,
+// an error among them, read as an empty listing, and Init would have taken
+// a used remote for an empty one.
+func TestS3AnAnswerThatIsNotAListingIsNotEmpty(t *testing.T) {
 	t.Parallel()
 	f := s3fake.New(t)
-	s := openFake(t, f, "")
-	f.Plant("blobs/m1/x", bytes.Repeat([]byte("x"), 1000))
-	for _, limit := range []int64{0, 99, 1 << 20} {
-		_, _ = s.Get(t.Context(), "blobs/m1/x", limit)
+	f.Fault = func(w http.ResponseWriter, _ *http.Request, _ []byte) bool {
+		w.Header().Set("Content-Type", "application/xml")
+		_, _ = w.Write([]byte("<Error><Code>InternalError</Code></Error>"))
+		return true
 	}
-	if got, want := f.Ranges(), []string{"bytes=0-0", "bytes=0-99", "bytes=0-1048576"}; !slices.Equal(got, want) {
-		t.Errorf("ranges asked for = %q, want %q", got, want)
+	s := openFake(t, f, "")
+	if got, err := s.List(t.Context(), ""); err == nil {
+		t.Errorf("List answered with an error document = %v, nil; want an error", got)
+	}
+	if got, err := s.Dirs(t.Context(), "logs", 10); err == nil {
+		t.Errorf("Dirs answered with an error document = %v, nil; want an error", got)
 	}
 }
 
-// When the service does not say an object's size, which HTTP allows, the
-// byte past the limit is what tells an object of exactly the limit from a
-// larger one.
-func TestS3KeepsTheLimitWhenTheSizeIsUnknown(t *testing.T) {
+// Found by the independent review: one key holding a character XML cannot
+// carry made every listing over it fail. Keys are asked for URL-encoded, so
+// such a key is only a key that is not a name, passed by.
+func TestS3AKeyXMLCannotCarryIsPassedBy(t *testing.T) {
 	t.Parallel()
 	f := s3fake.New(t)
-	f.UnknownTotal = true
 	s := openFake(t, f, "")
-	f.Plant("blobs/m1/x", bytes.Repeat([]byte("x"), 100))
-	for limit, ok := range map[int64]bool{99: false, 100: true, 101: true, 0: false} {
-		got, err := s.Get(t.Context(), "blobs/m1/x", limit)
-		switch {
-		case ok && (err != nil || len(got) != 100):
-			t.Errorf("Get with a limit of %d = %d bytes, %v; want all 100", limit, len(got), err)
-		case !ok && !errors.Is(err, ErrTooLarge):
-			t.Errorf("Get with a limit of %d = %d bytes, %v; want ErrTooLarge", limit, len(got), err)
-		}
+	if err := s.Put(t.Context(), "requests/m1", []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	f.Plant("requests/m\x01", []byte("planted"))
+	f.Plant("requests/m\x01x/1", []byte("planted"))
+	if got, err := s.List(t.Context(), "requests"); err != nil || !slices.Equal(got, []string{"requests/m1"}) {
+		t.Errorf("List = %v, %v; want [requests/m1]", got, err)
+	}
+	if got, err := s.Dirs(t.Context(), "requests", 10); err != nil || len(got) != 0 {
+		t.Errorf("Dirs = %v, %v; want none", got, err)
+	}
+}
+
+// Keys are decoded only when the service says it encoded them: one that
+// ignores the asking sends keys as they are, and a key planted as "m%31"
+// must not be read as the name "m1".
+func TestS3AKeyNotEncodedIsNotDecoded(t *testing.T) {
+	t.Parallel()
+	f := s3fake.New(t)
+	f.IgnoreEncoding = true
+	s := openFake(t, f, "")
+	if err := s.Put(t.Context(), "requests/m2", []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	f.Plant("requests/m%31", []byte("planted"))
+	f.Plant("requests/d%31/1", []byte("planted"))
+	if got, err := s.List(t.Context(), "requests"); err != nil || !slices.Equal(got, []string{"requests/m2"}) {
+		t.Errorf("List = %v, %v; want [requests/m2]", got, err)
+	}
+	if got, err := s.Dirs(t.Context(), "requests", 10); err != nil || len(got) != 0 {
+		t.Errorf("Dirs = %v, %v; want none", got, err)
 	}
 }
 
@@ -269,7 +485,7 @@ func TestS3KeepsTheLimitWhenTheSizeIsUnknown(t *testing.T) {
 func TestS3ABucketNotThereIsNotAnObjectNotThere(t *testing.T) {
 	t.Parallel()
 	f := s3fake.New(t)
-	s, err := OpenS3(S3Config{Endpoint: f.URL, Bucket: "other-bucket", KeyID: s3fake.KeyID, Secret: s3fake.Secret}, nil)
+	s, err := OpenS3(S3Config{Endpoint: f.URL, Bucket: "other-bucket", KeyID: s3fake.KeyID}, s3fake.Secret, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,18 +496,29 @@ func TestS3ABucketNotThereIsNotAnObjectNotThere(t *testing.T) {
 	}
 }
 
-// The secret is never shown: not by printing the configuration or the
-// remote, and not in an error, whatever the service answers.
+// The secret is never shown: not by printing the configuration, which does
+// not hold it, nor the remote, even held where its String cannot be called
+// (found by the independent review), nor in an error.
 func TestS3NeverShowsTheSecret(t *testing.T) {
 	t.Parallel()
 	f := s3fake.New(t)
-	c := S3Config{Endpoint: f.URL, Bucket: s3fake.Bucket, KeyID: s3fake.KeyID, Secret: "a-wrong-secret-xyz"}
-	s, err := OpenS3(c, nil)
+	const secret = "a-wrong-secret-xyz"
+	c := S3Config{Endpoint: f.URL, Bucket: s3fake.Bucket, KeyID: s3fake.KeyID}
+	s, err := OpenS3(c, secret, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	s.sleep = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
-	shown := []string{fmt.Sprint(c), fmt.Sprintf("%+v", c), fmt.Sprintf("%#v", c), fmt.Sprint(s), fmt.Sprintf("%+v", s), fmt.Sprintf("%#v", s)}
+	type holder struct {
+		remote *S3
+		value  S3
+	}
+	h := holder{remote: s, value: *s}
+	shown := []string{
+		fmt.Sprint(s), fmt.Sprintf("%+v", s), fmt.Sprintf("%#v", s),
+		fmt.Sprint(*s), fmt.Sprintf("%+v", *s), fmt.Sprintf("%#v", *s),
+		fmt.Sprintf("%+v", h), fmt.Sprintf("%#v", h),
+	}
 	_, err = s.Get(t.Context(), "format", 10)
 	if err == nil || !strings.Contains(err.Error(), "SignatureDoesNotMatch") {
 		t.Errorf("Get with a wrong secret = %v, want SignatureDoesNotMatch", err)
@@ -300,7 +527,7 @@ func TestS3NeverShowsTheSecret(t *testing.T) {
 	_, err = s.List(t.Context(), "")
 	shown = append(shown, fmt.Sprint(err))
 	for _, text := range shown {
-		if strings.Contains(text, "a-wrong-secret-xyz") {
+		if strings.Contains(text, secret) {
 			t.Errorf("the secret was shown: %s", text)
 		}
 	}
@@ -329,36 +556,58 @@ func TestS3FollowsNoRedirect(t *testing.T) {
 
 func TestS3OpenRefusesWhatIsNotABucket(t *testing.T) {
 	t.Parallel()
-	good := S3Config{Endpoint: "https://0123456789abcdef.r2.cloudflarestorage.com", Bucket: "ruki", KeyID: "id", Secret: "secret"}
-	if _, err := OpenS3(good, nil); err != nil {
+	good := S3Config{Endpoint: "https://0123456789abcdef.r2.cloudflarestorage.com", Bucket: "ruki", KeyID: "id"}
+	if _, err := OpenS3(good, "secret", nil); err != nil {
 		t.Fatalf("a good configuration: %v", err)
 	}
-	for name, change := range map[string]func(*S3Config){
-		"http to another machine": func(c *S3Config) { c.Endpoint = "http://example.com" },
-		"a path":                  func(c *S3Config) { c.Endpoint += "/ruki" },
-		"a query":                 func(c *S3Config) { c.Endpoint += "?x=1" },
-		"user info":               func(c *S3Config) { c.Endpoint = "https://me@example.com" },
-		"no host":                 func(c *S3Config) { c.Endpoint = "https://" },
-		"a bucket in capitals":    func(c *S3Config) { c.Bucket = "Ruki" },
-		"a bucket too short":      func(c *S3Config) { c.Bucket = "ab" },
-		"a bucket with a slash":   func(c *S3Config) { c.Bucket = "a/b" },
-		"no key id":               func(c *S3Config) { c.KeyID = "" },
-		"no secret":               func(c *S3Config) { c.Secret = "" },
-		"a prefix with no slash":  func(c *S3Config) { c.Prefix = "team" },
-		"a prefix out of grammar": func(c *S3Config) { c.Prefix = "Team/" },
-		"a prefix of a slash":     func(c *S3Config) { c.Prefix = "/" },
+	for name, change := range map[string]func(*S3Config, *string){
+		"http to another machine": func(c *S3Config, _ *string) { c.Endpoint = "http://example.com" },
+		"a path":                  func(c *S3Config, _ *string) { c.Endpoint += "/ruki" },
+		"a query":                 func(c *S3Config, _ *string) { c.Endpoint += "?x=1" },
+		"user info":               func(c *S3Config, _ *string) { c.Endpoint = "https://me@example.com" },
+		"no host":                 func(c *S3Config, _ *string) { c.Endpoint = "https://" },
+		"a bucket in capitals":    func(c *S3Config, _ *string) { c.Bucket = "Ruki" },
+		"a bucket too short":      func(c *S3Config, _ *string) { c.Bucket = "ab" },
+		"a bucket with a slash":   func(c *S3Config, _ *string) { c.Bucket = "a/b" },
+		"no key id":               func(c *S3Config, _ *string) { c.KeyID = "" },
+		"no secret":               func(_ *S3Config, s *string) { *s = "" },
+		"a prefix with no slash":  func(c *S3Config, _ *string) { c.Prefix = "team" },
+		"a prefix out of grammar": func(c *S3Config, _ *string) { c.Prefix = "Team/" },
+		"a prefix of a slash":     func(c *S3Config, _ *string) { c.Prefix = "/" },
 	} {
-		c := good
-		change(&c)
-		if _, err := OpenS3(c, nil); err == nil {
+		c, secret := good, "secret"
+		change(&c, &secret)
+		if _, err := OpenS3(c, secret, nil); err == nil {
 			t.Errorf("%s: OpenS3 accepted %v", name, c)
 		}
 	}
 	for _, loopback := range []string{"http://127.0.0.1:9000", "http://localhost:9000", "http://[::1]:9000"} {
 		c := good
 		c.Endpoint = loopback
-		if _, err := OpenS3(c, nil); err != nil {
+		if _, err := OpenS3(c, "secret", nil); err != nil {
 			t.Errorf("http on this machine (%s) refused: %v", loopback, err)
+		}
+	}
+}
+
+// A default port is left out of the host sent, and signed, as the SDKs do,
+// and any other is kept.
+func TestS3LeavesADefaultPortOut(t *testing.T) {
+	t.Parallel()
+	for endpoint, host := range map[string]string{
+		"https://acct.r2.cloudflarestorage.com:443":  "acct.r2.cloudflarestorage.com",
+		"https://acct.r2.cloudflarestorage.com":      "acct.r2.cloudflarestorage.com",
+		"https://acct.r2.cloudflarestorage.com:8443": "acct.r2.cloudflarestorage.com:8443",
+		"http://127.0.0.1:80":                        "127.0.0.1",
+		"http://[::1]:80":                            "[::1]",
+		"http://[::1]:9000":                          "[::1]:9000",
+	} {
+		s, err := OpenS3(S3Config{Endpoint: endpoint, Bucket: "ruki", KeyID: "id"}, "secret", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.base.Host != host {
+			t.Errorf("%s: host %q, want %q", endpoint, s.base.Host, host)
 		}
 	}
 }

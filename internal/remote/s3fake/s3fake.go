@@ -13,7 +13,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/xml"
 	"fmt"
 	"io"
 	"net/http"
@@ -49,18 +48,22 @@ type Server struct {
 	// UnknownTotal answers a ranged get with "*" for the object's size,
 	// which HTTP allows (RFC 9110, 14.4).
 	UnknownTotal bool
+	// IgnoreEncoding answers a listing asked for URL-encoded keys with the
+	// keys as they are, as a service that does not implement it would.
+	IgnoreEncoding bool
 	// Fault, when set, sees each request before it is served, with its
 	// body; it returns true when it answered the request itself.
 	Fault func(w http.ResponseWriter, r *http.Request, body []byte) bool
 
 	t        *testing.T
+	client   *http.Client
 	mu       sync.Mutex
 	objects  map[string][]byte
 	requests atomic.Int64
 	ranges   []string
 }
 
-// New starts a fake bucket that stops when t ends.
+// New starts a fake bucket over plain HTTP that stops when t ends.
 func New(t *testing.T) *Server {
 	t.Helper()
 	s := &Server{t: t, objects: map[string][]byte{}, PageSize: 1000}
@@ -69,6 +72,23 @@ func New(t *testing.T) *Server {
 	s.URL = srv.URL
 	return s
 }
+
+// NewTLS starts a fake bucket over HTTPS, speaking HTTP/2 as R2 does; its
+// Client trusts the fake's certificate.
+func NewTLS(t *testing.T) *Server {
+	t.Helper()
+	s := &Server{t: t, objects: map[string][]byte{}, PageSize: 1000}
+	srv := httptest.NewUnstartedServer(s)
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	s.URL, s.client = srv.URL, srv.Client()
+	return s
+}
+
+// Client is a client that reaches the fake: one that trusts its
+// certificate when it speaks HTTPS, nil (any client) when it does not.
+func (s *Server) Client() *http.Client { return s.client }
 
 // Plant stores data under key with no check, as someone writing to the
 // bucket behind a client's back would.
@@ -190,15 +210,6 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request, key string) {
 	_, _ = w.Write(obj[:end+1])
 }
 
-type listResult struct {
-	XMLName               xml.Name `xml:"ListBucketResult"`
-	IsTruncated           bool
-	NextContinuationToken string `xml:",omitempty"`
-	KeyCount              int
-	Contents              []struct{ Key string }
-	CommonPrefixes        []struct{ Prefix string }
-}
-
 func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	prefix, delimiter := q.Get("prefix"), q.Get("delimiter")
@@ -234,28 +245,74 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 		}
 		entries = append(entries, k)
 	}
-	var out listResult
+	var contents, prefixes []string
+	truncated := false
 	for _, e := range entries {
 		if e <= after {
 			continue
 		}
-		if out.KeyCount == s.PageSize {
-			out.IsTruncated = true
+		if len(contents)+len(prefixes) == s.PageSize {
+			truncated = true
 			break
 		}
 		if delimiter != "" && strings.HasSuffix(e, delimiter) {
-			out.CommonPrefixes = append(out.CommonPrefixes, struct{ Prefix string }{e})
+			prefixes = append(prefixes, e)
 		} else {
-			out.Contents = append(out.Contents, struct{ Key string }{e})
+			contents = append(contents, e)
 		}
-		out.KeyCount++
 		after = e
 	}
-	if out.IsTruncated {
-		out.NextContinuationToken = base64.StdEncoding.EncodeToString([]byte(after))
+	// Written by hand, as S3 writes it: a character XML cannot carry is sent
+	// as a character reference, which an XML reader refuses, unless the keys
+	// were asked for URL-encoded.
+	encoded := q.Get("encoding-type") == "url" && !s.IgnoreEncoding
+	escape := xmlEscape
+	if encoded {
+		escape = url.QueryEscape
 	}
+	var b strings.Builder
+	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><ListBucketResult>`)
+	if encoded {
+		b.WriteString("<EncodingType>url</EncodingType>")
+	}
+	fmt.Fprintf(&b, "<IsTruncated>%t</IsTruncated><KeyCount>%d</KeyCount>", truncated, len(contents)+len(prefixes))
+	if truncated {
+		b.WriteString("<NextContinuationToken>" + base64.StdEncoding.EncodeToString([]byte(after)) + "</NextContinuationToken>")
+	}
+	for _, k := range contents {
+		b.WriteString("<Contents><Key>" + escape(k) + "</Key></Contents>")
+	}
+	for _, p := range prefixes {
+		b.WriteString("<CommonPrefixes><Prefix>" + escape(p) + "</Prefix></CommonPrefixes>")
+	}
+	b.WriteString("</ListBucketResult>")
 	w.Header().Set("Content-Type", "application/xml")
-	_ = xml.NewEncoder(w).Encode(out)
+	_, _ = w.Write([]byte(b.String()))
+}
+
+// xmlEscape escapes text as S3 does in a listing: the five XML entities, and
+// every control character as a character reference.
+func xmlEscape(text string) string {
+	var b strings.Builder
+	for _, r := range text {
+		switch {
+		case r == '&':
+			b.WriteString("&amp;")
+		case r == '<':
+			b.WriteString("&lt;")
+		case r == '>':
+			b.WriteString("&gt;")
+		case r == '"':
+			b.WriteString("&quot;")
+		case r == '\'':
+			b.WriteString("&apos;")
+		case r < 0x20:
+			fmt.Fprintf(&b, "&#x%X;", r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // checkSignature checks a request as a service does, from what it received:
