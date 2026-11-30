@@ -39,9 +39,10 @@ comparing fingerprints on both screens.
 sync --dry-run shows what a cycle would do and changes nothing. Policy flags,
 with their defaults: --max-changed %v and --changed-floor %d stop a cycle
 that would overwrite or delete more than that share of the files here and at
-least that many; --blob-limit %d is the largest file synchronized, in
-bytes; --max-shrink %v and --shrink-floor %d refuse to publish a file of
-that many bytes or more that lost more than that share of itself.
+least that many, and one that would leave none of them unless the share is
+1; --blob-limit %d is the largest file synchronized, in bytes; --max-shrink
+%v and --shrink-floor %d refuse to publish a file of that many bytes or more
+that lost more than that share of itself.
 `
 
 func newStation() (station.Station, error) {

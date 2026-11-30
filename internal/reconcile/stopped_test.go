@@ -66,6 +66,8 @@ func TestAStopAfterARemovalPublishesNothingMore(t *testing.T) {
 	count := func(stop bool) int {
 		laptop, pc := stations(t)
 		laptop.write(t, notesPath, memoryText("2026-11-29T10:00:00Z", threeParagraphs))
+		// A file that stays: a cycle never leaves a machine with none.
+		laptop.write(t, laterPath, "- stays\n")
 		laptop.cycle(t)
 		pc.cycle(t)
 		laptop.write(t, notesPath, memoryText("2026-11-29T12:00:00Z", threeParagraphs+"\nMore.\n"))

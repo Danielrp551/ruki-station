@@ -306,6 +306,8 @@ func TestDeletions(t *testing.T) {
 	other := "C--src-acme-billing/memory/other.md"
 	laptop.write(t, notesPath, memoryText("2026-11-29T10:00:00Z", threeParagraphs))
 	laptop.write(t, other, memoryText("2026-11-29T10:00:00Z", "Other.\n"))
+	// A file that stays: a cycle never leaves a machine with none.
+	laptop.write(t, laterPath, "- stays\n")
 	laptop.cycle(t)
 	pc.cycle(t)
 
@@ -466,6 +468,88 @@ func TestASmallFileLeftEmptyIsNotPublished(t *testing.T) {
 	pc.cycle(t)
 	if got, _ := pc.read(t, notesPath); got != good {
 		t.Errorf("the PC's good copy (%d bytes) became %d bytes", len(good), len(got))
+	}
+}
+
+// Found by the independent review: the floor let a memory of up to that
+// many files be deleted whole, as when ~/.claude is removed to reset Claude
+// Code, and the share was taken of the files left after the deletions made
+// here. Leaving none of the files here is never let through by the floor:
+// not by publishing deletions made here, nor by applying another machine's.
+// A small memory otherwise changes freely, and a share of 1 lets any
+// change through.
+func TestAWholeSmallMemoryIsNeverEmptied(t *testing.T) {
+	t.Parallel()
+	all := policy()
+	all.MaxChanged = 1
+	for _, n := range []int{1, 5} {
+		laptop, pc := stations(t)
+		var paths []string
+		for i := range n {
+			p := fmt.Sprintf("C--src-acme-billing/memory/note-%02d.md", i)
+			paths = append(paths, p)
+			laptop.write(t, p, fmt.Sprintf("- note %d\n", i))
+		}
+		laptop.cycle(t)
+		pc.cycle(t)
+		for _, p := range paths {
+			laptop.remove(t, p)
+		}
+		if _, err := Cycle(ctx, laptop.Machine, laptop.tree, policy()); !errors.Is(err, ErrTooManyChanges) || !strings.Contains(err.Error(), "leave none") {
+			t.Fatalf("%d files: a cycle deleting every file here = %v, want ErrTooManyChanges", n, err)
+		}
+		if r := pc.cycle(t); r.Read != 0 || len(r.Removed) != 0 {
+			t.Fatalf("%d files: the stopped cycle published something: %+v", n, r)
+		}
+		if r, err := Cycle(ctx, laptop.Machine, laptop.tree, all); err != nil || r.Published != n {
+			t.Fatalf("%d files: with a share of 1, the laptop = %+v, %v", n, r, err)
+		}
+		if _, err := Cycle(ctx, pc.Machine, pc.tree, policy()); !errors.Is(err, ErrTooManyChanges) || !strings.Contains(err.Error(), "leave none") {
+			t.Fatalf("%d files: a cycle applying deletions of every file here = %v, want ErrTooManyChanges", n, err)
+		}
+		if _, ok := pc.read(t, paths[0]); !ok {
+			t.Fatalf("%d files: the PC's copies are gone", n)
+		}
+		if r, err := Cycle(ctx, pc.Machine, pc.tree, all); err != nil || len(r.Removed) != n {
+			t.Errorf("%d files: with a share of 1, the PC = %+v, %v", n, r, err)
+		}
+	}
+	// Short of none, a small memory changes freely under the floor.
+	laptop, pc := stations(t)
+	for i := range 5 {
+		laptop.write(t, fmt.Sprintf("C--src-acme-billing/memory/note-%02d.md", i), "- a note\n")
+	}
+	laptop.cycle(t)
+	pc.cycle(t)
+	for i := range 4 {
+		laptop.remove(t, fmt.Sprintf("C--src-acme-billing/memory/note-%02d.md", i))
+	}
+	if r := laptop.cycle(t); r.Published != 4 {
+		t.Errorf("deleting 4 of 5 files published %d", r.Published)
+	}
+	if r := pc.cycle(t); len(r.Removed) != 4 {
+		t.Errorf("the PC removed %v", r.Removed)
+	}
+}
+
+// The share is of the files here before the cycle, deletions made here
+// included: half of them may go, not more.
+func TestTheShareIsOfTheFilesBeforeTheCycle(t *testing.T) {
+	t.Parallel()
+	p := policy()
+	p.ChangedFloor = 0
+	for removed, stops := range map[int]bool{5: false, 6: true} {
+		laptop, _ := stations(t)
+		for i := range 10 {
+			laptop.write(t, fmt.Sprintf("C--src-acme-billing/memory/note-%02d.md", i), "- a note\n")
+		}
+		laptop.cycle(t)
+		for i := range removed {
+			laptop.remove(t, fmt.Sprintf("C--src-acme-billing/memory/note-%02d.md", i))
+		}
+		if _, err := Cycle(ctx, laptop.Machine, laptop.tree, p); errors.Is(err, ErrTooManyChanges) != stops {
+			t.Errorf("deleting %d of 10 files with a share of a half = %v, want a stop: %v", removed, err, stops)
+		}
 	}
 }
 

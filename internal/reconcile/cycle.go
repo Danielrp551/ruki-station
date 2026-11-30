@@ -59,9 +59,12 @@ type Policy struct {
 	Guard func(previous, next []byte) error
 	// MaxChanged and ChangedFloor stop a cycle that would overwrite or delete
 	// more files that exist here than the larger of ChangedFloor and
-	// MaxChanged of the files here, counting deletions made here too: a
-	// folder emptied by mistake, or a remote gone wrong, is stopped before
-	// it spreads. Files new to this machine are not counted.
+	// MaxChanged of the files here before the cycle, counting deletions made
+	// here too: a folder emptied by mistake, or a remote gone wrong, is
+	// stopped before it spreads. Files new to this machine are not counted.
+	// A cycle that would leave none of the files here, by deletions made
+	// here or deletions it would apply, stops whatever the floor, unless
+	// MaxChanged is 1.
 	MaxChanged   float64
 	ChangedFloor int
 	// BlobLimit is the most bytes a blob's content may expand to.
@@ -428,22 +431,38 @@ func (c *run) plan(paths []string) []string {
 }
 
 // checkChanges stops the cycle, before anything is published or written,
-// when it would change too many of the files here.
+// when it would change too many of the files here, or leave none of them.
+//
+// Found by the independent review: the share was taken of the files left
+// after the deletions made here, and the floor let any memory of up to that
+// many files be deleted whole; a machine with 40 memory files whose
+// ~/.claude was removed, to reset Claude Code, deleted all 40 on every
+// other machine. The share is now of the files here before the cycle, and
+// leaving none of them is never let through by the floor.
 func (c *run) checkChanges(plan []string) error {
-	changed := 0
+	changed, removed := 0, 0
 	for _, path := range plan {
 		if _, here := c.disk[path]; here {
 			changed++
+			if c.version(c.s.graph.Heads(path)[0]).Content == "" {
+				removed++
+			}
 		}
 	}
+	deletedHere := 0
 	for _, v := range c.made {
 		if v.Content == "" && len(v.Parents) == 1 {
-			changed++
+			deletedHere++
 		}
 	}
-	limit := max(c.p.ChangedFloor, int(c.p.MaxChanged*float64(len(c.disk))))
+	changed += deletedHere
+	before := len(c.disk) + deletedHere
+	limit := max(c.p.ChangedFloor, int(c.p.MaxChanged*float64(before)))
 	if changed > limit {
-		return fmt.Errorf("%w: %d files of the %d here, and at most %d may", ErrTooManyChanges, changed, len(c.disk), limit)
+		return fmt.Errorf("%w: %d files of the %d here, and at most %d may", ErrTooManyChanges, changed, before, limit)
+	}
+	if c.p.MaxChanged < 1 && before > 0 && removed+deletedHere == before {
+		return fmt.Errorf("%w: it would leave none of the %d files here; if that is meant, let it change every file (a share of 1)", ErrTooManyChanges, before)
 	}
 	return nil
 }

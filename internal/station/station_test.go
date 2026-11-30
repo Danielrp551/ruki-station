@@ -3,6 +3,7 @@ package station
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/Danielrp551/ruki-station/internal/link"
+	"github.com/Danielrp551/ruki-station/internal/reconcile"
 )
 
 var ctx = context.Background()
@@ -415,6 +417,32 @@ func TestADryRunMakesNoFolder(t *testing.T) {
 	}
 	if got, ok := readMemory(t, pc, "C--src-a", "a.md"); !ok || got != "- note\n" {
 		t.Errorf("after the cycle, the PC holds %q, %v", got, ok)
+	}
+}
+
+// Found by the independent review, with the default policy: a machine with
+// up to 50 memory files whose ~/.claude was removed, to reset Claude Code,
+// deleted every one of them on every other machine.
+func TestResettingClaudeCodeEmptiesNoOtherMachine(t *testing.T) {
+	t.Parallel()
+	laptop, pc, _ := joined(t)
+	for i := range 40 {
+		writeMemory(t, laptop, fmt.Sprintf("C--src-p%02d", i%4), fmt.Sprintf("note-%02d.md", i), fmt.Sprintf("- note %d\n", i))
+	}
+	if _, err := laptop.Sync(ctx, DefaultPolicy(), false); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := pc.Sync(ctx, DefaultPolicy(), false); err != nil || len(r.Written) != 40 {
+		t.Fatalf("pc: %d written, %v", len(r.Written), err)
+	}
+	if err := os.RemoveAll(filepath.Join(laptop.UserHome, ".claude")); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := laptop.Sync(ctx, DefaultPolicy(), false); !errors.Is(err, reconcile.ErrTooManyChanges) || r.Published != 0 {
+		t.Errorf("the laptop after the reset = %+v, %v, want ErrTooManyChanges", r, err)
+	}
+	if r, err := pc.Sync(ctx, DefaultPolicy(), false); err != nil || len(r.Removed) != 0 {
+		t.Errorf("the PC after the laptop's reset = %+v, %v", r, err)
 	}
 }
 
