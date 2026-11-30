@@ -343,11 +343,13 @@ func TestADamagedFileIsNotPublished(t *testing.T) {
 }
 
 // A member that publishes a version whose blob holds other content is
-// caught before that content is written anywhere.
+// caught before that content is written anywhere, and stops that one file
+// only: the others are written, and the state is saved.
 func TestAVersionWhoseBlobIsOtherContentIsRefused(t *testing.T) {
 	t.Parallel()
 	laptop, pc := stations(t)
 	laptop.write(t, notesPath, memoryText("2026-11-29T10:00:00Z", threeParagraphs))
+	laptop.write(t, laterPath, "- a note in a later project\n")
 	laptop.cycle(t)
 	s := openSession(t, laptop.Machine)
 	if err := s.readLogs(ctx); err != nil {
@@ -364,8 +366,70 @@ func TestAVersionWhoseBlobIsOtherContentIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.close()
-	if _, err := Cycle(ctx, pc.Machine, pc.tree, policy()); !errors.Is(err, ErrTampered) {
-		t.Errorf("a version whose blob is other content = %v, want ErrTampered", err)
+	r := pc.cycle(t)
+	if _, ok := pc.read(t, notesPath); ok {
+		t.Error("the PC wrote a file whose blob is not the content its version names")
+	}
+	if !slices.ContainsFunc(r.Notes, func(n string) bool { return strings.Contains(n, "is not the content of version") }) {
+		t.Errorf("the refused file is not reported: %v", r.Notes)
+	}
+	if _, ok := pc.read(t, laterPath); !ok {
+		t.Error("one bad blob stopped the other files too")
+	}
+}
+
+// laterPath sorts after notesPath, so it is reached after a bad notes.md.
+const laterPath = "C--src-acme-zeta/memory/later.md"
+
+// Found by the independent review: a file larger than the policy's blob
+// limit was published though no machine would open it, and every machine
+// that tried stopped for good, every other file with it. It is now refused
+// where it is, and the others go on.
+func TestAFileOverTheBlobLimitIsNotPublished(t *testing.T) {
+	t.Parallel()
+	laptop, pc := stations(t)
+	p := policy()
+	p.BlobLimit = 4 << 10
+	laptop.write(t, notesPath, memoryText("2026-11-29T10:00:00Z", strings.Repeat("A long line of notes.\n", 400)))
+	laptop.write(t, laterPath, "- a small note\n")
+	r, err := Cycle(ctx, laptop.Machine, laptop.tree, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Published != 1 || !slices.ContainsFunc(r.Notes, func(n string) bool { return strings.Contains(n, "would open") }) {
+		t.Errorf("the laptop published %d versions, notes %v; want the small one only and the large one reported", r.Published, r.Notes)
+	}
+	for i := range 2 {
+		if _, err := Cycle(ctx, pc.Machine, pc.tree, p); err != nil {
+			t.Fatalf("PC cycle %d: %v", i+1, err)
+		}
+	}
+	if _, ok := pc.read(t, laterPath); !ok {
+		t.Error("the small file never reached the PC")
+	}
+}
+
+// A blob broken on the remote, by a hostile remote or a file-sync tool that
+// copied half of it, stops its own file only.
+func TestABrokenBlobStopsOnlyItsFile(t *testing.T) {
+	t.Parallel()
+	l, p, root := pair(t)
+	laptop, pc := station{l, tree{t.TempDir()}}, station{p, tree{t.TempDir()}}
+	laptop.write(t, notesPath, memoryText("2026-11-29T10:00:00Z", threeParagraphs))
+	laptop.write(t, laterPath, "- a small note\n")
+	laptop.cycle(t)
+	s := openSession(t, laptop.Machine)
+	blob := s.graph.versions[s.graph.Heads(notesPath)[0]].Blob
+	s.close()
+	if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(blob)), []byte("half a blob"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := pc.cycle(t)
+	if _, ok := pc.read(t, notesPath); ok {
+		t.Error("the PC wrote a file from a broken blob")
+	}
+	if _, ok := pc.read(t, laterPath); !ok {
+		t.Errorf("a broken blob stopped the other files too: %+v", r)
 	}
 }
 
@@ -491,5 +555,54 @@ func TestAPolicyMustBeComplete(t *testing.T) {
 		if _, err := Cycle(ctx, laptop.Machine, laptop.tree, p); err == nil {
 			t.Errorf("%s: the cycle ran", name)
 		}
+	}
+}
+
+// Two edits each under the blob limit can merge into a file over it: the
+// merge is not published, since no machine would open it, and is reported.
+func TestAMergeOverTheBlobLimitIsNotPublished(t *testing.T) {
+	t.Parallel()
+	laptop, pc := stations(t)
+	p := policy()
+	p.BlobLimit = 6 << 10
+	laptop.write(t, notesPath, memoryText("2026-11-29T10:00:00Z", threeParagraphs))
+	if _, err := Cycle(ctx, laptop.Machine, laptop.tree, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Cycle(ctx, pc.Machine, pc.tree, p); err != nil {
+		t.Fatal(err)
+	}
+	laptop.write(t, notesPath, memoryText("2026-11-29T12:00:00Z", strings.Repeat("A laptop line of notes.\n", 160)+threeParagraphs))
+	pc.write(t, notesPath, memoryText("2026-11-29T11:00:00Z", threeParagraphs+strings.Repeat("A PC line of notes, other.\n", 160)))
+	if _, err := Cycle(ctx, laptop.Machine, laptop.tree, p); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Cycle(ctx, pc.Machine, pc.tree, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Merged) != 0 || !slices.ContainsFunc(r.Notes, func(n string) bool { return strings.Contains(n, "the merge is") }) {
+		t.Errorf("a merge over the limit: merged %v, notes %v", r.Merged, r.Notes)
+	}
+	if got, _ := pc.read(t, notesPath); !strings.Contains(got, "A PC line") || strings.Contains(got, "A laptop line") {
+		t.Error("the PC's file is not its own edit, left as it was")
+	}
+}
+
+// A folder that cannot be made here, as when a file stands where a
+// project's folder would be, stops that path only.
+func TestAFolderThatCannotBeMadeStopsOnlyItsPath(t *testing.T) {
+	t.Parallel()
+	laptop, pc := stations(t)
+	blocked := "C--src-blocked/memory/a.md"
+	laptop.write(t, blocked, "- a note\n")
+	laptop.write(t, laterPath, "- another note\n")
+	laptop.cycle(t)
+	if err := os.WriteFile(filepath.Join(pc.tree.projects, "C--src-blocked"), []byte("a file, not a folder"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := pc.cycle(t)
+	if _, ok := pc.read(t, laterPath); !ok {
+		t.Errorf("a path that cannot be written stopped the others: %+v", r)
 	}
 }

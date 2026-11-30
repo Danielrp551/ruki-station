@@ -60,6 +60,7 @@ func TestPathsThatCouldEscapeOrCannotBeStoredAreRefused(t *testing.T) {
 		"bad key/memory/notes.md",
 		"key.dot/memory/notes.md",
 		"C:/memory/notes.md",
+		"nul/memory/x.md", "CON/memory/x.md", "com1/memory/x.md", "lpt9/memory/x.md",
 	} {
 		if _, _, err := ParsePath(path); !errors.Is(err, ErrPath) {
 			t.Errorf("ParsePath(%q) = %v, want ErrPath", path, err)

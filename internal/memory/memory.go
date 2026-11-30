@@ -62,7 +62,7 @@ func ParsePath(path string) (key, name string, err error) {
 		return "", "", fmt.Errorf("%w: %q is not <project key>/memory/<name>", ErrPath, path)
 	}
 	key, name = parts[0], parts[2]
-	if len(key) > maxName || !projectKey.MatchString(key) {
+	if len(key) > maxName || !projectKey.MatchString(key) || reservedDevice.MatchString(key) {
 		return "", "", fmt.Errorf("%w: %q is not a project key", ErrPath, key)
 	}
 	if problem := nameProblem(name); problem != "" {

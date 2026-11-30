@@ -105,6 +105,19 @@ var ErrTooManyChanges = errors.New("reconcile: the cycle would change more files
 // a folder a file-sync tool copies it arrives after the record naming it.
 var errWaiting = errors.New("its content has not arrived yet")
 
+// errUnusable reports content that is on the remote but cannot be used: a
+// blob that does not open, holds more than the policy allows, or is not the
+// content its version names. It stops that one path, never the cycle: a
+// hostile remote, or a blob half copied by a file-sync tool, can withhold one
+// file, not every other.
+var errUnusable = errors.New("its content cannot be used")
+
+// pathOnly tells whether err concerns the content of one path alone, which
+// is noted and left for a later cycle while the others go on.
+func pathOnly(err error) bool {
+	return errors.Is(err, errWaiting) || errors.Is(err, errUnusable)
+}
+
 // Cycle runs one synchronization of tree: it reads what the other machines
 // published, publishes what changed here, merges what changed apart, and
 // writes the result here.
@@ -240,11 +253,11 @@ func (c *run) local(path string) error {
 		var previous []byte
 		if agreed != "" {
 			prev, deleted, err := c.content(context.Background(), agreed)
-			if err != nil && !errors.Is(err, errWaiting) {
+			if err != nil && !pathOnly(err) {
 				return err
 			}
 			if err != nil {
-				c.note(path, "the version agreed on last is not here to check the edit against; left for a later cycle")
+				c.note(path, "the version agreed on last cannot be read to check the edit against ("+err.Error()+"); left for a later cycle")
 				c.frozen[path] = true
 				return nil //nolint:nilerr // waiting content leaves this path for a later cycle; the others go on
 			}
@@ -256,6 +269,11 @@ func (c *run) local(path string) error {
 			c.note(path, "not published: "+err.Error())
 			c.frozen[path] = true
 			return nil //nolint:nilerr // a refused file is noted and left as it is; the others go on
+		}
+		if int64(len(f.Content)) > c.p.BlobLimit {
+			c.note(path, fmt.Sprintf("not published: it is %d bytes, more than the %d any machine would open", len(f.Content), c.p.BlobLimit))
+			c.frozen[path] = true
+			return nil
 		}
 		v = Version{Path: path, Content: name, Blob: ledger.BlobName(s.m.Identity.Machine, s.key, f.Content)}
 		c.cache[v.withParents(agreed).ID()] = f.Content
@@ -318,7 +336,10 @@ func (c *run) merge(path string) error {
 				}
 				if err == nil {
 					var m Merged
-					if m, err = mergeHeads(base, a, b, c.p.Rules); err == nil {
+					if m, err = mergeHeads(base, a, b, c.p.Rules); err == nil && int64(len(m.Content)) > c.p.BlobLimit {
+						err = fmt.Errorf("%w: the merge is %d bytes, more than the %d any machine would open", errUnusable, len(m.Content), c.p.BlobLimit)
+					}
+					if err == nil {
 						v := Version{Path: path, Parents: slices.Sorted(slices.Values([]string{acc, h}))}
 						if !m.Deleted {
 							v.Content = seal.Name(s.key, m.Content)
@@ -338,7 +359,7 @@ func (c *run) merge(path string) error {
 				}
 			}
 		}
-		if !errors.Is(err, errWaiting) && !errors.Is(err, merge.ErrBinary) {
+		if !pathOnly(err) && !errors.Is(err, merge.ErrBinary) {
 			return err
 		}
 		c.note(path, "not merged: "+err.Error())
@@ -469,7 +490,7 @@ func (c *run) write(ctx context.Context, path string) error {
 		return nil //nolint:nilerr // a path this machine cannot hold is noted; the others go on
 	}
 	content, deleted, err := c.content(ctx, head)
-	if errors.Is(err, errWaiting) {
+	if pathOnly(err) {
 		c.note(path, "not written: "+err.Error())
 		return nil
 	}
@@ -501,7 +522,8 @@ func (c *run) write(ctx context.Context, path string) error {
 		c.r.Removed = append(c.r.Removed, path)
 	case !deleted:
 		if err := os.MkdirAll(filepath.Dir(disk), 0o700); err != nil {
-			return fmt.Errorf("reconcile: %w", err)
+			c.note(path, "not written: "+err.Error())
+			return nil //nolint:nilerr // a folder that cannot be made here is noted; the others go on
 		}
 		if err := atomicfile.Replace(disk, content); err != nil {
 			c.note(path, "not written: "+err.Error())
@@ -540,10 +562,10 @@ func (c *run) content(ctx context.Context, id string) ([]byte, bool, error) {
 	}
 	data, err := ledger.OpenBlob(s.key, s.state.Epoch, v.Blob, sealed, c.p.BlobLimit)
 	if err != nil {
-		return nil, false, err
+		return nil, false, fmt.Errorf("%w: %w", errUnusable, err)
 	}
 	if seal.Name(s.key, data) != v.Content {
-		return nil, false, fmt.Errorf("%w: blob %s is not the content of version %s", ErrTampered, v.Blob, short(id))
+		return nil, false, fmt.Errorf("%w: %w: blob %s is not the content of version %s", errUnusable, ErrTampered, v.Blob, short(id))
 	}
 	if err := s.objects().put(data); err != nil {
 		return nil, false, err
