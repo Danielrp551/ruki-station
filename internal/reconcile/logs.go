@@ -1,0 +1,161 @@
+package reconcile
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"slices"
+
+	"github.com/Danielrp551/ruki-station/internal/ledger"
+	"github.com/Danielrp551/ruki-station/internal/remote"
+)
+
+// ErrTampered reports a remote whose logs are not what their writers wrote,
+// or not what this machine read from them before: a record altered, a log
+// rolled back below where it was read, or forked. Nothing is acted on.
+var ErrTampered = errors.New("reconcile: the remote's logs are not what their writers wrote")
+
+// changeBody is the body of a change record, before it is sealed.
+type changeBody struct {
+	Versions []Version `json:"versions"`
+}
+
+// readLogs reads every trusted member's log past where it was last read,
+// this machine's own included: a record a stopped cycle left published is
+// learned of instead of written twice. Members enrolled in what it reads are
+// trusted from then on, and their logs read too.
+//
+// Each record must be signed by its log's machine, name the one before it,
+// and be of the epoch this machine knows; the record last read must still be
+// there, unchanged. Anything else stops the reading with ErrTampered.
+func (s *session) readLogs(ctx context.Context) error {
+	for grew := true; grew; {
+		grew = false
+		for _, machine := range slices.Sorted(maps.Keys(s.state.Members)) {
+			before := len(s.state.Members)
+			if err := s.readLog(ctx, machine); err != nil {
+				return err
+			}
+			if len(s.state.Members) != before {
+				grew = true
+			}
+		}
+	}
+	s.read = true
+	return nil
+}
+
+func (s *session) readLog(ctx context.Context, machine string) error {
+	keys := s.state.Members[machine]
+	pos := s.state.Logs[machine]
+	if pos.Seq > 0 {
+		object, err := s.m.Remote.Get(ctx, ledger.Name(machine, pos.Seq))
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return fmt.Errorf("%w: record %d of %s, read before, is gone", ErrTampered, pos.Seq, machine)
+		case err != nil:
+			return err
+		case ledger.Digest(object) != pos.digest():
+			return fmt.Errorf("%w: record %d of %s, read before, has changed", ErrTampered, pos.Seq, machine)
+		}
+	}
+	for seq := pos.Seq + 1; ; seq++ {
+		object, err := s.m.Remote.Get(ctx, ledger.Name(machine, seq))
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		r, err := ledger.Open(object, machine, seq, keys.Signing)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrTampered, err)
+		}
+		if r.Prev != pos.digest() {
+			return fmt.Errorf("%w: record %d of %s does not follow the one before it", ErrTampered, seq, machine)
+		}
+		if r.Epoch != s.state.Epoch {
+			return fmt.Errorf("reconcile: record %d of %s is of epoch %d, and this machine knows only %d", seq, machine, r.Epoch, s.state.Epoch)
+		}
+		if err := s.apply(r); err != nil {
+			return err
+		}
+		pos = newPosition(seq, ledger.Digest(object))
+		s.state.Logs[machine] = pos
+	}
+}
+
+// apply takes in what one record says.
+func (s *session) apply(r ledger.Record) error {
+	switch r.Kind {
+	case ledger.Genesis:
+		if r.Seq != 1 {
+			return fmt.Errorf("%w: %s has a genesis at %d", ErrTampered, r.Machine, r.Seq)
+		}
+	case ledger.Enroll:
+		var e enrollment
+		if err := json.Unmarshal(r.Body, &e); err != nil {
+			return fmt.Errorf("%w: enroll record %d of %s does not read", ErrTampered, r.Seq, r.Machine)
+		}
+		if _, err := e.Member.fingerprint(); err != nil || !machineName.MatchString(e.Member.Machine) {
+			return fmt.Errorf("%w: enroll record %d of %s holds no valid machine", ErrTampered, r.Seq, r.Machine)
+		}
+		known, ok := s.state.Members[e.Member.Machine]
+		switch {
+		case !ok:
+			s.state.Members[e.Member.Machine] = e.Member
+		case known.Recipient != e.Member.Recipient || !bytes.Equal(known.Signing, e.Member.Signing):
+			return fmt.Errorf("%w: %s enrolled machine %s with keys other than it has", ErrTampered, r.Machine, e.Member.Machine)
+		}
+	case ledger.Change:
+		plain, err := ledger.OpenBody(s.key, r)
+		if err != nil {
+			return fmt.Errorf("%w: the body of record %d of %s does not open: %w", ErrTampered, r.Seq, r.Machine, err)
+		}
+		var body changeBody
+		if err := json.Unmarshal(plain, &body); err != nil {
+			return fmt.Errorf("%w: the body of record %d of %s does not read", ErrTampered, r.Seq, r.Machine)
+		}
+		for _, v := range body.Versions {
+			if _, err := s.graph.Add(v); err != nil {
+				return fmt.Errorf("%w: record %d of %s: %w", ErrTampered, r.Seq, r.Machine, err)
+			}
+		}
+	}
+	return nil
+}
+
+// ErrCopied reports a place in this machine's log already taken by other
+// bytes: another machine writes with this machine's identity, or this
+// machine's state was restored from an older copy. Nothing more is written.
+var ErrCopied = errors.New("reconcile: this machine's log already has other records where it would write; is its identity on two machines, or its state restored from a backup?")
+
+// append adds a record to this machine's log, after the last one it read.
+func (s *session) append(ctx context.Context, kind ledger.Kind, body []byte) error {
+	if !s.read {
+		return errors.New("reconcile: appending before reading the logs")
+	}
+	me := s.m.Identity.Machine
+	pos := s.state.Logs[me]
+	r := ledger.Record{Machine: me, Seq: pos.Seq + 1, Prev: pos.digest(), Epoch: s.state.Epoch, Kind: kind, Body: body}
+	if kind == ledger.Change {
+		r.Body = ledger.SealBody(s.key, r, body)
+	}
+	object, err := ledger.Sign(r, s.m.Identity.Signing)
+	if err != nil {
+		return err
+	}
+	err = remote.Store(ctx, s.m.Remote, ledger.Name(me, r.Seq), object)
+	if errors.Is(err, remote.ErrConflict) {
+		return fmt.Errorf("%w (%s)", ErrCopied, ledger.Name(me, r.Seq))
+	}
+	if err != nil {
+		return err
+	}
+	s.state.Logs[me] = newPosition(r.Seq, ledger.Digest(object))
+	return nil
+}

@@ -1,0 +1,126 @@
+package reconcile
+
+import (
+	"bytes"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+
+	"github.com/Danielrp551/ruki-station/internal/atomicfile"
+)
+
+// stateFormat is the version of the local state file. A reader refuses any
+// other.
+const stateFormat = 1
+
+// state is what one machine keeps about one remote, in its state folder. It
+// is written whole, with a temporary file and a rename, only once a cycle
+// has published everything it means to, so a cycle stopped at any point
+// leaves the state of the last one that finished.
+type state struct {
+	Format  int    `json:"format"`
+	Machine string `json:"machine"`
+	Epoch   uint64 `json:"epoch"`
+	// Wrap is the epoch key wrapped for this machine, as its enrollment
+	// carried it. It is opened with the identity each run, never stored open.
+	Wrap []byte `json:"wrap"`
+	// Members are the machines whose logs this one trusts.
+	Members map[string]memberKeys `json:"members"`
+	// Logs is how far each member's log has been read.
+	Logs map[string]position `json:"logs"`
+	// Versions are every version learned of, waiting ones included.
+	Versions []Version `json:"versions"`
+	// Local is, for each path, the version this machine's disk holds.
+	Local map[string]string `json:"local"`
+}
+
+// memberKeys are a member's public keys.
+type memberKeys struct {
+	Machine   string `json:"machine"`
+	Recipient string `json:"recipient"`
+	Signing   []byte `json:"signing"`
+}
+
+// position is how far a log has been read: the last record read and its
+// digest, which the next record must name and which must still be there.
+type position struct {
+	Seq    uint64 `json:"seq"`
+	Digest string `json:"digest"`
+}
+
+func (p position) digest() [32]byte {
+	var d [32]byte
+	b, err := hex.DecodeString(p.Digest)
+	if err == nil && len(b) == len(d) {
+		copy(d[:], b)
+	}
+	return d
+}
+
+func newPosition(seq uint64, digest [32]byte) position {
+	return position{Seq: seq, Digest: hex.EncodeToString(digest[:])}
+}
+
+const (
+	stateFile   = "state.json"
+	lockFile    = "lock"
+	machineForm = `^[0-9a-f]{32}$`
+)
+
+var machineName = regexp.MustCompile(machineForm)
+
+// errNoState reports a state folder no machine has set up for a remote.
+var errNoState = errors.New("reconcile: this machine has not joined the remote: run init or join first")
+
+func loadState(dir, machine string) (*state, error) {
+	data, err := atomicfile.ReadFile(filepath.Join(dir, stateFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, errNoState
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reconcile: %w", err)
+	}
+	var s state
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&s); err != nil {
+		return nil, fmt.Errorf("reconcile: the state in %s does not read: %w", dir, err)
+	}
+	switch {
+	case s.Format != stateFormat:
+		return nil, fmt.Errorf("reconcile: the state in %s is in format %d, and this program knows %d", dir, s.Format, stateFormat)
+	case s.Machine != machine:
+		return nil, fmt.Errorf("reconcile: the state in %s belongs to machine %s, not to this machine's identity %s", dir, s.Machine, machine)
+	}
+	if s.Members == nil {
+		s.Members = map[string]memberKeys{}
+	}
+	if s.Logs == nil {
+		s.Logs = map[string]position{}
+	}
+	if s.Local == nil {
+		s.Local = map[string]string{}
+	}
+	return &s, nil
+}
+
+func (s *state) save(dir string) error {
+	data, err := json.MarshalIndent(s, "", " ")
+	if err != nil {
+		return fmt.Errorf("reconcile: %w", err)
+	}
+	if err := atomicfile.Replace(filepath.Join(dir, stateFile), append(data, '\n')); err != nil {
+		return fmt.Errorf("reconcile: saving the state: %w", err)
+	}
+	return nil
+}
+
+func stateExists(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, stateFile))
+	return err == nil
+}

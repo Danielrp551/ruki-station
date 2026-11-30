@@ -17,16 +17,16 @@ import (
 // parents, one for an edit, two for a merge, none for the first.
 type Version struct {
 	// Path is the file, relative to what is synchronized, with "/".
-	Path string
+	Path string `json:"path"`
 	// Parents are the ids of the versions this one came from, sorted.
-	Parents []string
+	Parents []string `json:"parents,omitempty"`
 	// Content is the keyed name of the file's content, or "" when this
 	// version deletes the file.
-	Content string
+	Content string `json:"content,omitempty"`
 	// Blob is where the content is stored on the remote, "" for a deletion.
 	// It is not part of the id: two machines that make the same version
 	// store its content under their own names, and either serves.
-	Blob string
+	Blob string `json:"blob,omitempty"`
 }
 
 // ID returns the version's id: a digest of its path, parents and content.
@@ -151,6 +151,15 @@ func (g *Graph) Waiting() []Version {
 	out := make([]Version, len(ids))
 	for i, id := range ids {
 		out[i] = g.waiting[id]
+	}
+	return out
+}
+
+// all returns every version in the graph, sorted by id.
+func (g *Graph) all() []Version {
+	out := make([]Version, 0, len(g.versions))
+	for _, id := range slices.Sorted(maps.Keys(g.versions)) {
+		out = append(out, g.versions[id])
 	}
 	return out
 }
