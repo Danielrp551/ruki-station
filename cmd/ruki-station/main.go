@@ -99,6 +99,13 @@ func fail(stderr io.Writer, err error) int {
 	return 1
 }
 
+// usageFail reports a command line that names something wrongly, as a usage
+// error does: exit status 2.
+func usageFail(stderr io.Writer, err error) int {
+	fmt.Fprintln(stderr, "ruki-station:", err)
+	return 2
+}
+
 func stateDir() (string, error) {
 	if dir := os.Getenv("RUKI_STATION_HOME"); dir != "" {
 		return filepath.Join(dir, "migrations"), nil

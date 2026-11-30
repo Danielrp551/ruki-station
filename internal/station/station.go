@@ -30,14 +30,81 @@ type Station struct {
 func (s Station) identityPath() string { return filepath.Join(s.Home, "identity.json") }
 func (s Station) syncDir() string      { return filepath.Join(s.Home, "sync") }
 func (s Station) configPath() string   { return filepath.Join(s.syncDir(), "remote.json") }
+func (s Station) secretPath() string   { return filepath.Join(s.syncDir(), "remote-secret.json") }
 func (s Station) stateDir() string     { return filepath.Join(s.syncDir(), "state") }
 
-// configFormat is the version of remote.json. A reader refuses any other.
-const configFormat = 1
+// The versions of remote.json: a folder is written as it always was, so a
+// machine can go back to a version that knows folders only; a bucket is
+// written in a format such a version refuses rather than misreads. A reader
+// refuses any other.
+const (
+	configFormat   = 1
+	configFormatS3 = 2
+)
+
+// secretPurpose is what the bucket's secret is kept for (identity.SaveSecret).
+const secretPurpose = "remote"
 
 type config struct {
-	Format int    `json:"format"`
-	Folder string `json:"folder"`
+	Format int              `json:"format"`
+	Folder string           `json:"folder,omitempty"`
+	S3     *remote.S3Config `json:"s3,omitempty"`
+}
+
+// Where is a remote as the person names it: a folder every machine reaches,
+// or a bucket of a service that speaks the S3 protocol, with the secret of
+// the access key that reaches it.
+type Where struct {
+	Folder string
+	S3     *remote.S3Config
+	// secret is behind a pointer, and unexported, so that printing a Where
+	// never shows it. It is kept apart from remote.json, sealed.
+	secret *string
+}
+
+// Folder is the remote kept in the folder at path.
+func Folder(path string) Where { return Where{Folder: path} }
+
+// Bucket is the remote kept in the bucket c names, reached with secret; an
+// empty secret is the one this machine keeps already.
+func Bucket(c remote.S3Config, secret string) Where { return Where{S3: &c, secret: &secret} }
+
+func (w Where) String() string {
+	if w.S3 != nil {
+		return w.S3.String()
+	}
+	return w.Folder
+}
+
+func (w Where) secretGiven() string {
+	if w.secret == nil {
+		return ""
+	}
+	return *w.secret
+}
+
+// config returns what remote.json holds for w.
+func (w Where) config() (config, error) {
+	switch {
+	case w.S3 != nil && w.Folder == "":
+		return config{Format: configFormatS3, S3: w.S3}, nil
+	case w.S3 == nil && w.Folder != "":
+		if !filepath.IsAbs(w.Folder) {
+			return config{}, fmt.Errorf("station: the remote must be an absolute path, got %q", w.Folder)
+		}
+		return config{Format: configFormat, Folder: filepath.Clean(w.Folder)}, nil
+	}
+	return config{}, errors.New("station: a remote is a folder or a bucket")
+}
+
+func (c config) where() Where { return Where{Folder: c.Folder, S3: c.S3} }
+
+// same reports whether two records name one remote.
+func (c config) same(o config) bool {
+	if c.Format != o.Format || c.Folder != o.Folder || (c.S3 == nil) != (o.S3 == nil) {
+		return false
+	}
+	return c.S3 == nil || *c.S3 == *o.S3
 }
 
 // ErrNotSetUp reports a machine that has not run init or request.
@@ -59,47 +126,71 @@ func (s Station) identity(create bool) (*identity.Identity, error) {
 	return identity.Create(s.identityPath())
 }
 
-// remoteFolder returns the folder of the remote this machine uses.
-func (s Station) remoteFolder() (string, error) {
+// recorded returns the remote this machine uses, as remote.json records it.
+func (s Station) recorded() (config, error) {
 	data, err := atomicfile.ReadFile(s.configPath())
 	if errors.Is(err, fs.ErrNotExist) {
-		return "", ErrNotSetUp
+		return config{}, ErrNotSetUp
 	}
 	if err != nil {
-		return "", fmt.Errorf("station: %w", err)
+		return config{}, fmt.Errorf("station: %w", err)
 	}
 	var c config
-	if err := json.Unmarshal(data, &c); err != nil || c.Format != configFormat || c.Folder == "" {
-		return "", fmt.Errorf("station: %s is not a remote this program knows how to read", s.configPath())
+	err = json.Unmarshal(data, &c)
+	folder := c.Format == configFormat && c.Folder != "" && c.S3 == nil
+	bucket := c.Format == configFormatS3 && c.S3 != nil && c.Folder == ""
+	if err != nil || (!folder && !bucket) {
+		return config{}, fmt.Errorf("station: %s is not a remote this program knows how to read", s.configPath())
 	}
-	return c.Folder, nil
+	return c, nil
 }
 
-// useRemote runs do with folder as this machine's remote, and keeps it as
-// the machine's remote. A machine keeps one remote: naming another is
-// refused, not done silently.
+// open opens the remote c records; a bucket with secret, or with the secret
+// this machine keeps when secret is empty.
+func (s Station) open(c config, secret string) (remote.Remote, error) {
+	if c.S3 == nil {
+		return remote.OpenFolder(c.Folder)
+	}
+	if secret == "" {
+		kept, err := identity.LoadSecret(s.secretPath(), secretPurpose)
+		if err != nil {
+			return nil, fmt.Errorf("station: the secret of the bucket's access key: %w", err)
+		}
+		secret = string(kept)
+	}
+	return remote.OpenS3(*c.S3, secret, nil)
+}
+
+// useRemote runs do with w as this machine's remote, and keeps it as the
+// machine's remote. A machine keeps one remote: naming another is refused,
+// not done silently.
 //
 // Found by the independent review: the folder was recorded before anything
 // checked it, so a typo, or a share out of reach, bound the machine to it,
-// and the right folder was refused from then on. The folder is now opened
-// first, and checked by check when given; and if do fails, a folder that was
+// and the right folder was refused from then on. The remote is now opened
+// first, and checked by check when given; and if do fails, a remote that was
 // not this machine's remote before is not kept. It is recorded before do
-// runs, so a command stopped midway is finished by running it again.
-func (s Station) useRemote(ctx context.Context, id *identity.Identity, folder string, check func(context.Context, remote.Remote) error, do func(reconcile.Machine) error) error {
-	if !filepath.IsAbs(folder) {
-		return fmt.Errorf("station: the remote must be an absolute path, got %q", folder)
+// runs, so a command stopped midway is finished by running it again. A
+// bucket's secret, given again, replaces the one kept.
+func (s Station) useRemote(ctx context.Context, id *identity.Identity, w Where, check func(context.Context, remote.Remote) error, do func(reconcile.Machine) error) error {
+	want, err := w.config()
+	if err != nil {
+		return err
 	}
-	folder = filepath.Clean(folder)
 	kept := false
-	switch current, err := s.remoteFolder(); {
-	case err == nil && current == folder:
+	switch current, err := s.recorded(); {
+	case err == nil && current.same(want):
 		kept = true
 	case err == nil:
-		return fmt.Errorf("station: this machine already synchronizes through %s", current)
+		return fmt.Errorf("station: this machine already synchronizes through %s", current.where())
 	case !errors.Is(err, ErrNotSetUp):
 		return err
 	}
-	r, err := remote.OpenFolder(folder)
+	secret := w.secretGiven()
+	if want.S3 != nil && secret == "" && !kept {
+		return errors.New("station: the secret of the bucket's access key is needed")
+	}
+	r, err := s.open(want, secret)
 	if err != nil {
 		return err
 	}
@@ -110,19 +201,24 @@ func (s Station) useRemote(ctx context.Context, id *identity.Identity, folder st
 	}
 	m := reconcile.Machine{Remote: r, Identity: id, State: s.stateDir()}
 	// Suspected by the second independent review: with the record of the
-	// remote lost and the state kept, another folder would be recorded, and
+	// remote lost and the state kept, another remote would be recorded, and
 	// one remote's state used with another. Only the remote the state is of
 	// may be recorded again.
 	if !kept && reconcile.Joined(s.stateDir()) {
 		if err := reconcile.StateMatches(ctx, m); err != nil {
-			return fmt.Errorf("station: this machine keeps a state for a remote, and %s is not that remote: %w", folder, err)
+			return fmt.Errorf("station: this machine keeps a state for a remote, and %s is not that remote: %w", w, err)
+		}
+	}
+	if err := os.MkdirAll(s.syncDir(), 0o700); err != nil {
+		return fmt.Errorf("station: %w", err)
+	}
+	if want.S3 != nil && secret != "" {
+		if err := identity.SaveSecret(s.secretPath(), secretPurpose, []byte(secret)); err != nil {
+			return err
 		}
 	}
 	if !kept {
-		if err := os.MkdirAll(s.syncDir(), 0o700); err != nil {
-			return fmt.Errorf("station: %w", err)
-		}
-		data, err := json.MarshalIndent(config{Format: configFormat, Folder: folder}, "", "  ")
+		data, err := json.MarshalIndent(want, "", "  ")
 		if err != nil {
 			return fmt.Errorf("station: %w", err)
 		}
@@ -131,51 +227,55 @@ func (s Station) useRemote(ctx context.Context, id *identity.Identity, folder st
 		}
 	}
 	err = do(m)
-	// A state made meanwhile, as by another init through the same folder
+	// A state made meanwhile, as by another init through the same remote
 	// that won the race, keeps the record: the machine is set up.
 	if err != nil && !kept && !reconcile.Joined(s.stateDir()) {
-		if rmErr := os.Remove(s.configPath()); rmErr != nil {
-			return errors.Join(err, fmt.Errorf("station: %s was not taken back: %w", s.configPath(), rmErr))
+		undo := []error{err}
+		for _, path := range []string{s.configPath(), s.secretPath()} {
+			if rmErr := os.Remove(path); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {
+				undo = append(undo, fmt.Errorf("station: %s was not taken back: %w", path, rmErr))
+			}
 		}
+		return errors.Join(undo...)
 	}
 	return err
 }
 
 // machine returns this machine as reconcile sees it.
 func (s Station) machine(id *identity.Identity) (reconcile.Machine, error) {
-	folder, err := s.remoteFolder()
+	c, err := s.recorded()
 	if err != nil {
 		return reconcile.Machine{}, err
 	}
-	r, err := remote.OpenFolder(folder)
+	r, err := s.open(c, "")
 	if err != nil {
 		return reconcile.Machine{}, err
 	}
 	return reconcile.Machine{Remote: r, Identity: id, State: s.stateDir()}, nil
 }
 
-// Init makes folder a remote, with this machine as its first member, and
+// Init makes w a remote, with this machine as its first member, and
 // returns this machine's fingerprint.
-func (s Station) Init(ctx context.Context, folder string) (string, error) {
+func (s Station) Init(ctx context.Context, w Where) (string, error) {
 	id, err := s.identity(true)
 	if err != nil {
 		return "", err
 	}
-	if err := s.useRemote(ctx, id, folder, nil, func(m reconcile.Machine) error { return reconcile.Init(ctx, m) }); err != nil {
+	if err := s.useRemote(ctx, id, w, nil, func(m reconcile.Machine) error { return reconcile.Init(ctx, m) }); err != nil {
 		return "", err
 	}
 	return id.Public().Fingerprint(), nil
 }
 
-// Request asks to let this machine into the remote in folder, and returns
-// its id and fingerprint, for the person to read here and type on a member.
-func (s Station) Request(ctx context.Context, folder string) (machine, fingerprint string, err error) {
+// Request asks to let this machine into the remote w, and returns its id
+// and fingerprint, for the person to read here and type on a member.
+func (s Station) Request(ctx context.Context, w Where) (machine, fingerprint string, err error) {
 	id, err := s.identity(true)
 	if err != nil {
 		return "", "", err
 	}
 	var fp string
-	err = s.useRemote(ctx, id, folder, reconcile.CheckMade, func(m reconcile.Machine) error {
+	err = s.useRemote(ctx, id, w, reconcile.CheckMade, func(m reconcile.Machine) error {
 		fp, err = reconcile.Request(ctx, m)
 		return err
 	})
@@ -260,7 +360,7 @@ func (s Station) Status() (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	folder, err := s.remoteFolder()
+	c, err := s.recorded()
 	if err != nil {
 		return Status{}, err
 	}
@@ -268,7 +368,7 @@ func (s Station) Status() (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	return Status{Status: st, Remote: folder}, nil
+	return Status{Status: st, Remote: c.where().String()}, nil
 }
 
 // Policy is what a cycle may do unattended, as the person sets it.

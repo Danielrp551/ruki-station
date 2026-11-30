@@ -67,11 +67,11 @@ func joined(t *testing.T) (laptop, pc Station, remote string) {
 	t.Helper()
 	remote = t.TempDir()
 	laptop, pc = machineAt(t), machineAt(t)
-	laptopFP, err := laptop.Init(ctx, remote)
+	laptopFP, err := laptop.Init(ctx, Folder(remote))
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, pcFP, err := pc.Request(ctx, remote)
+	id, pcFP, err := pc.Request(ctx, Folder(remote))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,23 +129,23 @@ func TestAMachineKeepsItsIdentityAndItsRemote(t *testing.T) {
 	t.Parallel()
 	remote, other := t.TempDir(), t.TempDir()
 	for _, r := range []string{remote, other} {
-		if _, err := machineAt(t).Init(ctx, r); err != nil {
+		if _, err := machineAt(t).Init(ctx, Folder(r)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	s := machineAt(t)
-	id1, fp1, err := s.Request(ctx, remote)
+	id1, fp1, err := s.Request(ctx, Folder(remote))
 	if err != nil {
 		t.Fatal(err)
 	}
-	id2, fp2, err := s.Request(ctx, remote)
+	id2, fp2, err := s.Request(ctx, Folder(remote))
 	if err != nil || id1 != id2 || fp1 != fp2 {
 		t.Errorf("a second request is another machine: %s %s, %s %s (%v)", id1, fp1, id2, fp2, err)
 	}
-	if _, _, err := s.Request(ctx, other); err == nil || !strings.Contains(err.Error(), "already synchronizes") {
+	if _, _, err := s.Request(ctx, Folder(other)); err == nil || !strings.Contains(err.Error(), "already synchronizes") {
 		t.Errorf("a request through another remote = %v", err)
 	}
-	if _, _, err := s.Request(ctx, "relative"); err == nil {
+	if _, _, err := s.Request(ctx, Folder("relative")); err == nil {
 		t.Error("a relative remote was accepted")
 	}
 }
@@ -159,7 +159,7 @@ func TestAMachineKeepsItsIdentityAndItsRemote(t *testing.T) {
 func TestAFolderThatFailsIsNotKept(t *testing.T) {
 	t.Parallel()
 	real := t.TempDir()
-	if _, err := machineAt(t).Init(ctx, real); err != nil {
+	if _, err := machineAt(t).Init(ctx, Folder(real)); err != nil {
 		t.Fatal(err)
 	}
 	typo := filepath.Join(t.TempDir(), "kuov")
@@ -170,7 +170,7 @@ func TestAFolderThatFailsIsNotKept(t *testing.T) {
 	}
 	s := machineAt(t)
 	for name, folder := range map[string]string{"missing": typo, "not a remote": empty, "another format": newer} {
-		_, _, err := s.Request(ctx, folder)
+		_, _, err := s.Request(ctx, Folder(folder))
 		if err == nil {
 			t.Fatalf("a request through a folder %s succeeded", name)
 		}
@@ -184,27 +184,27 @@ func TestAFolderThatFailsIsNotKept(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(s.Home, "sync", "remote.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a failed request left the remote recorded: %v", err)
 	}
-	if _, _, err := s.Request(ctx, real); err != nil {
+	if _, _, err := s.Request(ctx, Folder(real)); err != nil {
 		t.Errorf("after failed requests, the right remote is refused: %v", err)
 	}
 
 	i := machineAt(t)
-	if _, err := i.Init(ctx, typo); err == nil {
+	if _, err := i.Init(ctx, Folder(typo)); err == nil {
 		t.Fatal("init through a folder that does not exist succeeded")
 	}
 	if _, err := os.Stat(typo); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("init made the folder that did not exist: %v", err)
 	}
-	if _, _, err := i.Request(ctx, real); err != nil {
+	if _, _, err := i.Request(ctx, Folder(real)); err != nil {
 		t.Errorf("after a failed init, a request through the right remote = %v", err)
 	}
 	// A remote already made by another machine is joined, not made again;
 	// the folder of the failed init is not kept, and another may be made.
 	j := machineAt(t)
-	if _, err := j.Init(ctx, real); err == nil || !strings.Contains(err.Error(), "join it instead") {
+	if _, err := j.Init(ctx, Folder(real)); err == nil || !strings.Contains(err.Error(), "join it instead") {
 		t.Errorf("init over another machine's remote = %v", err)
 	}
-	if _, err := j.Init(ctx, t.TempDir()); err != nil {
+	if _, err := j.Init(ctx, Folder(t.TempDir())); err != nil {
 		t.Errorf("after a failed init, init through another folder = %v", err)
 	}
 }
@@ -220,8 +220,9 @@ func TestTheRemoteIsRecordedBeforeTheCommandRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	recorded := ""
-	err = s.useRemote(ctx, id, folder, nil, func(reconcile.Machine) error {
-		recorded, _ = s.remoteFolder()
+	err = s.useRemote(ctx, id, Folder(folder), nil, func(reconcile.Machine) error {
+		c, _ := s.recorded()
+		recorded = c.Folder
 		return nil
 	})
 	if err != nil || recorded != filepath.Clean(folder) {
@@ -640,22 +641,22 @@ func TestARequestWaitsForTheRemoteToBeMade(t *testing.T) {
 		t.Fatal(err)
 	}
 	other := machineAt(t)
-	if _, _, err := other.Request(ctx, folder); !errors.Is(err, reconcile.ErrNotARemote) {
+	if _, _, err := other.Request(ctx, Folder(folder)); !errors.Is(err, reconcile.ErrNotARemote) {
 		t.Fatalf("a request through a remote with no genesis = %v, want ErrNotARemote", err)
 	}
 	// Nor is any file where a genesis would be one.
 	planted := filepath.Join(folder, "logs", strings.Repeat("ab", 16), "000000000001")
 	writeAt(t, planted, "not a record")
-	if _, _, err := other.Request(ctx, folder); !errors.Is(err, reconcile.ErrNotARemote) {
+	if _, _, err := other.Request(ctx, Folder(folder)); !errors.Is(err, reconcile.ErrNotARemote) {
 		t.Fatalf("a request through a remote with a planted genesis = %v, want ErrNotARemote", err)
 	}
 	if err := os.RemoveAll(filepath.Join(folder, "logs")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := machineAt(t).Init(ctx, folder); err != nil {
+	if _, err := machineAt(t).Init(ctx, Folder(folder)); err != nil {
 		t.Fatalf("the stopped init, run again = %v", err)
 	}
-	if _, _, err := other.Request(ctx, folder); err != nil {
+	if _, _, err := other.Request(ctx, Folder(folder)); err != nil {
 		t.Errorf("a request through the remote made = %v", err)
 	}
 }
@@ -669,14 +670,14 @@ func TestAStateIsUsedOnlyWithItsRemote(t *testing.T) {
 	t.Parallel()
 	laptop, _, remote := joined(t)
 	other := t.TempDir()
-	if _, err := machineAt(t).Init(ctx, other); err != nil {
+	if _, err := machineAt(t).Init(ctx, Folder(other)); err != nil {
 		t.Fatal(err)
 	}
 	record := filepath.Join(laptop.Home, "sync", "remote.json")
 	if err := os.Remove(record); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := laptop.Request(ctx, other); err == nil || !strings.Contains(err.Error(), "is not that remote") {
+	if _, _, err := laptop.Request(ctx, Folder(other)); err == nil || !strings.Contains(err.Error(), "is not that remote") {
 		t.Errorf("a request through another remote with the state kept = %v", err)
 	}
 	// Another remote holding other bytes where the state's records are.
@@ -693,7 +694,7 @@ func TestAStateIsUsedOnlyWithItsRemote(t *testing.T) {
 			writeAt(t, filepath.Join(other, "logs", e.Name(), r.Name()), "other bytes")
 		}
 	}
-	if _, _, err := laptop.Request(ctx, other); err == nil || !strings.Contains(err.Error(), "is not that remote") {
+	if _, _, err := laptop.Request(ctx, Folder(other)); err == nil || !strings.Contains(err.Error(), "is not that remote") {
 		t.Errorf("a request through a remote with other records under the same names = %v", err)
 	}
 	if _, err := os.Stat(record); !errors.Is(err, os.ErrNotExist) {
@@ -704,11 +705,11 @@ func TestAStateIsUsedOnlyWithItsRemote(t *testing.T) {
 		t.Fatal(err)
 	}
 	failed := errors.New("failed")
-	if err := laptop.useRemote(ctx, id, remote, nil, func(reconcile.Machine) error { return failed }); !errors.Is(err, failed) {
+	if err := laptop.useRemote(ctx, id, Folder(remote), nil, func(reconcile.Machine) error { return failed }); !errors.Is(err, failed) {
 		t.Fatalf("useRemote = %v", err)
 	}
-	if got, err := laptop.remoteFolder(); err != nil || got != filepath.Clean(remote) {
-		t.Errorf("after a failed command with a state there, the remote recorded is %q, %v", got, err)
+	if got, err := laptop.recorded(); err != nil || got.Folder != filepath.Clean(remote) {
+		t.Errorf("after a failed command with a state there, the remote recorded is %q, %v", got.Folder, err)
 	}
 	writeMemory(t, laptop, "C--src-a", "a.md", "- note\n")
 	if r, err := laptop.Sync(ctx, DefaultPolicy(), false); err != nil || r.Published != 1 {

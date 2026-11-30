@@ -24,17 +24,24 @@ var syncUsage = func() string {
 
 const syncHelp = `
 Synchronization keeps Claude Code's memory the same on every machine,
-through a remote: a folder every machine can reach, such as a network share.
+through a remote: a folder every machine can reach, such as a network share,
+or a bucket of a service that speaks the S3 protocol, such as Cloudflare R2.
 What is stored there is encrypted; a machine is let in only by a person
 comparing fingerprints on both screens.
 
-  ruki-station init    --remote <folder>     on the first machine
-  ruki-station request --remote <folder>     on each other machine: shows its fingerprint
+  ruki-station init    --remote <remote>     on the first machine
+  ruki-station request --remote <remote>     on each other machine: shows its fingerprint
   ruki-station enroll                        on a machine already in: lists the machines asking
   ruki-station enroll <machine> --fingerprint <fingerprint read on that machine's screen>
   ruki-station join --fingerprint <fingerprint read on the enrolling machine's screen>
   ruki-station sync [--dry-run | --every <duration>] [--log <file>] [--verbose] [policy flags]
   ruki-station status
+
+A remote is --remote <folder>, or --remote s3://<bucket>[/<prefix>/] with
+--endpoint <https://...> and --key-id <id>, the id of this machine's own
+access key; its secret is asked for and not shown, or read from the first
+line of the input when that is not a terminal, and is kept on this machine
+alone, sealed.
 
 sync --dry-run shows what a cycle would do and changes nothing. sync --log
 appends to the file what each cycle did, when it did anything, failed, or
@@ -64,42 +71,64 @@ func newStation() (station.Station, error) {
 func syncInit(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	folder := fs.String("remote", "", "the folder to make a remote")
-	if err := fs.Parse(args); err != nil || *folder == "" || fs.NArg() != 0 {
-		fmt.Fprint(stderr, "usage: ruki-station init --remote <folder>\n")
+	ra := addRemoteFlags(fs)
+	if err := fs.Parse(args); err != nil || *ra.remote == "" || fs.NArg() != 0 {
+		fmt.Fprint(stderr, "usage: ruki-station init "+remoteUsage+"\n")
 		return 2
+	}
+	w, err := ra.where(stderr)
+	if err != nil {
+		return usageFail(stderr, err)
 	}
 	st, err := newStation()
 	if err != nil {
 		return fail(stderr, err)
 	}
-	fp, err := st.Init(context.Background(), *folder)
+	fp, err := st.Init(context.Background(), w)
 	if err != nil {
 		return fail(stderr, err)
 	}
-	fmt.Fprintf(stdout, "This machine is the first member of the remote in %s.\n", *folder)
+	fmt.Fprintf(stdout, "This machine is the first member of the remote %s.\n", w)
 	fmt.Fprintf(stdout, "Fingerprint: %s\n\n", fp)
-	fmt.Fprintf(stdout, "To let another machine in, run on it:\n  ruki-station request --remote %s\n", *folder)
+	fmt.Fprintf(stdout, "To let another machine in, run on it:\n  ruki-station request %s\n", requestArgs(w))
 	return 0
+}
+
+// requestArgs are the flags another machine names w with; for a bucket,
+// with a place for that machine's own key id: each machine has its own
+// access key, so that one can be taken away alone.
+func requestArgs(w station.Where) string {
+	if w.S3 == nil {
+		return "--remote " + w.Folder
+	}
+	args := fmt.Sprintf("--remote s3://%s/%s --endpoint %s", w.S3.Bucket, w.S3.Prefix, w.S3.Endpoint)
+	if w.S3.Region != "" {
+		args += " --region " + w.S3.Region
+	}
+	return args + " --key-id <that machine's own key id>"
 }
 
 func syncRequest(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("request", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	folder := fs.String("remote", "", "the remote's folder")
-	if err := fs.Parse(args); err != nil || *folder == "" || fs.NArg() != 0 {
-		fmt.Fprint(stderr, "usage: ruki-station request --remote <folder>\n")
+	ra := addRemoteFlags(fs)
+	if err := fs.Parse(args); err != nil || *ra.remote == "" || fs.NArg() != 0 {
+		fmt.Fprint(stderr, "usage: ruki-station request "+remoteUsage+"\n")
 		return 2
+	}
+	w, err := ra.where(stderr)
+	if err != nil {
+		return usageFail(stderr, err)
 	}
 	st, err := newStation()
 	if err != nil {
 		return fail(stderr, err)
 	}
-	id, fp, err := st.Request(context.Background(), *folder)
+	id, fp, err := st.Request(context.Background(), w)
 	if err != nil {
 		return fail(stderr, err)
 	}
-	fmt.Fprintf(stdout, "This machine asks to join the remote in %s.\n", *folder)
+	fmt.Fprintf(stdout, "This machine asks to join the remote %s.\n", w)
 	fmt.Fprintf(stdout, "Machine:     %s\nFingerprint: %s\n\n", id, fp)
 	fmt.Fprintf(stdout, "On a machine already in, type the fingerprint read on this screen:\n  ruki-station enroll %s --fingerprint %s\n", id, fp)
 	return 0

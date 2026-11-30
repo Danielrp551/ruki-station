@@ -122,6 +122,23 @@ ruki-station sync                            # one cycle; --every 5m repeats it
 ruki-station status                          # what this machine knows, the remote not needed
 ```
 
+The remote can also be a bucket of a service that speaks the S3 protocol,
+such as Cloudflare R2, which every machine reaches from anywhere:
+
+```
+ruki-station init --remote s3://<bucket>[/<prefix>/] --endpoint https://<account>.r2.cloudflarestorage.com --key-id <id>
+```
+
+The secret of the access key is asked for and not shown (or read from the
+first line of the input, when that is not a terminal), and kept on the
+machine alone, sealed as its identity is; it is never written in the record
+of the remote, nor shown. Give each machine its own access key, limited to
+the bucket with Object Read & Write, so that one can be taken away alone. A
+bucket lock that keeps objects for good is welcome: the remote only ever adds
+names, so with it the service itself refuses to replace or delete anything
+written there. The bucket is held to the same tests as a folder, and to AWS's
+own signing test suite, but has not yet been run against a real R2 bucket.
+
 - **Nothing leaves a machine in the clear.** Each machine has an identity made
   on it and never copied (on Windows sealed with DPAPI). Content and records
   are encrypted with a key wrapped for each machine with age's post-quantum

@@ -31,6 +31,12 @@ All notable changes to this project are recorded here. The format follows
   write a power loss cut.
 - `scripts/schedule-sync.ps1` no longer starts a second series of cycles at
   every logon.
+- A remote in a bucket of a service that speaks the S3 protocol, Cloudflare
+  R2 first: `--remote s3://<bucket>[/<prefix>/] --endpoint <url> --key-id
+  <id>`, the access key's secret asked for unseen and kept sealed on the
+  machine. Requests are signed here (AWS Signature Version 4, held to AWS's
+  own test suite); the one dependency added is golang.org/x/term, to read the
+  secret unseen.
 
 - `migrate plan`, `apply`, `sweep`, `undo` and `unbridge`: move a workspace
   folder and rewrite every reference to it, with a journal that undoes the
