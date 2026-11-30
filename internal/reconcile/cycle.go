@@ -1,0 +1,548 @@
+package reconcile
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+
+	"github.com/Danielrp551/ruki-station/internal/atomicfile"
+	"github.com/Danielrp551/ruki-station/internal/ledger"
+	"github.com/Danielrp551/ruki-station/internal/merge"
+	"github.com/Danielrp551/ruki-station/internal/remote"
+	"github.com/Danielrp551/ruki-station/internal/seal"
+)
+
+// Tree is a set of files every machine keeps the same, as it is found on
+// this machine.
+type Tree interface {
+	// Files returns every file of the tree here, and notes on what it left
+	// out and why.
+	Files() ([]File, []string, error)
+	// Locate returns where path is on this machine, whether or not it
+	// exists, and refuses a path that is not one of the tree's.
+	Locate(path string) (string, error)
+}
+
+// File is one file of a tree on this machine.
+type File struct {
+	Path    string
+	Disk    string
+	Content []byte
+}
+
+// Policy is what a cycle may do unattended. Every field must be set: the
+// program that runs cycles says what its defaults are.
+type Policy struct {
+	// Rules are how the files' frontmatter merges.
+	Rules merge.FrontmatterRules
+	// Guard returns why next may not be published over previous, the version
+	// last agreed on (nil when there was none), or nil when it may.
+	Guard func(previous, next []byte) error
+	// MaxChanged and ChangedFloor stop a cycle that would overwrite or delete
+	// more files that exist here than the larger of ChangedFloor and
+	// MaxChanged of the files here, counting deletions made here too: a
+	// folder emptied by mistake, or a remote gone wrong, is stopped before
+	// it spreads. Files new to this machine are not counted.
+	MaxChanged   float64
+	ChangedFloor int
+	// BlobLimit is the most bytes a blob's content may expand to.
+	BlobLimit int64
+}
+
+func (p Policy) check() error {
+	switch {
+	case p.Guard == nil:
+		return errors.New("reconcile: the policy has no guard")
+	case p.MaxChanged <= 0 || p.MaxChanged > 1:
+		return fmt.Errorf("reconcile: the policy's share of files a cycle may change is %v, not in (0, 1]", p.MaxChanged)
+	case p.ChangedFloor < 0:
+		return errors.New("reconcile: the policy's floor of files a cycle may change is negative")
+	case p.BlobLimit <= 0:
+		return errors.New("reconcile: the policy allows no blob any content")
+	}
+	return nil
+}
+
+// Report says what a cycle did.
+type Report struct {
+	// Read counts the records of other machines read.
+	Read int
+	// Published counts the versions this machine published.
+	Published int
+	// Written and Removed are the paths written and deleted on this machine.
+	Written, Removed []string
+	// Merged are the paths whose versions made apart were merged, and
+	// Conflicts those of them left with conflict markers to resolve.
+	Merged, Conflicts []string
+	// Notes say what was left for a later cycle, and why.
+	Notes []string
+}
+
+// ErrTooManyChanges reports a cycle stopped before it changed anything,
+// because it would have changed more files than the policy allows.
+var ErrTooManyChanges = errors.New("reconcile: the cycle would change more files than allowed, and changed none")
+
+// errWaiting reports content that has not reached the remote yet, as through
+// a folder a file-sync tool copies it arrives after the record naming it.
+var errWaiting = errors.New("its content has not arrived yet")
+
+// Cycle runs one synchronization of tree: it reads what the other machines
+// published, publishes what changed here, merges what changed apart, and
+// writes the result here.
+//
+// It is safe to stop at any point. Blobs are published first, then the one
+// record naming them, then the files are written, then the state is saved:
+// a cycle stopped anywhere leaves the state of the last one that finished,
+// and the next learns from the remote what this one published.
+func Cycle(ctx context.Context, m Machine, tree Tree, p Policy) (Report, error) {
+	return cycle(ctx, m, tree, p, nil)
+}
+
+// run is one cycle in progress.
+type run struct {
+	s      *session
+	tree   Tree
+	p      Policy
+	crash  func(step string) error
+	disk   map[string]File
+	cache  map[string][]byte
+	frozen map[string]bool
+	made   []Version
+	r      Report
+}
+
+func cycle(ctx context.Context, m Machine, tree Tree, p Policy, crash func(string) error) (Report, error) {
+	if err := p.check(); err != nil {
+		return Report{}, err
+	}
+	s, err := open(m)
+	if err != nil {
+		return Report{}, err
+	}
+	defer s.close()
+	c := &run{s: s, tree: tree, p: p, crash: crash, disk: map[string]File{}, cache: map[string][]byte{}, frozen: map[string]bool{}}
+	if crash == nil {
+		c.crash = func(string) error { return nil }
+	}
+
+	before := map[string]uint64{}
+	for machine, pos := range s.state.Logs {
+		before[machine] = pos.Seq
+	}
+	if err := s.readLogs(ctx); err != nil {
+		return c.r, err
+	}
+	for machine, pos := range s.state.Logs {
+		if machine != m.Identity.Machine {
+			c.r.Read += int(pos.Seq - before[machine]) //nolint:gosec // G115: positions only grow
+		}
+	}
+
+	files, notes, err := tree.Files()
+	if err != nil {
+		return c.r, err
+	}
+	c.r.Notes = append(c.r.Notes, notes...)
+	for _, f := range files {
+		c.disk[f.Path] = f
+	}
+	paths := map[string]bool{}
+	for _, p := range s.graph.Paths() {
+		paths[p] = true
+	}
+	for p := range c.disk {
+		paths[p] = true
+	}
+	for p := range s.state.Local {
+		paths[p] = true
+	}
+	ordered := slices.Sorted(maps.Keys(paths))
+
+	for _, path := range ordered {
+		if err := c.local(path); err != nil {
+			return c.r, err
+		}
+	}
+	for _, path := range ordered {
+		if err := c.merge(path); err != nil {
+			return c.r, err
+		}
+	}
+	plan := c.plan(ordered)
+	if err := c.checkChanges(plan); err != nil {
+		return c.r, err
+	}
+	if err := c.publish(ctx); err != nil {
+		return c.r, err
+	}
+	for _, path := range plan {
+		if err := c.write(ctx, path); err != nil {
+			return c.r, err
+		}
+	}
+	if err := c.crash("save"); err != nil {
+		return c.r, err
+	}
+	return c.r, s.save()
+}
+
+// local takes in what changed at path on this machine since the last cycle:
+// an edit, a new file or a deletion becomes a version, once the guard lets
+// it through.
+func (c *run) local(path string) error {
+	s := c.s
+	agreed := s.state.Local[path]
+	if _, ok := s.graph.Version(agreed); agreed != "" && !ok {
+		c.note(path, "this machine's state names a version it does not have; taken as new here")
+		agreed = ""
+	}
+	f, here := c.disk[path]
+	var v Version
+	switch {
+	case here:
+		name := seal.Name(s.key, f.Content)
+		if agreed != "" && c.version(agreed).Content == name {
+			return nil
+		}
+		for _, h := range s.graph.Heads(path) {
+			if c.version(h).Content == name {
+				// What another machine published is already here, as after a
+				// cycle stopped between writing a file and saving the state.
+				s.state.Local[path] = h
+				return nil
+			}
+		}
+		var previous []byte
+		if agreed != "" {
+			prev, deleted, err := c.content(context.Background(), agreed)
+			if err != nil && !errors.Is(err, errWaiting) {
+				return err
+			}
+			if err != nil {
+				c.note(path, "the version agreed on last is not here to check the edit against; left for a later cycle")
+				c.frozen[path] = true
+				return nil //nolint:nilerr // waiting content leaves this path for a later cycle; the others go on
+			}
+			if !deleted {
+				previous = prev
+			}
+		}
+		if err := c.p.Guard(previous, f.Content); err != nil {
+			c.note(path, "not published: "+err.Error())
+			c.frozen[path] = true
+			return nil //nolint:nilerr // a refused file is noted and left as it is; the others go on
+		}
+		v = Version{Path: path, Content: name, Blob: ledger.BlobName(s.m.Identity.Machine, s.key, f.Content)}
+		c.cache[v.withParents(agreed).ID()] = f.Content
+	case agreed != "" && c.version(agreed).Content != "":
+		v = Version{Path: path}
+	default:
+		return nil
+	}
+	v = v.withParents(agreed)
+	if err := c.add(v); err != nil {
+		return err
+	}
+	s.state.Local[path] = v.ID()
+	return nil
+}
+
+// withParents returns v with the one parent given, or none for "".
+func (v Version) withParents(parent string) Version {
+	if parent != "" {
+		v.Parents = []string{parent}
+	}
+	return v
+}
+
+// add puts a version this machine made into the graph, and into what it
+// publishes unless the graph already had it, as after a cycle stopped once
+// it had published.
+func (c *run) add(v Version) error {
+	if _, known := c.s.graph.Version(v.ID()); known {
+		return nil
+	}
+	if _, err := c.s.graph.Add(v); err != nil {
+		return err
+	}
+	c.made = append(c.made, v)
+	return nil
+}
+
+// merge merges the heads of path, two at a time in the order of their ids,
+// so every machine makes the same merges.
+func (c *run) merge(path string) error {
+	s := c.s
+	heads := s.graph.Heads(path)
+	if len(heads) < 2 || c.frozen[path] {
+		return nil
+	}
+	acc := heads[0]
+	conflicted := false
+	for _, h := range heads[1:] {
+		a, err := c.side(acc)
+		if err == nil {
+			var b Side
+			if b, err = c.side(h); err == nil {
+				var base *Side
+				if id, ok := s.graph.Ancestor(acc, h); ok {
+					var bs Side
+					if bs, err = c.side(id); err == nil {
+						base = &bs
+					}
+				}
+				if err == nil {
+					var m Merged
+					if m, err = mergeHeads(base, a, b, c.p.Rules); err == nil {
+						v := Version{Path: path, Parents: slices.Sorted(slices.Values([]string{acc, h}))}
+						if !m.Deleted {
+							v.Content = seal.Name(s.key, m.Content)
+							v.Blob = ledger.BlobName(s.m.Identity.Machine, s.key, m.Content)
+							c.cache[v.ID()] = m.Content
+						}
+						if err := c.add(v); err != nil {
+							return err
+						}
+						conflicted = conflicted || m.Conflicts > 0
+						if m.Note != "" {
+							c.note(path, m.Note)
+						}
+						acc = v.ID()
+						continue
+					}
+				}
+			}
+		}
+		if !errors.Is(err, errWaiting) && !errors.Is(err, merge.ErrBinary) {
+			return err
+		}
+		c.note(path, "not merged: "+err.Error())
+		c.frozen[path] = true
+		return nil
+	}
+	c.r.Merged = append(c.r.Merged, path)
+	if conflicted {
+		c.r.Conflicts = append(c.r.Conflicts, path)
+	}
+	return nil
+}
+
+func (c *run) side(id string) (Side, error) {
+	content, deleted, err := c.content(context.Background(), id)
+	return Side{ID: id, Content: content, Deleted: deleted}, err
+}
+
+// plan returns the paths whose single head is not what this machine holds.
+func (c *run) plan(paths []string) []string {
+	var out []string
+	for _, path := range paths {
+		if c.frozen[path] {
+			continue
+		}
+		heads := c.s.graph.Heads(path)
+		if len(heads) != 1 {
+			if len(heads) > 1 {
+				c.note(path, "its versions made apart are not merged yet")
+			}
+			continue
+		}
+		if heads[0] != c.s.state.Local[path] {
+			out = append(out, path)
+		}
+	}
+	return out
+}
+
+// checkChanges stops the cycle, before anything is published or written,
+// when it would change too many of the files here.
+func (c *run) checkChanges(plan []string) error {
+	changed := 0
+	for _, path := range plan {
+		if _, here := c.disk[path]; here {
+			changed++
+		}
+	}
+	for _, v := range c.made {
+		if v.Content == "" && len(v.Parents) == 1 {
+			changed++
+		}
+	}
+	limit := max(c.p.ChangedFloor, int(c.p.MaxChanged*float64(len(c.disk))))
+	if changed > limit {
+		return fmt.Errorf("%w: %d files of the %d here, and at most %d may", ErrTooManyChanges, changed, len(c.disk), limit)
+	}
+	return nil
+}
+
+// publish stores the content of every version this cycle made, then the one
+// record that names them.
+func (c *run) publish(ctx context.Context) error {
+	s := c.s
+	if len(c.made) == 0 {
+		return nil
+	}
+	for _, v := range c.made {
+		if v.Content == "" {
+			continue
+		}
+		content := c.cache[v.ID()]
+		if err := s.objects().put(content); err != nil {
+			return err
+		}
+		if err := c.storeBlob(ctx, v.Blob, content); err != nil {
+			return err
+		}
+		if err := c.crash("blob"); err != nil {
+			return err
+		}
+	}
+	body, err := json.Marshal(changeBody{Versions: c.made})
+	if err != nil {
+		return fmt.Errorf("reconcile: %w", err)
+	}
+	if err := s.append(ctx, ledger.Change, body); err != nil {
+		return err
+	}
+	c.r.Published = len(c.made)
+	return c.crash("record")
+}
+
+// storeBlob stores content at name. Sealing draws a random nonce, so a blob a
+// stopped cycle already stored holds other bytes for the same content; it
+// counts as stored once it opens to that content.
+func (c *run) storeBlob(ctx context.Context, name string, content []byte) error {
+	s := c.s
+	sealed, err := ledger.SealBlob(s.key, s.state.Epoch, name, content)
+	if err != nil {
+		return err
+	}
+	err = s.m.Remote.Put(ctx, name, sealed)
+	if !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	have, err := s.m.Remote.Get(ctx, name)
+	if err != nil {
+		return err
+	}
+	got, err := ledger.OpenBlob(s.key, s.state.Epoch, name, have, c.p.BlobLimit)
+	if err != nil || !bytes.Equal(got, content) {
+		return fmt.Errorf("%w: %s holds other content", remote.ErrConflict, name)
+	}
+	return nil
+}
+
+// write puts the head of path on this machine's disk, but only if the file
+// still holds what the scan read: a file changed meanwhile, by Claude Code
+// writing it, is left for the next cycle, which takes the change in. The
+// window between that check and the rename remains.
+func (c *run) write(ctx context.Context, path string) error {
+	s := c.s
+	head := s.graph.Heads(path)[0]
+	disk, err := c.tree.Locate(path)
+	if err != nil {
+		c.note(path, "not written: "+err.Error())
+		return nil //nolint:nilerr // a path this machine cannot hold is noted; the others go on
+	}
+	content, deleted, err := c.content(ctx, head)
+	if errors.Is(err, errWaiting) {
+		c.note(path, "not written: "+err.Error())
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	current, err := atomicfile.ReadFile(disk)
+	exists := err == nil
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		c.note(path, "not written: "+err.Error())
+		return nil
+	}
+	scanned, wasHere := c.disk[path]
+	if exists != wasHere || (exists && !bytes.Equal(current, scanned.Content)) {
+		c.note(path, "changed while this cycle ran; left for the next")
+		return nil
+	}
+	if exists {
+		if err := s.objects().put(current); err != nil {
+			return err
+		}
+	}
+	switch {
+	case deleted && exists:
+		if err := os.Remove(disk); err != nil {
+			c.note(path, "not removed: "+err.Error())
+			return nil //nolint:nilerr // a file that cannot be removed now is noted and tried next cycle
+		}
+		c.r.Removed = append(c.r.Removed, path)
+	case !deleted:
+		if err := os.MkdirAll(filepath.Dir(disk), 0o700); err != nil {
+			return fmt.Errorf("reconcile: %w", err)
+		}
+		if err := atomicfile.Replace(disk, content); err != nil {
+			c.note(path, "not written: "+err.Error())
+			return nil //nolint:nilerr // a file that cannot be written now is noted and tried next cycle
+		}
+		c.r.Written = append(c.r.Written, path)
+	}
+	s.state.Local[path] = head
+	return c.crash("write")
+}
+
+// content returns a version's content, or that it deletes its file: from
+// what this cycle made, from this machine's store, or from the remote.
+func (c *run) content(ctx context.Context, id string) ([]byte, bool, error) {
+	if data, ok := c.cache[id]; ok {
+		return data, false, nil
+	}
+	s := c.s
+	v, ok := s.graph.Version(id)
+	if !ok {
+		return nil, false, fmt.Errorf("reconcile: version %s is not known", short(id))
+	}
+	if v.Content == "" {
+		return nil, true, nil
+	}
+	if data, ok := s.objects().get(v.Content); ok {
+		c.cache[id] = data
+		return data, false, nil
+	}
+	sealed, err := s.m.Remote.Get(ctx, v.Blob)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, errWaiting
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	data, err := ledger.OpenBlob(s.key, s.state.Epoch, v.Blob, sealed, c.p.BlobLimit)
+	if err != nil {
+		return nil, false, err
+	}
+	if seal.Name(s.key, data) != v.Content {
+		return nil, false, fmt.Errorf("%w: blob %s is not the content of version %s", ErrTampered, v.Blob, short(id))
+	}
+	if err := s.objects().put(data); err != nil {
+		return nil, false, err
+	}
+	c.cache[id] = data
+	return data, false, nil
+}
+
+func (c *run) version(id string) Version {
+	v, _ := c.s.graph.Version(id)
+	return v
+}
+
+func (c *run) note(path, what string) {
+	c.r.Notes = append(c.r.Notes, path+": "+what)
+}
+
+func (s *session) objects() objects {
+	return objects{dir: filepath.Join(s.m.State, objectsDir), key: s.key}
+}

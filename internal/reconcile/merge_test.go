@@ -14,7 +14,7 @@ var memoryRules = merge.FrontmatterRules{
 	Follows: map[string]string{"metadata.originSessionId": "metadata.modified"},
 }
 
-func memory(description, modified, body string) []byte {
+func memoryDoc(description, modified, body string) []byte {
 	return []byte("---\nname: notes\ndescription: " + description + "\nmetadata:\n  type: project\n  originSessionId: s-" +
 		modified + "\n  modified: " + modified + "\n---\n" + body)
 }
@@ -25,14 +25,14 @@ func side(content []byte) Side {
 
 func TestMergingTwoHeadsKeepsBothEdits(t *testing.T) {
 	t.Parallel()
-	base := side(memory("notes", "2026-11-28T10:00:00Z", "One.\n\nTwo.\n\nThree.\n"))
-	laptop := side(memory("notes", "2026-11-29T10:00:00Z", "One, from the laptop.\n\nTwo.\n\nThree.\n"))
-	pc := side(memory("notes", "2026-11-29T09:00:00Z", "One.\n\nTwo.\n\nThree, from the PC.\n"))
+	base := side(memoryDoc("notes", "2026-11-28T10:00:00Z", "One.\n\nTwo.\n\nThree.\n"))
+	laptop := side(memoryDoc("notes", "2026-11-29T10:00:00Z", "One, from the laptop.\n\nTwo.\n\nThree.\n"))
+	pc := side(memoryDoc("notes", "2026-11-29T09:00:00Z", "One.\n\nTwo.\n\nThree, from the PC.\n"))
 	m, err := mergeHeads(&base, laptop, pc, memoryRules)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := memory("notes", "2026-11-29T10:00:00Z", "One, from the laptop.\n\nTwo.\n\nThree, from the PC.\n")
+	want := memoryDoc("notes", "2026-11-29T10:00:00Z", "One, from the laptop.\n\nTwo.\n\nThree, from the PC.\n")
 	if m.Conflicts != 0 || m.Deleted || !bytes.Equal(m.Content, want) {
 		t.Errorf("got %d conflicts:\n%s\nwant:\n%s", m.Conflicts, m.Content, want)
 	}
@@ -55,7 +55,7 @@ func TestAMergeIsTheSameOnEveryMachine(t *testing.T) {
 	descriptions := []string{"notes", "laptop notes", "pc notes"}
 	stamps := []string{"2026-11-28T10:00:00Z", "2026-11-29T09:00:00Z", "2026-11-29T10:00:00Z"}
 	file := func() []byte {
-		return memory(descriptions[rng.IntN(3)], stamps[rng.IntN(3)], text())
+		return memoryDoc(descriptions[rng.IntN(3)], stamps[rng.IntN(3)], text())
 	}
 	conflicted := 0
 	for round := range 2000 {
@@ -86,8 +86,8 @@ func TestAMergeIsTheSameOnEveryMachine(t *testing.T) {
 
 func TestDeletionsAgainstChanges(t *testing.T) {
 	t.Parallel()
-	base := side(memory("notes", "2026-11-28T10:00:00Z", "One.\n"))
-	changed := side(memory("notes", "2026-11-29T10:00:00Z", "One, changed.\n"))
+	base := side(memoryDoc("notes", "2026-11-28T10:00:00Z", "One.\n"))
+	changed := side(memoryDoc("notes", "2026-11-29T10:00:00Z", "One, changed.\n"))
 	deleted := Side{ID: Version{Path: notes, Parents: []string{base.ID}}.ID(), Deleted: true}
 	for name, c := range map[string]struct {
 		base        *Side
@@ -117,9 +117,9 @@ func TestDeletionsAgainstChanges(t *testing.T) {
 // Conflict markers name the versions, so a person can find each.
 func TestConflictMarkersNameTheVersions(t *testing.T) {
 	t.Parallel()
-	base := side(memory("notes", "2026-11-28T10:00:00Z", "One.\n"))
-	a := side(memory("laptop notes", "2026-11-28T10:00:00Z", "One, laptop.\n"))
-	b := side(memory("pc notes", "2026-11-28T10:00:00Z", "One, PC.\n"))
+	base := side(memoryDoc("notes", "2026-11-28T10:00:00Z", "One.\n"))
+	a := side(memoryDoc("laptop notes", "2026-11-28T10:00:00Z", "One, laptop.\n"))
+	b := side(memoryDoc("pc notes", "2026-11-28T10:00:00Z", "One, PC.\n"))
 	m, err := mergeHeads(&base, a, b, memoryRules)
 	if err != nil {
 		t.Fatal(err)

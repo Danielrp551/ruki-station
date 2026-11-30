@@ -1,0 +1,493 @@
+package reconcile
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/Danielrp551/ruki-station/internal/ledger"
+	"github.com/Danielrp551/ruki-station/internal/memory"
+	"github.com/Danielrp551/ruki-station/internal/remote"
+	"github.com/Danielrp551/ruki-station/internal/seal"
+)
+
+// tree is Claude Code's memory below a projects folder, as the program will
+// wire it.
+type tree struct{ projects string }
+
+func (t tree) Files() ([]File, []string, error) {
+	found, skipped, err := memory.Scan(t.projects)
+	var files []File
+	for _, f := range found {
+		files = append(files, File{Path: f.Path, Disk: f.Disk, Content: f.Content})
+	}
+	var notes []string
+	for _, s := range skipped {
+		notes = append(notes, s.Disk+": "+s.Reason)
+	}
+	return files, notes, err
+}
+
+func (t tree) Locate(path string) (string, error) { return memory.Locate(t.projects, path) }
+
+func policy() Policy {
+	return Policy{Rules: memory.Rules(), Guard: memory.DefaultGuards().Check, MaxChanged: 0.5, ChangedFloor: 10, BlobLimit: 64 << 20}
+}
+
+// station is a machine with its memory folder.
+type station struct {
+	Machine
+	tree tree
+}
+
+func stations(t *testing.T) (laptop, pc station) {
+	t.Helper()
+	l, p, _ := pair(t)
+	return station{l, tree{t.TempDir()}}, station{p, tree{t.TempDir()}}
+}
+
+const notesPath = "C--src-acme-billing/memory/notes.md"
+
+func (s station) write(t *testing.T, path, content string) {
+	t.Helper()
+	disk, err := s.tree.Locate(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(disk), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(disk, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (s station) read(t *testing.T, path string) (string, bool) {
+	t.Helper()
+	disk, err := s.tree.Locate(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(disk)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", false
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data), true
+}
+
+func (s station) remove(t *testing.T, path string) {
+	t.Helper()
+	disk, _ := s.tree.Locate(path)
+	if err := os.Remove(disk); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (s station) cycle(t *testing.T) Report {
+	t.Helper()
+	r, err := Cycle(ctx, s.Machine, s.tree, policy())
+	if err != nil {
+		t.Fatalf("cycle on %s: %v\nnotes: %v", s.Identity.Machine[:8], err, r.Notes)
+	}
+	return r
+}
+
+// snapshot returns every memory file of s.
+func (s station) snapshot(t *testing.T) map[string]string {
+	t.Helper()
+	files, _, err := s.tree.Files()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]string{}
+	for _, f := range files {
+		out[f.Path] = string(f.Content)
+	}
+	return out
+}
+
+func sameTrees(t *testing.T, a, b station) {
+	t.Helper()
+	sa, sb := a.snapshot(t), b.snapshot(t)
+	if len(sa) != len(sb) {
+		t.Fatalf("the machines hold %d and %d files", len(sa), len(sb))
+	}
+	for p, c := range sa {
+		if sb[p] != c {
+			t.Fatalf("%s differs:\n%s\n---\n%s", p, c, sb[p])
+		}
+	}
+}
+
+func memoryText(modified, body string) string {
+	return "---\nname: notes\ndescription: billing notes\nmetadata:\n  type: project\n  originSessionId: s-" + modified +
+		"\n  modified: " + modified + "\n---\n" + body
+}
+
+const threeParagraphs = "First paragraph.\n\nSecond paragraph.\n\nThird paragraph.\n"
+
+func TestAnEditReachesTheOtherMachineAndBack(t *testing.T) {
+	t.Parallel()
+	laptop, pc := stations(t)
+	laptop.write(t, notesPath, memoryText("2026-11-29T10:00:00Z", threeParagraphs))
+	if r := laptop.cycle(t); r.Published != 1 {
+		t.Fatalf("the laptop published %d versions, want 1", r.Published)
+	}
+	r := pc.cycle(t)
+	if r.Read != 3 || !slices.Equal(r.Written, []string{notesPath}) {
+		t.Fatalf("the PC read %d records and wrote %v", r.Read, r.Written)
+	}
+	sameTrees(t, laptop, pc)
+
+	pc.write(t, notesPath, memoryText("2026-11-29T11:00:00Z", threeParagraphs+"\nA line from the PC.\n"))
+	pc.cycle(t)
+	laptop.cycle(t)
+	sameTrees(t, laptop, pc)
+	if got, _ := laptop.read(t, notesPath); !strings.Contains(got, "A line from the PC.") {
+		t.Errorf("the PC's edit did not reach the laptop:\n%s", got)
+	}
+	// Nothing changed: a cycle publishes and writes nothing.
+	if r := laptop.cycle(t); r.Published != 0 || len(r.Written) != 0 || r.Read != 0 {
+		t.Errorf("an idle cycle did %+v", r)
+	}
+}
+
+func TestEditsMadeApartAreMerged(t *testing.T) {
+	t.Parallel()
+	laptop, pc := stations(t)
+	laptop.write(t, notesPath, memoryText("2026-11-29T10:00:00Z", threeParagraphs))
+	laptop.cycle(t)
+	pc.cycle(t)
+
+	laptop.write(t, notesPath, memoryText("2026-11-29T12:00:00Z", strings.Replace(threeParagraphs, "First", "First, from the laptop,", 1)))
+	pc.write(t, notesPath, memoryText("2026-11-29T11:00:00Z", strings.Replace(threeParagraphs, "Third", "Third, from the PC,", 1)))
+	laptop.cycle(t)
+	r := pc.cycle(t)
+	if !slices.Equal(r.Merged, []string{notesPath}) || len(r.Conflicts) != 0 {
+		t.Fatalf("the PC merged %v with conflicts in %v; notes %v", r.Merged, r.Conflicts, r.Notes)
+	}
+	laptop.cycle(t)
+	sameTrees(t, laptop, pc)
+	got, _ := laptop.read(t, notesPath)
+	want := memoryText("2026-11-29T12:00:00Z", "First, from the laptop, paragraph.\n\nSecond paragraph.\n\nThird, from the PC, paragraph.\n")
+	if got != want {
+		t.Errorf("merged:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// hiding wraps a remote and hides, while it is set, the objects hide says,
+// as a file-sync tool that has not copied them yet would.
+type hiding struct {
+	remote.Remote
+	mu   sync.Mutex
+	hide func(name string) bool
+}
+
+func (h *hiding) Get(ctx context.Context, name string) ([]byte, error) {
+	h.mu.Lock()
+	hide := h.hide
+	h.mu.Unlock()
+	if hide != nil && hide(name) {
+		return nil, fs.ErrNotExist
+	}
+	return h.Remote.Get(ctx, name)
+}
+
+func (h *hiding) set(hide func(string) bool) {
+	h.mu.Lock()
+	h.hide = hide
+	h.mu.Unlock()
+}
+
+// behind returns a station that sees the remote through h.
+func behind(s station, h *hiding) station {
+	h.Remote = s.Remote
+	s.Remote = h
+	return s
+}
+
+// logFrom hides machine's log from record seq on.
+func logFrom(machine string, seq uint64) func(string) bool {
+	return func(name string) bool {
+		var n uint64
+		_, err := fmt.Sscanf(name, "logs/"+machine+"/%d", &n)
+		return err == nil && n >= seq
+	}
+}
+
+func logPosition(t *testing.T, s station) uint64 {
+	t.Helper()
+	ses := openSession(t, s.Machine)
+	defer ses.close()
+	return ses.state.Logs[s.Identity.Machine].Seq
+}
+
+// Both machines merge the same two edits, each without seeing the other's
+// merge, and make the same version: no third merge, no back and forth.
+func TestMachinesThatMergeApartAgree(t *testing.T) {
+	t.Parallel()
+	laptop, pc := stations(t)
+	laptop.write(t, notesPath, memoryText("2026-11-29T10:00:00Z", threeParagraphs))
+	laptop.cycle(t)
+	pc.cycle(t)
+	laptop.write(t, notesPath, memoryText("2026-11-29T12:00:00Z", strings.Replace(threeParagraphs, "First", "First, laptop,", 1)))
+	pc.write(t, notesPath, memoryText("2026-11-29T11:00:00Z", strings.Replace(threeParagraphs, "Third", "Third, PC,", 1)))
+
+	// Each publishes its edit without seeing the other's.
+	laptop.cycle(t)
+	edit := logPosition(t, laptop)
+	h := &hiding{}
+	pcBehind := behind(pc, h)
+	h.set(logFrom(laptop.Identity.Machine, edit))
+	if r := pcBehind.cycle(t); r.Published != 1 || len(r.Merged) != 0 {
+		t.Fatalf("the PC, not seeing the laptop's edit, did %+v", r)
+	}
+	// The laptop merges; the PC merges too, not seeing the laptop's merge.
+	if r := laptop.cycle(t); !slices.Equal(r.Merged, []string{notesPath}) {
+		t.Fatalf("the laptop did not merge: %+v", r)
+	}
+	h.set(logFrom(laptop.Identity.Machine, edit+1))
+	if r := pcBehind.cycle(t); !slices.Equal(r.Merged, []string{notesPath}) {
+		t.Fatalf("the PC did not merge on its own: %+v", r)
+	}
+	h.set(nil)
+	laptop.cycle(t)
+	pc.cycle(t)
+	sameTrees(t, laptop, pc)
+	a := openSession(t, laptop.Machine)
+	ha := a.graph.Heads(notesPath)
+	a.close()
+	b := openSession(t, pc.Machine)
+	hb := b.graph.Heads(notesPath)
+	b.close()
+	if len(ha) != 1 || !slices.Equal(ha, hb) {
+		t.Fatalf("the machines end on heads %v and %v, want one and the same", ha, hb)
+	}
+	for _, s := range []station{laptop, pc} {
+		if r := s.cycle(t); r.Published != 0 || len(r.Merged) != 0 || len(r.Written) != 0 {
+			t.Errorf("after agreeing, a cycle still did %+v", r)
+		}
+	}
+}
+
+func TestDeletions(t *testing.T) {
+	t.Parallel()
+	laptop, pc := stations(t)
+	other := "C--src-acme-billing/memory/other.md"
+	laptop.write(t, notesPath, memoryText("2026-11-29T10:00:00Z", threeParagraphs))
+	laptop.write(t, other, memoryText("2026-11-29T10:00:00Z", "Other.\n"))
+	laptop.cycle(t)
+	pc.cycle(t)
+
+	// Deleted on one machine, left alone on the other: deleted on both.
+	laptop.remove(t, other)
+	laptop.cycle(t)
+	if r := pc.cycle(t); !slices.Equal(r.Removed, []string{other}) {
+		t.Fatalf("the PC removed %v", r.Removed)
+	}
+	if _, ok := pc.read(t, other); ok {
+		t.Error("the deletion did not reach the PC")
+	}
+
+	// Deleted on one, changed on the other: the change is kept on both.
+	laptop.remove(t, notesPath)
+	pc.write(t, notesPath, memoryText("2026-11-29T11:00:00Z", threeParagraphs+"\nKept.\n"))
+	laptop.cycle(t)
+	pc.cycle(t)
+	laptop.cycle(t)
+	sameTrees(t, laptop, pc)
+	if got, ok := laptop.read(t, notesPath); !ok || !strings.Contains(got, "Kept.") {
+		t.Errorf("the change was lost to the deletion: %q %v", got, ok)
+	}
+}
+
+// A file damaged here is not published, and the good copy elsewhere stays.
+func TestADamagedFileIsNotPublished(t *testing.T) {
+	t.Parallel()
+	laptop, pc := stations(t)
+	good := memoryText("2026-11-29T10:00:00Z", threeParagraphs)
+	laptop.write(t, notesPath, good)
+	laptop.cycle(t)
+	pc.cycle(t)
+	laptop.write(t, notesPath, good[:20]+strings.Repeat("\x00", 200))
+	r := laptop.cycle(t)
+	if r.Published != 0 || !slices.ContainsFunc(r.Notes, func(n string) bool { return strings.Contains(n, "NUL") }) {
+		t.Fatalf("the damaged file: published %d, notes %v", r.Published, r.Notes)
+	}
+	pc.cycle(t)
+	if got, _ := pc.read(t, notesPath); got != good {
+		t.Error("the damage reached the PC")
+	}
+	// A newer version from the PC is not written over the damaged file
+	// either: the person sees the note and decides.
+	damaged, _ := laptop.read(t, notesPath)
+	pc.write(t, notesPath, memoryText("2026-11-29T11:00:00Z", threeParagraphs+"\nFrom the PC.\n"))
+	pc.cycle(t)
+	laptop.cycle(t)
+	if got, _ := laptop.read(t, notesPath); got != damaged {
+		t.Error("the damaged file was written over")
+	}
+}
+
+// A member that publishes a version whose blob holds other content is
+// caught before that content is written anywhere.
+func TestAVersionWhoseBlobIsOtherContentIsRefused(t *testing.T) {
+	t.Parallel()
+	laptop, pc := stations(t)
+	laptop.write(t, notesPath, memoryText("2026-11-29T10:00:00Z", threeParagraphs))
+	laptop.cycle(t)
+	s := openSession(t, laptop.Machine)
+	if err := s.readLogs(ctx); err != nil {
+		t.Fatal(err)
+	}
+	head := s.graph.Heads(notesPath)[0]
+	real := s.graph.versions[head]
+	forged := Version{Path: notesPath, Parents: []string{head}, Content: seal.Name(s.key, []byte("something else")), Blob: real.Blob}
+	body, _ := json.Marshal(changeBody{Versions: []Version{forged}})
+	if err := s.append(ctx, ledger.Change, body); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.save(); err != nil {
+		t.Fatal(err)
+	}
+	s.close()
+	if _, err := Cycle(ctx, pc.Machine, pc.tree, policy()); !errors.Is(err, ErrTampered) {
+		t.Errorf("a version whose blob is other content = %v, want ErrTampered", err)
+	}
+}
+
+// A memory folder emptied by mistake must not empty every other machine's.
+func TestEmptyingTheFolderIsStopped(t *testing.T) {
+	t.Parallel()
+	laptop, pc := stations(t)
+	var paths []string
+	for i := range 30 {
+		p := fmt.Sprintf("C--src-acme-billing/memory/note-%02d.md", i)
+		paths = append(paths, p)
+		laptop.write(t, p, memoryText("2026-11-29T10:00:00Z", fmt.Sprintf("Note %d.\n", i)))
+	}
+	laptop.cycle(t)
+	pc.cycle(t)
+	for _, p := range paths {
+		laptop.remove(t, p)
+	}
+	_, err := Cycle(ctx, laptop.Machine, laptop.tree, policy())
+	if !errors.Is(err, ErrTooManyChanges) {
+		t.Fatalf("a cycle deleting every file = %v, want ErrTooManyChanges", err)
+	}
+	if r := pc.cycle(t); r.Read != 0 || len(r.Removed) != 0 {
+		t.Fatalf("the stopped cycle published something: %+v", r)
+	}
+	// Put back, everything goes on as before.
+	for i, p := range paths {
+		laptop.write(t, p, memoryText("2026-11-29T10:00:00Z", fmt.Sprintf("Note %d.\n", i)))
+	}
+	if r := laptop.cycle(t); r.Published != 0 {
+		t.Errorf("after restoring, the laptop published %d", r.Published)
+	}
+}
+
+// stale is a tree whose scan returns what was there before a write that
+// happened while the cycle ran, as Claude Code writing would.
+type stale struct {
+	tree
+	after func()
+}
+
+func (s stale) Files() ([]File, []string, error) {
+	files, notes, err := s.tree.Files()
+	s.after()
+	return files, notes, err
+}
+
+func TestAFileChangedDuringTheCycleIsNotOverwritten(t *testing.T) {
+	t.Parallel()
+	laptop, pc := stations(t)
+	laptop.write(t, notesPath, memoryText("2026-11-29T10:00:00Z", threeParagraphs))
+	laptop.cycle(t)
+	pc.cycle(t)
+	laptop.write(t, notesPath, memoryText("2026-11-29T12:00:00Z", strings.Replace(threeParagraphs, "First", "First, laptop,", 1)))
+	laptop.cycle(t)
+	written := memoryText("2026-11-29T13:00:00Z", strings.Replace(threeParagraphs, "Second", "Second, written meanwhile,", 1))
+	r, err := Cycle(ctx, pc.Machine, stale{pc.tree, func() { pc.write(t, notesPath, written) }}, policy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Written) != 0 {
+		t.Fatalf("the file changed meanwhile was written over: %+v", r)
+	}
+	if got, _ := pc.read(t, notesPath); got != written {
+		t.Fatal("what was written meanwhile is gone")
+	}
+	pc.cycle(t)
+	laptop.cycle(t)
+	sameTrees(t, laptop, pc)
+	got, _ := pc.read(t, notesPath)
+	for _, want := range []string{"First, laptop,", "Second, written meanwhile,"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the merge lost %q:\n%s", want, got)
+		}
+	}
+}
+
+// Through a folder a file-sync tool copies, a record can arrive before the
+// blob it names: the file waits, and is written once the blob is there.
+func TestContentThatHasNotArrivedWaits(t *testing.T) {
+	t.Parallel()
+	laptop, pc := stations(t)
+	laptop.write(t, notesPath, memoryText("2026-11-29T10:00:00Z", threeParagraphs))
+	laptop.cycle(t)
+	h := &hiding{}
+	view := behind(pc, h)
+	h.set(func(name string) bool { return strings.HasPrefix(name, "blobs/") })
+	r := view.cycle(t)
+	if len(r.Written) != 0 || !slices.ContainsFunc(r.Notes, func(n string) bool { return strings.Contains(n, "not arrived") }) {
+		t.Fatalf("with the blob missing the PC did %+v", r)
+	}
+	h.set(nil)
+	if r := view.cycle(t); !slices.Equal(r.Written, []string{notesPath}) {
+		t.Fatalf("once the blob arrived the PC wrote %v", r.Written)
+	}
+	sameTrees(t, laptop, pc)
+}
+
+// A machine new to a project gets its memory folder made.
+func TestAProjectNewToAMachineGetsItsMemory(t *testing.T) {
+	t.Parallel()
+	laptop, pc := stations(t)
+	for i := range 5 {
+		laptop.write(t, fmt.Sprintf("C--src-acme-p%d/memory/MEMORY.md", i), fmt.Sprintf("- note %d\n", i))
+	}
+	laptop.cycle(t)
+	if r := pc.cycle(t); len(r.Written) != 5 {
+		t.Fatalf("the PC wrote %v", r.Written)
+	}
+	sameTrees(t, laptop, pc)
+}
+
+func TestAPolicyMustBeComplete(t *testing.T) {
+	t.Parallel()
+	laptop, _ := stations(t)
+	for name, p := range map[string]Policy{
+		"no guard":        {Rules: memory.Rules(), MaxChanged: 0.5, BlobLimit: 1},
+		"share of zero":   {Rules: memory.Rules(), Guard: memory.DefaultGuards().Check, BlobLimit: 1},
+		"share over one":  {Rules: memory.Rules(), Guard: memory.DefaultGuards().Check, MaxChanged: 2, BlobLimit: 1},
+		"negative floor":  {Rules: memory.Rules(), Guard: memory.DefaultGuards().Check, MaxChanged: 0.5, ChangedFloor: -1, BlobLimit: 1},
+		"no blob allowed": {Rules: memory.Rules(), Guard: memory.DefaultGuards().Check, MaxChanged: 0.5},
+	} {
+		if _, err := Cycle(ctx, laptop.Machine, laptop.tree, p); err == nil {
+			t.Errorf("%s: the cycle ran", name)
+		}
+	}
+}
