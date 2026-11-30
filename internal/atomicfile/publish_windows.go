@@ -1,6 +1,6 @@
 //go:build windows
 
-package remote
+package atomicfile
 
 import (
 	"os"

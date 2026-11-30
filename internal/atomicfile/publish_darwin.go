@@ -1,6 +1,6 @@
 //go:build darwin
 
-package remote
+package atomicfile
 
 import (
 	"errors"

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Danielrp551/ruki-station/internal/atomicfile"
 	"github.com/Danielrp551/ruki-station/internal/link"
 )
 
@@ -48,7 +49,7 @@ func leftovers(t *testing.T, root string) []string {
 		if err != nil {
 			return err
 		}
-		if strings.HasPrefix(d.Name(), tempPrefix) {
+		if strings.HasPrefix(d.Name(), atomicfile.TempPrefix) {
 			found = append(found, path)
 		}
 		return nil
@@ -60,59 +61,52 @@ func leftovers(t *testing.T, root string) []string {
 }
 
 // Two machines, each with its own Folder on one shared root, race eight
-// writers at a time for each name, through the system's own way of
-// publishing and through hard links. Exactly one wins every name, the rest
-// are told it is taken, the object holds the winner's bytes, and no
-// temporary file is left.
+// writers at a time for each name. Exactly one wins every name, the rest are
+// told it is taken, the object holds the winner's bytes, and no temporary
+// file is left. atomicfile tests the same through each way of publishing.
 func TestTwoMachinesRacingForANameNeverBothWin(t *testing.T) {
 	t.Parallel()
-	for way, publishWith := range map[string]func(string, string) error{"system": publish, "hard link": publishByLink} {
-		t.Run(way, func(t *testing.T) {
-			t.Parallel()
-			root := t.TempDir()
-			laptop, pc := openFolder(t, root), openFolder(t, root)
-			laptop.publish, pc.publish = publishWith, publishWith
-			const names, writers = 60, 8
-			for i := range names {
-				name := fmt.Sprintf("logs/race/%06d", i)
-				start := make(chan struct{})
-				results := make([]error, writers)
-				var wg sync.WaitGroup
-				for w := range writers {
-					machine := laptop
-					if w%2 == 1 {
-						machine = pc
-					}
-					wg.Go(func() {
-						<-start
-						results[w] = machine.Put(ctx, name, fmt.Appendf(nil, "writer %d of name %d\n", w, i))
-					})
-				}
-				close(start)
-				wg.Wait()
-				winner := -1
-				for w, err := range results {
-					switch {
-					case err == nil && winner >= 0:
-						t.Fatalf("%s: writers %d and %d both stored it", name, winner, w)
-					case err == nil:
-						winner = w
-					case !errors.Is(err, fs.ErrExist):
-						t.Fatalf("%s: writer %d: %v", name, w, err)
-					}
-				}
-				if winner < 0 {
-					t.Fatalf("%s: no writer stored it: %v", name, results)
-				}
-				got, err := pc.Get(ctx, name)
-				if want := fmt.Sprintf("writer %d of name %d\n", winner, i); err != nil || string(got) != want {
-					t.Fatalf("%s holds %q (%v), want the winner's %q", name, got, err, want)
-				}
+	root := t.TempDir()
+	laptop, pc := openFolder(t, root), openFolder(t, root)
+	const names, writers = 60, 8
+	for i := range names {
+		name := fmt.Sprintf("logs/race/%06d", i)
+		start := make(chan struct{})
+		results := make([]error, writers)
+		var wg sync.WaitGroup
+		for w := range writers {
+			machine := laptop
+			if w%2 == 1 {
+				machine = pc
 			}
-			if left := leftovers(t, root); len(left) > 0 {
-				t.Errorf("temporary files left: %v", left)
+			wg.Go(func() {
+				<-start
+				results[w] = machine.Put(ctx, name, fmt.Appendf(nil, "writer %d of name %d\n", w, i))
+			})
+		}
+		close(start)
+		wg.Wait()
+		winner := -1
+		for w, err := range results {
+			switch {
+			case err == nil && winner >= 0:
+				t.Fatalf("%s: writers %d and %d both stored it", name, winner, w)
+			case err == nil:
+				winner = w
+			case !errors.Is(err, fs.ErrExist):
+				t.Fatalf("%s: writer %d: %v", name, w, err)
 			}
-		})
+		}
+		if winner < 0 {
+			t.Fatalf("%s: no writer stored it: %v", name, results)
+		}
+		got, err := pc.Get(ctx, name)
+		if want := fmt.Sprintf("writer %d of name %d\n", winner, i); err != nil || string(got) != want {
+			t.Fatalf("%s holds %q (%v), want the winner's %q", name, got, err, want)
+		}
+	}
+	if left := leftovers(t, root); len(left) > 0 {
+		t.Errorf("temporary files left: %v", left)
 	}
 }
 
@@ -198,7 +192,7 @@ func TestAnObjectIsNeverReplaced(t *testing.T) {
 	if err := f.Put(ctx, "logs", []byte("x")); !errors.Is(err, fs.ErrExist) {
 		t.Errorf("put over a folder = %v, want an error matching fs.ErrExist", err)
 	}
-	if took := time.Since(began); took > patience/2 {
+	if took := time.Since(began); took > time.Second {
 		t.Errorf("put over a folder took %v: it was retried", took)
 	}
 
@@ -285,8 +279,8 @@ func TestListShowsObjectsOnly(t *testing.T) {
 		}
 	}
 	for _, stray := range []string{
-		tempPrefix + "123",
-		"logs/a/" + tempPrefix + "456",
+		atomicfile.TempPrefix + "123",
+		"logs/a/" + atomicfile.TempPrefix + "456",
 		"logs/a/000003 (1)",
 		"logs/a/000001.sync-conflict-20261129-101010-ABCDEFG",
 		"logs (1)/a/000001",
@@ -417,14 +411,14 @@ func TestAKilledWritersTemporaryFileIsHarmless(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	f := openFolder(t, root)
-	write(t, filepath.Join(root, "logs", "m1", tempPrefix+"999"), "half a rec")
+	write(t, filepath.Join(root, "logs", "m1", atomicfile.TempPrefix+"999"), "half a rec")
 	if err := f.Put(ctx, "logs/m1/000001", []byte("record")); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := f.List(ctx, ""); err != nil || !slices.Equal(got, []string{"logs/m1/000001"}) {
 		t.Errorf("List = %v, %v", got, err)
 	}
-	if _, err := f.Get(ctx, "logs/m1/"+tempPrefix+"999"); !errors.Is(err, ErrName) {
+	if _, err := f.Get(ctx, "logs/m1/"+atomicfile.TempPrefix+"999"); !errors.Is(err, ErrName) {
 		t.Errorf("a temporary file was readable: %v", err)
 	}
 }

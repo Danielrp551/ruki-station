@@ -1,0 +1,162 @@
+package atomicfile
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func leftovers(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found []string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), TempPrefix) {
+			found = append(found, e.Name())
+		}
+	}
+	return found
+}
+
+// Eight writers race for each path, through the system's own way of
+// publishing and through hard links. Exactly one wins each, the rest are told
+// it is taken, the file holds the winner's bytes, and no temporary file is
+// left.
+func TestRacingWritersNeverBothWin(t *testing.T) {
+	t.Parallel()
+	for way, publishWith := range map[string]func(string, string) error{"system": publish, "hard link": publishByLink} {
+		t.Run(way, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			const paths, writers = 60, 8
+			for i := range paths {
+				path := filepath.Join(dir, fmt.Sprintf("%06d", i))
+				start := make(chan struct{})
+				results := make([]error, writers)
+				var wg sync.WaitGroup
+				for w := range writers {
+					wg.Go(func() {
+						<-start
+						results[w] = createNew(path, fmt.Appendf(nil, "writer %d of %d\n", w, i), publishWith)
+					})
+				}
+				close(start)
+				wg.Wait()
+				winner := -1
+				for w, err := range results {
+					switch {
+					case err == nil && winner >= 0:
+						t.Fatalf("%s: writers %d and %d both wrote it", path, winner, w)
+					case err == nil:
+						winner = w
+					case !errors.Is(err, fs.ErrExist):
+						t.Fatalf("%s: writer %d: %v", path, w, err)
+					}
+				}
+				got, err := ReadFile(path)
+				if want := fmt.Sprintf("writer %d of %d\n", winner, i); winner < 0 || err != nil || string(got) != want {
+					t.Fatalf("%s holds %q (%v), want the winner's %q", path, got, err, want)
+				}
+			}
+			if left := leftovers(t, dir); len(left) > 0 {
+				t.Errorf("temporary files left: %v", left)
+			}
+		})
+	}
+}
+
+func TestAFileIsNeverReplaced(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "identity")
+	if err := CreateNew(path, []byte("first")); err != nil {
+		t.Fatal(err)
+	}
+	if err := CreateNew(path, []byte("second")); !errors.Is(err, fs.ErrExist) {
+		t.Errorf("second create = %v, want an error matching fs.ErrExist", err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "first" {
+		t.Errorf("the file holds %q after a refused create", got)
+	}
+	if runtime.GOOS != "windows" {
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("the file's permissions are %v (%v), want 0600", info.Mode().Perm(), err)
+		}
+	}
+	// A folder holding the name takes it too, and says so at once.
+	folder := filepath.Join(dir, "folder")
+	if err := os.Mkdir(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	if err := CreateNew(folder, []byte("x")); !errors.Is(err, fs.ErrExist) {
+		t.Errorf("create over a folder = %v, want an error matching fs.ErrExist", err)
+	}
+	if took := time.Since(began); took > patience/2 {
+		t.Errorf("create over a folder took %v: it was retried", took)
+	}
+	if left := leftovers(t, dir); len(left) > 0 {
+		t.Errorf("refused creates left %v", left)
+	}
+}
+
+// The folder must exist: nothing is made on the way.
+func TestAMissingFolderIsAnError(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "gone")
+	if err := CreateNew(filepath.Join(dir, "file"), []byte("x")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("create in a missing folder = %v, want an error matching fs.ErrNotExist", err)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the folder was made: %v", err)
+	}
+}
+
+// A missing file is an answer, not something to wait for.
+func TestReadingAMissingFileDoesNotWait(t *testing.T) {
+	t.Parallel()
+	began := time.Now()
+	if _, err := ReadFile(filepath.Join(t.TempDir(), "missing")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("read of a missing file = %v", err)
+	}
+	if took := time.Since(began); took > patience/2 {
+		t.Errorf("read of a missing file took %v", took)
+	}
+}
+
+// Past 260 characters Windows needs the \\?\ form unless the machine opted
+// into long paths. On a machine that opted in this checks only that the form
+// works.
+func TestLongPathsWork(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for range 6 {
+		dir = filepath.Join(dir, strings.Repeat("deep", 12))
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, strings.Repeat("n", 60))
+	if len(path) <= 300 {
+		t.Fatalf("the path is only %d characters", len(path))
+	}
+	if err := CreateNew(path, []byte("deep")); err != nil {
+		t.Fatal(err)
+	}
+	if err := CreateNew(path, []byte("again")); !errors.Is(err, fs.ErrExist) {
+		t.Errorf("second create on a long path = %v", err)
+	}
+	if got, err := ReadFile(path); err != nil || string(got) != "deep" {
+		t.Errorf("read on a long path = %q, %v", got, err)
+	}
+}

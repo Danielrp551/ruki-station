@@ -1,0 +1,101 @@
+// Package atomicfile writes new files that appear whole or not at all and
+// never take the place of a file already there, and reads files that
+// Windows may hold for a moment after they are written.
+package atomicfile
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+// TempPrefix starts the name of the temporary file CreateNew writes beside
+// the one it makes. A writer killed midway leaves one behind; it is never
+// taken for the file, and callers that list a folder skip names starting
+// with a dot.
+const TempPrefix = ".tmp-"
+
+// patience bounds how long an operation refused for a reason that passes
+// (see passing) is tried again. It is the bound Go's own tool uses for the
+// same errors.
+const patience = 2 * time.Second
+
+// CreateNew makes a file at path holding data, in a folder that must exist,
+// readable and writable by the owner only. It writes a temporary file beside
+// path, flushes it to disk, and then gives it the name with one operation the
+// system performs whole and that refuses a name already taken. Readers see
+// the file complete or not at all, and of two writers racing for one path
+// exactly one wins; the others get an error matching fs.ErrExist and the file
+// stays as the winner wrote it.
+func CreateNew(path string, data []byte) error {
+	return createNew(path, data, publish)
+}
+
+func createNew(path string, data []byte, publish func(temp, path string) error) error {
+	dir := filepath.Dir(path)
+	temp, err := os.CreateTemp(dir, TempPrefix+"*")
+	if err != nil {
+		return err
+	}
+	// Once published the temporary name is gone, or, after a hard link, is a
+	// second name for the file; either way it goes.
+	defer os.Remove(temp.Name())
+	if _, err := temp.Write(data); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if err := temp.Sync(); err != nil {
+		_ = temp.Close()
+		return err
+	}
+	if err := temp.Close(); err != nil {
+		return err
+	}
+	if err := retry(func() error { return publish(temp.Name(), path) }); err != nil {
+		return err
+	}
+	if err := syncDir(dir); err != nil {
+		return fmt.Errorf("%s is written but its folder could not be flushed: %w", path, err)
+	}
+	return nil
+}
+
+// ReadFile is os.ReadFile, trying again for a moment when the system refuses
+// for a reason that passes.
+func ReadFile(path string) ([]byte, error) {
+	var data []byte
+	err := retry(func() error {
+		var err error
+		data, err = os.ReadFile(path)
+		return err
+	})
+	return data, err
+}
+
+// retry runs op until it succeeds, fails for a reason that does not pass,
+// or patience runs out, waiting twice as long each time.
+func retry(op func() error) error {
+	deadline := time.Now().Add(patience)
+	for wait := time.Millisecond; ; wait *= 2 {
+		err := op()
+		if err == nil || !passing(err) || time.Now().Add(wait).After(deadline) {
+			return err
+		}
+		time.Sleep(wait)
+	}
+}
+
+// publishByLink gives temp the name by making it a hard link, which every
+// system refuses when the name exists. It is the way for file systems that
+// cannot rename without replacing. Where hard links are not supported
+// either, nothing keeps a name from being taken twice, and it says so.
+func publishByLink(temp, path string) error {
+	err := os.Link(temp, path)
+	if err == nil || errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	return fmt.Errorf("this file system can neither rename without replacing nor make hard links, so it cannot keep a name from being taken twice: %w", err)
+}

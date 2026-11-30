@@ -9,29 +9,18 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
+	"github.com/Danielrp551/ruki-station/internal/atomicfile"
 	"github.com/Danielrp551/ruki-station/internal/link"
 )
-
-// tempPrefix starts the name of every file Put writes before it becomes an
-// object. No name in the grammar starts with a dot, so a temporary file is
-// never listed, never read, and never taken for an object.
-const tempPrefix = ".tmp-"
-
-// patience bounds how long an operation refused for a reason that passes
-// (see passing) is tried again. It is the bound Go's own tool uses for the
-// same errors.
-const patience = 2 * time.Second
 
 // Folder is a remote kept in a folder: on this disk, on a network share, or
 // in a folder a file-sync tool copies between machines.
 //
-// Each object is a file at its name below the root. Put writes a temporary
-// file beside it, flushes it to disk, and then gives it the name with one
-// operation the system performs whole and that refuses a name already
-// taken. Readers see an object complete or not at all, and of two writers
-// racing for one name exactly one wins.
+// Each object is a file at its name below the root, made with
+// atomicfile.CreateNew: readers see an object complete or not at all, and of
+// two writers racing for one name exactly one wins. The temporary files it
+// writes start with a dot, which no name does, so they are never objects.
 //
 // That holds where every machine writes through one file system: a local
 // disk or a network share. A file-sync tool copies files between separate
@@ -44,8 +33,7 @@ const patience = 2 * time.Second
 // its place on the local disk. A mount point with nothing mounted is an
 // existing empty folder; telling it from a remote is the caller's job.
 type Folder struct {
-	root    string
-	publish func(temp, name string) error
+	root string
 }
 
 // OpenFolder returns the remote kept in root, an existing folder named by an
@@ -61,7 +49,7 @@ func OpenFolder(root string) (*Folder, error) {
 	if !info.IsDir() {
 		return nil, fmt.Errorf("remote: %s is not a folder", root)
 	}
-	return &Folder{root: filepath.Clean(root), publish: publish}, nil
+	return &Folder{root: filepath.Clean(root)}, nil
 }
 
 // Get returns the object stored under name.
@@ -80,11 +68,7 @@ func (f *Folder) Get(ctx context.Context, name string) ([]byte, error) {
 	if !isObject(info.Mode(), path) {
 		return nil, fmt.Errorf("remote: %s is not an object", path)
 	}
-	var data []byte
-	err = retry(ctx, func() error {
-		data, err = os.ReadFile(path)
-		return err
-	})
+	data, err := atomicfile.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("remote: %w", err)
 	}
@@ -103,30 +87,8 @@ func (f *Folder) Put(ctx context.Context, name string, data []byte) error {
 	if err := f.makeFolders(name); err != nil {
 		return err
 	}
-	dir := filepath.Dir(path)
-	temp, err := os.CreateTemp(dir, tempPrefix+"*")
-	if err != nil {
-		return fmt.Errorf("remote: %w", err)
-	}
-	// Once published the temporary name is gone, or, after a hard link, is a
-	// second name for the object; either way it goes.
-	defer os.Remove(temp.Name())
-	if _, err := temp.Write(data); err != nil {
-		_ = temp.Close()
-		return fmt.Errorf("remote: %w", err)
-	}
-	if err := temp.Sync(); err != nil {
-		_ = temp.Close()
-		return fmt.Errorf("remote: %w", err)
-	}
-	if err := temp.Close(); err != nil {
-		return fmt.Errorf("remote: %w", err)
-	}
-	if err := retry(ctx, func() error { return f.publish(temp.Name(), path) }); err != nil {
+	if err := atomicfile.CreateNew(path, data); err != nil {
 		return fmt.Errorf("remote: storing %s: %w", name, err)
-	}
-	if err := syncDir(dir); err != nil {
-		return fmt.Errorf("remote: %s is stored but its folder could not be flushed: %w", name, err)
 	}
 	return nil
 }
@@ -190,23 +152,6 @@ func walk(ctx context.Context, path, name string, names *[]string) error {
 	return nil
 }
 
-// retry runs op until it succeeds, fails for a reason that does not pass,
-// or patience runs out, waiting twice as long each time.
-func retry(ctx context.Context, op func() error) error {
-	deadline := time.Now().Add(patience)
-	for wait := time.Millisecond; ; wait *= 2 {
-		err := op()
-		if err == nil || !passing(err) || time.Now().Add(wait).After(deadline) {
-			return err
-		}
-		select {
-		case <-ctx.Done():
-			return err
-		case <-time.After(wait):
-		}
-	}
-}
-
 // isObject tells whether a file of this mode at path can hold an object: a
 // regular file, or a file reported as irregular that is not a link. Since Go
 // 1.23 Windows reports every reparse point other than a symbolic link as
@@ -246,16 +191,4 @@ func (f *Folder) makeFolders(name string) error {
 		}
 	}
 	return nil
-}
-
-// publishByLink gives temp the name by making it a hard link, which every
-// system refuses when the name exists. It is the way for file systems that
-// cannot rename without replacing. Where hard links are not supported
-// either, nothing keeps a name from being taken twice, and it says so.
-func publishByLink(temp, name string) error {
-	err := os.Link(temp, name)
-	if err == nil || errors.Is(err, fs.ErrExist) {
-		return err
-	}
-	return fmt.Errorf("this file system can neither rename without replacing nor make hard links, so it cannot keep a name from being taken twice: %w", err)
 }
