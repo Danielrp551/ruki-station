@@ -125,6 +125,15 @@ func Name(key EpochKey, content []byte) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
+// Digest returns the SHA-256 of parts taken as what purpose says they are,
+// for naming things by content where no key is involved: the fingerprint of
+// a machine's public keys, the chain of a log. Parts are length-prefixed, so
+// no two lists of parts have the same digest by being joined the same.
+func Digest(purpose string, parts ...[]byte) [sha256.Size]byte {
+	all := append([][]byte{[]byte(labelPrefix + "digest"), []byte(purpose)}, parts...)
+	return sha256.Sum256(bind(all...))
+}
+
 // Sign signs msg with Ed25519 as what purpose says it is, so a signature made
 // for one kind of object is never valid for another.
 func Sign(key ed25519.PrivateKey, purpose string, msg []byte) []byte {

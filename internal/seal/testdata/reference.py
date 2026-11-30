@@ -7,6 +7,7 @@ and checked against the test vector of draft-irtf-cfrg-xchacha-03. Run with
 any Python 3 that has "cryptography" installed; it prints the vectors.
 """
 
+import base64
 import hashlib
 import hmac
 import struct
@@ -96,6 +97,17 @@ sealed = b"\x01" + nonce + xchacha20poly1305_seal(
 print("sealed:", sealed.hex())
 
 print("name:", hmac.new(derive(epoch_key, b"name"), plaintext, hashlib.sha256).hexdigest())
+
+digest = hashlib.sha256(bind(b"ruki-station/v1/digest", b"log record", b"previous", b"record")).digest()
+print("digest:", digest.hex())
+
+# internal/identity's fingerprint: the first 10 bytes of a digest of the
+# machine id and both public keys, in base32, as four groups of four.
+fingerprint = hashlib.sha256(bind(b"ruki-station/v1/digest", b"fingerprint",
+                                  b"0123456789abcdef0123456789abcdef", b"age1pq1example",
+                                  bytes(range(32)))).digest()
+groups = base64.b32encode(fingerprint[:10]).decode()
+print("fingerprint:", "-".join(groups[i:i + 4] for i in range(0, 16, 4)))
 
 seed = bytes(range(0xA0, 0xC0))
 signer = Ed25519PrivateKey.from_private_bytes(seed)

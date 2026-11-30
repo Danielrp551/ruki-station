@@ -26,6 +26,7 @@ const (
 	referenceSealed = "01404142434445464748494a4b4c4d4e4f5051525354555657" +
 		"09c79c6035250e621aa9b29b753cd667476725de7c4cef86640ffb979f5cc47cc90843ba874b11f73feff06d2f74e3eac377a2"
 	referenceName      = "588e92e981655864c522f71f41dea1ec17249eba137781e827c5103070588855"
+	referenceDigest    = "d672b495125d956dbda8ccb40242e09dbbbf35565aab49a884138ac46a440b78"
 	referenceSignature = "e6dbab262cb31cc7548e7f62e6400ba0855dd213a36791f419ffd5f7c3ef8309" +
 		"572c794ae38e6a9140bc48e76265742056ea230abfe6b000f7999df2de4df80b"
 )
@@ -55,6 +56,9 @@ func TestSealMatchesTheReferenceImplementation(t *testing.T) {
 	}
 	if got := Name(referenceKey, referenceText); got != referenceName {
 		t.Errorf("Name = %s, want %s", got, referenceName)
+	}
+	if got := Digest("log record", []byte("previous"), []byte("record")); hex.EncodeToString(got[:]) != referenceDigest {
+		t.Errorf("Digest = %x, want %s", got, referenceDigest)
 	}
 	signer := ed25519.NewKeyFromSeed(sequence(0xA0, 32))
 	if got := Sign(signer, "log record", []byte("record bytes")); hex.EncodeToString(got) != referenceSignature {
@@ -228,5 +232,24 @@ func TestBindNeverJoinsTwoListsTheSame(t *testing.T) {
 			t.Errorf("lists %d and %d bind the same", i, j)
 		}
 		seen[k] = i
+	}
+}
+
+func TestDigestsAreBoundToPurposeAndParts(t *testing.T) {
+	t.Parallel()
+	seen := map[[32]byte]string{}
+	for name, d := range map[string][32]byte{
+		"reference":      Digest("log record", []byte("previous"), []byte("record")),
+		"other purpose":  Digest("fingerprint", []byte("previous"), []byte("record")),
+		"joined":         Digest("log record", []byte("previousrecord")),
+		"moved boundary": Digest("log record", []byte("previou"), []byte("srecord")),
+		"into purpose":   Digest("log recordprevious", []byte("record")),
+		"no parts":       Digest("log record"),
+		"empty part":     Digest("log record", nil),
+	} {
+		if other, ok := seen[d]; ok {
+			t.Errorf("%s and %s have the same digest", name, other)
+		}
+		seen[d] = name
 	}
 }
