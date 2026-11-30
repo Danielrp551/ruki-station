@@ -48,7 +48,7 @@ type Skipped struct {
 //
 // What could not be read is reported as unknown, never left out silently:
 // left out, it would look deleted, and the deletion would reach every other
-// machine.
+// machine. That holds for a project's folder too, which may be a link.
 func Scan(projects string) ([]File, []Skipped, error) {
 	keys, err := os.ReadDir(projects)
 	if err != nil {
@@ -59,8 +59,19 @@ func Scan(projects string) ([]File, []Skipped, error) {
 	var skipped []Skipped
 	for _, k := range keys {
 		key := k.Name()
-		dir := filepath.Join(projects, key, folder)
+		project := filepath.Join(projects, key)
+		dir := filepath.Join(project, folder)
 		whole := key + "/" + folder + "/"
+		// Found by the independent review: a project's folder that is a link
+		// leading nowhere hid its memory folder, which looked absent, and its
+		// files deleted. A project's folder that cannot be reached is unknown.
+		switch info, err := os.Stat(project); {
+		case err != nil && IsKey(key):
+			skipped = append(skipped, Skipped{Disk: project, Reason: "the project's folder cannot be reached: " + err.Error(), Path: whole, Unknown: true})
+			continue
+		case err != nil || !info.IsDir():
+			continue
+		}
 		if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -73,7 +84,7 @@ func Scan(projects string) ([]File, []Skipped, error) {
 			skipped = append(skipped, Skipped{Disk: dir, Reason: reason, Path: whole, Unknown: true})
 			continue
 		}
-		if !projectKey.MatchString(key) {
+		if !IsKey(key) {
 			skipped = append(skipped, Skipped{Disk: dir, Reason: "the project folder's name is not a project key"})
 			continue
 		}
@@ -118,6 +129,26 @@ func Scan(projects string) ([]File, []Skipped, error) {
 		}
 	}
 	return files, skipped, nil
+}
+
+// Projects returns the project keys below projects whose folder is there and
+// can be reached, with memory or without. A project's memory belongs beside
+// its folder, in the profile that uses it.
+func Projects(projects string) ([]string, error) {
+	entries, err := os.ReadDir(projects)
+	if err != nil {
+		return nil, fmt.Errorf("memory: %w", err)
+	}
+	var keys []string
+	for _, e := range entries {
+		if !IsKey(e.Name()) {
+			continue
+		}
+		if info, err := os.Stat(filepath.Join(projects, e.Name())); err == nil && info.IsDir() {
+			keys = append(keys, e.Name())
+		}
+	}
+	return keys, nil
 }
 
 // readable tells whether a file of this type is read as memory: a regular

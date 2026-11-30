@@ -150,6 +150,78 @@ func TestScanFindsTheMemoryOfEveryProject(t *testing.T) {
 	}
 }
 
+// Found by the independent review: a project's folder that is a link leading
+// nowhere hid its memory folder, which looked absent, and its files deleted.
+func TestScanReportsAProjectFolderOutOfReachAsUnknown(t *testing.T) {
+	t.Parallel()
+	projects := t.TempDir()
+	target := filepath.Join(t.TempDir(), "project-on-a-drive")
+	write(t, filepath.Join(target, "memory", "notes.md"), "notes")
+	if err := link.Dir(filepath.Join(projects, "C--src-a"), target); err != nil {
+		t.Fatal(err)
+	}
+	if err := link.Dir(filepath.Join(projects, "not a key"), target); err != nil {
+		t.Fatal(err)
+	}
+	files, skipped, err := Scan(projects)
+	if err != nil || len(files) != 1 || len(skipped) != 1 {
+		t.Fatalf("within reach: %d files, skipped %+v, %v", len(files), skipped, err)
+	}
+	if err := os.Rename(target, target+"-unmounted"); err != nil {
+		t.Fatal(err)
+	}
+	files, skipped, err = Scan(projects)
+	if err != nil || len(files) != 0 {
+		t.Fatalf("out of reach: %d files, %v", len(files), err)
+	}
+	var unknown []string
+	for _, s := range skipped {
+		if s.Unknown {
+			unknown = append(unknown, s.Path)
+		}
+	}
+	// The folder that is no project key is never synchronized, so it is not
+	// unknown: nothing of it could look deleted.
+	if !slices.Equal(unknown, []string{"C--src-a/memory/"}) {
+		t.Errorf("out of reach, unknown = %v, want the project's whole memory; skipped %+v", unknown, skipped)
+	}
+}
+
+func TestProjectsAreTheFoldersOfProjectKeys(t *testing.T) {
+	t.Parallel()
+	projects := t.TempDir()
+	for _, dir := range []string{"C--src-a", "C--src-b/memory", "not a key"} {
+		if err := os.MkdirAll(filepath.Join(projects, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(t, filepath.Join(projects, "C--src-file"), "a file, not a folder")
+	target := filepath.Join(t.TempDir(), "elsewhere")
+	if err := os.MkdirAll(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := link.Dir(filepath.Join(projects, "C--src-linked"), target); err != nil {
+		t.Fatal(err)
+	}
+	gone := filepath.Join(t.TempDir(), "gone")
+	if err := os.MkdirAll(gone, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := link.Dir(filepath.Join(projects, "C--src-gone"), gone); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(gone); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := Projects(projects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"C--src-a", "C--src-b", "C--src-linked"}; !slices.Equal(keys, want) {
+		t.Errorf("Projects = %v, want %v", keys, want)
+	}
+}
+
 func TestGuards(t *testing.T) {
 	t.Parallel()
 	g := DefaultGuards()

@@ -173,10 +173,7 @@ func TestEveryProfilesMemoryIsKept(t *testing.T) {
 	write(filepath.Join(other, "projects"), "C--src-b", "b.md")
 	write(projects(s), "C--src-both", "x.md")
 	write(filepath.Join(other, "projects"), "C--src-both", "y.md")
-	tree, err := newMemoryTree(s.UserHome)
-	if err != nil {
-		t.Fatal(err)
-	}
+	tree := newMemoryTree(s.UserHome)
 	found, err := tree.Scan()
 	if err != nil {
 		t.Fatal(err)
@@ -218,16 +215,206 @@ func TestProfilesSharingAFolderAreOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeMemory(t, s, "C--src-a", "a.md", "- note\n")
-	tree, err := newMemoryTree(s.UserHome)
-	if err != nil {
-		t.Fatal(err)
-	}
+	tree := newMemoryTree(s.UserHome)
 	found, err := tree.Scan()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(found.Files) != 1 || len(found.Unknown) != 0 {
 		t.Errorf("one folder seen through two profiles gave %d files and unknowns %v", len(found.Files), found.Unknown)
+	}
+}
+
+// addProfile makes a Claude Code profile ~/.claude-<name> of s and returns
+// its folder.
+func addProfile(t *testing.T, s Station, name string) string {
+	t.Helper()
+	dir := filepath.Join(s.UserHome, ".claude-"+name)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func writeAt(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Found by the independent review: a profile whose projects folder is a link
+// to a place not there for one cycle dropped out of the profiles silently,
+// and every memory file behind it was published as deleted. A profile folder
+// that is such a link did the same. Both now stop the cycle, which changes
+// nothing, and the other machine keeps its copies.
+func TestAProfileOutOfReachStopsTheCycle(t *testing.T) {
+	t.Parallel()
+	for name, setUp := range map[string]func(t *testing.T, s Station, target string){
+		"projects folder": func(t *testing.T, s Station, target string) {
+			if err := link.Dir(filepath.Join(addProfile(t, s, "work"), "projects"), target); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"profile folder": func(t *testing.T, s Station, target string) {
+			writeAt(t, filepath.Join(target, "settings.json"), "{}")
+			if err := link.Dir(filepath.Join(s.UserHome, ".claude-work"), target); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			laptop, pc, _ := joined(t)
+			target := filepath.Join(t.TempDir(), "on-a-drive")
+			projectsBehind := target
+			if name == "profile folder" {
+				projectsBehind = filepath.Join(target, "projects")
+			}
+			writeAt(t, filepath.Join(projectsBehind, "C--src-work", "memory", "notes.md"), "- a work note\n")
+			setUp(t, laptop, target)
+			writeMemory(t, laptop, "C--src-home", "notes.md", "- a home note\n")
+			if r, err := laptop.Sync(ctx, DefaultPolicy(), false); err != nil || r.Published != 2 {
+				t.Fatalf("laptop: %+v %v", r, err)
+			}
+			if _, err := pc.Sync(ctx, DefaultPolicy(), false); err != nil {
+				t.Fatal(err)
+			}
+
+			moved := target + "-unmounted"
+			if err := os.Rename(target, moved); err != nil {
+				t.Fatal(err)
+			}
+			for _, preview := range []bool{true, false} {
+				if r, err := laptop.Sync(ctx, DefaultPolicy(), preview); !errors.Is(err, ErrOutOfReach) || r.Published != 0 {
+					t.Errorf("out of reach, preview %v: %+v, %v, want ErrOutOfReach", preview, r, err)
+				}
+			}
+			if err := os.Rename(moved, target); err != nil {
+				t.Fatal(err)
+			}
+			rp, err := pc.Sync(ctx, DefaultPolicy(), false)
+			if err != nil || len(rp.Removed) != 0 {
+				t.Errorf("the PC: %+v, %v", rp, err)
+			}
+			if r, err := laptop.Sync(ctx, DefaultPolicy(), false); err != nil || r.Published != 0 {
+				t.Errorf("within reach again, the laptop: %+v, %v", r, err)
+			}
+		})
+	}
+}
+
+// Found by the independent review: where profiles keep their own projects
+// folders and share a project's memory folder through a link, the one folder
+// was seen twice, taken for two, and never synchronized. It is one; and two
+// keys whose memory is one folder are synchronized once, as the first, across
+// profiles as within one: here the second key is alone in a third profile's
+// folder, where the scan of that folder alone cannot tell.
+func TestOneMemoryFolderSeenFromTwoProfilesIsOne(t *testing.T) {
+	t.Parallel()
+	s := machineAt(t)
+	writeMemory(t, s, "C--src-a", "a.md", "- note\n")
+	for profile, key := range map[string]string{"work": "C--src-a", "other": "C--src-b"} {
+		dir := filepath.Join(addProfile(t, s, profile), "projects", key)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := link.Dir(filepath.Join(dir, "memory"), filepath.Join(projects(s), "C--src-a", "memory")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tree := newMemoryTree(s.UserHome)
+	found, err := tree.Scan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(found.Files) != 1 || found.Files[0].Path != "C--src-a/memory/a.md" {
+		t.Errorf("files = %+v", found.Files)
+	}
+	if !slices.Equal(found.Unknown, []string{"C--src-b/memory/"}) {
+		t.Errorf("unknown = %v, want the second key's memory, the same folder as the first's", found.Unknown)
+	}
+	disk, err := tree.Locate("C--src-a/memory/new.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAt(t, disk, "- new\n")
+	if _, ok := readMemory(t, s, "C--src-a", "new.md"); !ok {
+		t.Errorf("Locate gave %s, not in the one memory folder", disk)
+	}
+}
+
+// Found by the independent review: memory of a project this machine has but
+// with no memory yet went to the default profile's folder, where the profile
+// that uses the project never looks. It goes beside the project's folder; a
+// project in two profiles' folders goes to the default profile's if that is
+// one of them, and otherwise is not written, since whose it is cannot be told.
+func TestMemoryOfAProjectGoesWhereItsProfileLooks(t *testing.T) {
+	t.Parallel()
+	s := machineAt(t)
+	work := filepath.Join(addProfile(t, s, "work"), "projects")
+	other := filepath.Join(addProfile(t, s, "other"), "projects")
+	for _, dir := range []string{
+		filepath.Join(work, "C--src-w"),
+		filepath.Join(work, "C--src-shared"), filepath.Join(projects(s), "C--src-shared"),
+		filepath.Join(work, "C--src-two"), filepath.Join(other, "C--src-two"),
+	} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tree := newMemoryTree(s.UserHome)
+	if _, err := tree.Locate("C--src-w/memory/notes.md"); err == nil {
+		t.Error("Locate before a scan answered")
+	}
+	if _, err := tree.Scan(); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{
+		"C--src-w/memory/notes.md":      filepath.Join(work, "C--src-w", "memory", "notes.md"),
+		"C--src-shared/memory/notes.md": filepath.Join(projects(s), "C--src-shared", "memory", "notes.md"),
+		"C--src-new/memory/notes.md":    filepath.Join(projects(s), "C--src-new", "memory", "notes.md"),
+	} {
+		if got, err := tree.Locate(path); err != nil || got != want {
+			t.Errorf("Locate(%s) = %s, %v, want %s", path, got, err, want)
+		}
+	}
+	if got, err := tree.Locate("C--src-two/memory/notes.md"); err == nil {
+		t.Errorf("Locate of a project in two profiles, neither the default = %s, want an error", got)
+	}
+}
+
+// Found by the independent review: a dry run on a machine where Claude Code
+// had not made its projects folder made it. Nothing is made until memory is
+// written, and then where Claude Code looks.
+func TestADryRunMakesNoFolder(t *testing.T) {
+	t.Parallel()
+	laptop, pc, _ := joined(t)
+	writeMemory(t, laptop, "C--src-a", "a.md", "- note\n")
+	if _, err := laptop.Sync(ctx, DefaultPolicy(), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(projects(pc)); err != nil {
+		t.Fatal(err)
+	}
+	r, err := pc.Sync(ctx, DefaultPolicy(), true)
+	if err != nil || !r.Preview || !slices.Equal(r.Written, []string{"C--src-a/memory/a.md"}) {
+		t.Fatalf("preview: %+v %v", r, err)
+	}
+	if _, err := os.Stat(projects(pc)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the dry run made %s: %v", projects(pc), err)
+	}
+	if _, err := pc.Sync(ctx, DefaultPolicy(), false); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := readMemory(t, pc, "C--src-a", "a.md"); !ok || got != "- note\n" {
+		t.Errorf("after the cycle, the PC holds %q, %v", got, ok)
 	}
 }
 

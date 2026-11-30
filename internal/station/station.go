@@ -210,10 +210,7 @@ func (s Station) Sync(ctx context.Context, p Policy, preview bool) (reconcile.Re
 	if err := p.check(); err != nil {
 		return reconcile.Report{}, err
 	}
-	tree, err := newMemoryTree(s.UserHome)
-	if err != nil {
-		return reconcile.Report{}, err
-	}
+	tree := newMemoryTree(s.UserHome)
 	if preview {
 		return reconcile.Preview(ctx, m, tree, p.reconcile())
 	}

@@ -62,13 +62,19 @@ func ParsePath(path string) (key, name string, err error) {
 		return "", "", fmt.Errorf("%w: %q is not <project key>/memory/<name>", ErrPath, path)
 	}
 	key, name = parts[0], parts[2]
-	if len(key) > maxName || !projectKey.MatchString(key) || reservedDevice.MatchString(key) {
+	if !IsKey(key) {
 		return "", "", fmt.Errorf("%w: %q is not a project key", ErrPath, key)
 	}
 	if problem := nameProblem(name); problem != "" {
 		return "", "", fmt.Errorf("%w: %q %s", ErrPath, name, problem)
 	}
 	return key, name, nil
+}
+
+// IsKey tells whether name is a project key, the name of a project's folder
+// as ParsePath takes it.
+func IsKey(name string) bool {
+	return len(name) <= maxName && projectKey.MatchString(name) && !reservedDevice.MatchString(name)
 }
 
 func nameProblem(name string) string {

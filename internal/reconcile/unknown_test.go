@@ -41,6 +41,46 @@ func TestAFileThatCannotBeReadIsNotDeleted(t *testing.T) {
 	}
 }
 
+// Found by the second independent review: one level up from the case below,
+// a project's folder that is a link to a place not there for one cycle made
+// its memory folder look absent, and every other machine deleted its files.
+func TestAProjectFolderBehindALinkThatIsDownIsNotEmptied(t *testing.T) {
+	t.Parallel()
+	laptop, pc := stations(t)
+	target := filepath.Join(t.TempDir(), "project-on-a-drive")
+	if err := os.MkdirAll(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := link.Dir(filepath.Join(laptop.tree.projects, "C--src-acme-billing"), target); err != nil {
+		t.Fatal(err)
+	}
+	laptop.write(t, notesPath, memoryText("2026-11-29T10:00:00Z", threeParagraphs))
+	laptop.write(t, "C--src-acme-other/memory/keep.md", "- keep\n")
+	laptop.cycle(t)
+	pc.cycle(t)
+
+	moved := target + "-unmounted"
+	if err := os.Rename(target, moved); err != nil {
+		t.Fatal(err)
+	}
+	r := laptop.cycle(t)
+	if err := os.Rename(moved, target); err != nil {
+		t.Fatal(err)
+	}
+	if r.Published != 0 {
+		t.Errorf("the laptop published %d versions while its project folder's link led nowhere", r.Published)
+	}
+	if rp := pc.cycle(t); slices.Contains(rp.Removed, notesPath) {
+		t.Fatal("the PC deleted the files of a project folder that was only out of reach")
+	}
+	if _, ok := pc.read(t, notesPath); !ok {
+		t.Fatal("the PC's copy is gone")
+	}
+	if r := laptop.cycle(t); r.Published != 0 || len(r.Written) != 0 {
+		t.Errorf("once within reach, the laptop did %+v", r)
+	}
+}
+
 // Found by the independent review: a memory folder that is a link to a
 // place not there for one cycle, as a drive not mounted, looked emptied, and
 // every other machine deleted its files.
