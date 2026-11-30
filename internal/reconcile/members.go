@@ -276,13 +276,21 @@ var ErrFingerprint = errors.New("reconcile: the fingerprint does not match the k
 // record carrying it, with every member this machine trusts, is appended to
 // this machine's log.
 func Enroll(ctx context.Context, m Machine, machine, fingerprint string) error {
+	if !machineName.MatchString(machine) {
+		return fmt.Errorf("reconcile: %q is not a machine id", machine)
+	}
 	s, err := open(m)
 	if err != nil {
 		return err
 	}
 	defer s.close()
+	// What the logs say decides who is a member: an Enroll stopped after its
+	// record was published left this machine's state without the new member.
+	if err := s.readLogs(ctx); err != nil {
+		return err
+	}
 	if _, member := s.state.Members[machine]; member {
-		return nil
+		return s.save()
 	}
 	object, err := m.Remote.Get(ctx, requestName(machine))
 	if err != nil {
@@ -305,9 +313,6 @@ func Enroll(ctx context.Context, m Machine, machine, fingerprint string) error {
 	}
 	if !sameFingerprint(got, fingerprint) {
 		return fmt.Errorf("%w: machine %s's keys have %s", ErrFingerprint, machine, got)
-	}
-	if err := s.readLogs(ctx); err != nil {
-		return err
 	}
 	recipient, err := age.ParseHybridRecipient(keys.Recipient)
 	if err != nil {
@@ -334,9 +339,13 @@ func Enroll(ctx context.Context, m Machine, machine, fingerprint string) error {
 
 // Join finishes letting this machine in, once a member has enrolled it.
 // enrollerFingerprint is what the person read on the screen of the machine
-// that enrolled this one; unless the enrollment was signed by keys with
-// exactly that fingerprint, nothing is done. This machine then trusts the
-// members the enroller listed, and reads their logs from the start.
+// that enrolled this one. Nothing found on the remote is believed before it
+// is checked: the enroll record must be stored where its own machine and
+// place say, its writer must have exactly that fingerprint, and the writer's
+// whole log up to it must open with the keys of that fingerprint and end in
+// that very record. Only then are the members it lists trusted, its epoch
+// taken and its wrap opened. A remote may hold forged enrollments beside the
+// real one; each is tried, and none can stand in for it.
 func Join(ctx context.Context, m Machine, enrollerFingerprint string) error {
 	l, err := lockState(m)
 	if err != nil {
@@ -347,70 +356,102 @@ func Join(ctx context.Context, m Machine, enrollerFingerprint string) error {
 		return errors.New("reconcile: this machine already has a state for this remote")
 	}
 	me := m.Identity.Machine
-	r, e, err := findEnrollment(ctx, m.Remote, me)
+	candidates, err := enrollmentsOf(ctx, m.Remote, me)
 	if err != nil {
 		return err
 	}
-	enroller, ok := e.Members[r.Machine]
-	if !ok {
-		return fmt.Errorf("reconcile: the enrollment of this machine does not list its own writer, %s", r.Machine)
+	if len(candidates) == 0 {
+		return errors.New("reconcile: no member has enrolled this machine yet: run enroll on a machine already in, with this machine's fingerprint")
+	}
+	var refused []error
+	for _, c := range candidates {
+		st, err := c.check(ctx, m, enrollerFingerprint)
+		if err != nil {
+			refused = append(refused, err)
+			continue
+		}
+		return st.save(m.State)
+	}
+	return errors.Join(refused...)
+}
+
+// candidate is an enroll record for this machine found on the remote,
+// before anything about it is believed.
+type candidate struct {
+	machine string
+	seq     uint64
+	object  []byte
+	record  ledger.Record
+	body    enrollment
+}
+
+// check returns the state that joining by c would give, or why c is not to
+// be believed.
+func (c candidate) check(ctx context.Context, m Machine, typed string) (*state, error) {
+	enroller, ok := c.body.Members[c.machine]
+	if !ok || enroller.Machine != c.machine {
+		return nil, fmt.Errorf("reconcile: an enrollment in the log of %s does not list its own writer", c.machine)
 	}
 	got, err := enroller.fingerprint()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if !sameFingerprint(got, enrollerFingerprint) {
-		return fmt.Errorf("%w: machine %s, which enrolled this one, has %s", ErrFingerprint, r.Machine, got)
+	if !sameFingerprint(got, typed) {
+		return nil, fmt.Errorf("%w: machine %s, which enrolled this one, has %s", ErrFingerprint, c.machine, got)
 	}
-	// The enroller's log, from its start to this enrollment, must be its own.
 	var prev [32]byte
-	for seq := uint64(1); seq <= r.Seq; seq++ {
-		object, err := m.Remote.Get(ctx, ledger.Name(r.Machine, seq))
+	for seq := uint64(1); seq <= c.seq; seq++ {
+		object, err := m.Remote.Get(ctx, ledger.Name(c.machine, seq))
 		if err != nil {
-			return err
+			return nil, err
 		}
-		rec, err := ledger.Open(object, r.Machine, seq, enroller.Signing)
+		rec, err := ledger.Open(object, c.machine, seq, enroller.Signing)
 		if err != nil {
-			return err
+			return nil, fmt.Errorf("%w: %w", ErrTampered, err)
 		}
 		if rec.Prev != prev {
-			return fmt.Errorf("reconcile: the log of %s is broken at %d", r.Machine, seq)
+			return nil, fmt.Errorf("%w: the log of %s is broken at %d", ErrTampered, c.machine, seq)
 		}
 		prev = ledger.Digest(object)
+		if seq == c.seq && !bytes.Equal(object, c.object) {
+			return nil, fmt.Errorf("%w: the enrollment found is not the record stored at %s", ErrTampered, ledger.Name(c.machine, seq))
+		}
 	}
+	me := m.Identity.Machine
 	mine := keysOf(m.Identity)
-	if listed := e.Members[me]; listed.Recipient != mine.Recipient || !bytes.Equal(listed.Signing, mine.Signing) || e.Member.Machine != me {
-		return fmt.Errorf("reconcile: machine %s enrolled other keys under this machine's id", r.Machine)
+	if listed := c.body.Members[me]; c.body.Member.Machine != me || listed.Recipient != mine.Recipient || !bytes.Equal(listed.Signing, mine.Signing) {
+		return nil, fmt.Errorf("reconcile: machine %s enrolled other keys under this machine's id", c.machine)
 	}
-	if _, err := seal.Unwrap(e.Wrap, m.Identity.Age); err != nil {
-		return fmt.Errorf("reconcile: the enrollment's wrap does not open with this machine's identity: %w", err)
+	if _, err := seal.Unwrap(c.body.Wrap, m.Identity.Age); err != nil {
+		return nil, fmt.Errorf("reconcile: the enrollment's wrap does not open with this machine's identity: %w", err)
 	}
-	st := &state{Format: stateFormat, Machine: me, Epoch: r.Epoch, Wrap: e.Wrap, Members: e.Members,
-		Logs: map[string]position{}, Local: map[string]string{}}
-	return st.save(m.State)
+	return &state{Format: stateFormat, Machine: me, Epoch: c.record.Epoch, Wrap: c.body.Wrap, Members: c.body.Members,
+		Logs: map[string]position{}, Local: map[string]string{}}, nil
 }
 
-// findEnrollment looks through every log for the record that enrolls
-// machine. Nothing it finds is trusted yet: Join checks it before acting.
-func findEnrollment(ctx context.Context, r remote.Remote, machine string) (ledger.Record, enrollment, error) {
+// enrollmentsOf returns every enroll record for machine on the remote that
+// is stored at the name its own machine and place give. None is checked
+// further here.
+func enrollmentsOf(ctx context.Context, r remote.Remote, machine string) ([]candidate, error) {
 	names, err := r.List(ctx, "logs")
 	if err != nil {
-		return ledger.Record{}, enrollment{}, err
+		return nil, err
 	}
 	slices.Sort(names)
+	var out []candidate
 	for _, n := range names {
 		object, err := r.Get(ctx, n)
 		if err != nil {
 			continue
 		}
 		rec, err := ledger.Peek(object)
-		if err != nil || rec.Kind != ledger.Enroll {
+		if err != nil || rec.Kind != ledger.Enroll || ledger.Name(rec.Machine, rec.Seq) != n {
 			continue
 		}
 		var e enrollment
 		if json.Unmarshal(rec.Body, &e) == nil && e.Member.Machine == machine {
-			return rec, e, nil
+			out = append(out, candidate{machine: rec.Machine, seq: rec.Seq, object: object, record: rec, body: e})
 		}
 	}
-	return ledger.Record{}, enrollment{}, fmt.Errorf("reconcile: no member has enrolled this machine yet: run enroll on a machine already in, with this machine's fingerprint")
+	return out, nil
 }
