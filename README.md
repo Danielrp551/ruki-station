@@ -132,12 +132,15 @@ ruki-station status                          # what this machine knows, the remo
   overlap keep both versions between conflict markers, which `sync` lists.
 - **Damage does not spread.** A file that holds NUL bytes, is not UTF-8, was
   left empty or lost most of itself is not published; a cycle that would
-  overwrite or delete too many files, or leave none, stops before changing
-  anything; a file, a project folder or a profile that cannot be read or
-  reached is never taken for deleted.
-- **A hostile remote can delay a file, not stop the rest.** Nothing read from
-  the remote is believed unless a member signed it, nothing is read past the
-  size it may have, and a damaged object stops only its own file.
+  delete more than half the files, or overwrite too many, stops before
+  changing anything, and a file moved is not deleted; a file, a project
+  folder or a profile that cannot be read or reached is never taken for
+  deleted.
+- **A remote that misbehaves is not believed.** Nothing read from it is
+  believed unless a member signed it, nothing is read past the size it may
+  have, and a damaged or missing blob withholds only its own file. A log that
+  is not what its writer wrote stops every cycle, on purpose, until a person
+  looks.
 - **A cycle can stop anywhere** and the next one finishes it: blobs, then the
   record naming them, then the files, each step journaled once it is durable.
   The tests stop a cycle at every such step, on either machine.
@@ -230,6 +233,13 @@ three. Scheduled tasks are only read on Windows.
 - Project keys longer than 200 characters are refused, because Claude Code
   shortens them in a way its documentation does not specify.
 - Moves stay on one volume; a move across volumes would be a copy.
+- Synchronisation: a dry run changes nothing, except that it finishes the
+  recovery of a cycle that was stopped, as any command does. Two Windows
+  machines whose folders for one project differ only in case (`C--src-x` and
+  `c--src-x`) do not keep that project's memory the same; give the two
+  folders the same name.
+  A remote anyone else can write to can stop a machine's cycles, by putting
+  a file where its blobs go.
 - In a project key every character that is not a letter or a digit becomes
   `-`, so the key of a sibling such as `REPOS-old` reads like that of a
   subfolder `REPOS\old`. A mention of such a sibling's key in text is
