@@ -23,15 +23,27 @@ type Guards struct {
 // file of a kilobyte or more that lost more than half of itself.
 func DefaultGuards() Guards { return Guards{MaxShrink: 0.5, ShrinkFloor: 1024} }
 
+// zeroRun is the shortest run of NUL bytes taken for a write that did not
+// land, wherever it falls in a file.
+const zeroRun = 16
+
+var zeros = make([]byte, zeroRun)
+
 // Check returns why next may not be published over previous, the version
 // last agreed on (nil when there was none), or nil when it may.
 //
-// Memory is text: a file that is not UTF-8 or holds NUL bytes is damaged,
-// as files cut by a power loss are, filled with zeros where the write did
-// not land. One such file was among the 1,364 on the machine measured.
+// Memory is text, and a file that is not UTF-8 is damaged. So is one a power
+// loss cut, which holds zeros where the write did not land: a configuration
+// file of another tool on the machine measured was nothing but zeros. Text
+// can hold a NUL on purpose, though: a memory on that machine quotes the Exif
+// signature, "Exif" and two NUL bytes, and was once taken for damage here and
+// never published. So only the marks of a lost write are refused: zeros at
+// the end, where they run when the write ended there, or a run of sixteen or
+// more anywhere. Text that quotes binary quotes a few bytes; a lost write
+// leaves a run as long as itself.
 func (g Guards) Check(previous, next []byte) error {
 	switch {
-	case bytes.IndexByte(next, 0) >= 0:
+	case len(next) > 0 && next[len(next)-1] == 0, bytes.Contains(next, zeros):
 		return fmt.Errorf("it holds NUL bytes, as a file cut by a power loss does")
 	case !utf8.Valid(next):
 		return fmt.Errorf("it is not UTF-8 text")

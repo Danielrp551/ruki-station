@@ -3,11 +3,27 @@ package merge
 import (
 	"bytes"
 	"errors"
+	"unicode/utf8"
 )
 
-// ErrBinary means an input holds a NUL byte: it is not text this package
-// merges, and the caller keeps both versions instead.
+// ErrBinary means an input is not UTF-8: it is not text this package merges,
+// and the caller keeps both versions instead.
+//
+// A NUL byte does not make an input binary here, as it does for git: text can
+// quote one on purpose, and a line that holds one is merged as any other.
+// Telling a damaged file from text is the caller's work, done before it
+// publishes the file.
 var ErrBinary = errors.New("merge: not text")
+
+// text returns ErrBinary when one of the versions is not UTF-8.
+func text(versions ...[]byte) error {
+	for _, v := range versions {
+		if !utf8.Valid(v) {
+			return ErrBinary
+		}
+	}
+	return nil
+}
 
 // Labels name the three versions in conflict markers.
 type Labels struct {
@@ -46,10 +62,8 @@ type Result struct {
 // Lines are compared byte for byte, terminators included. Text that already
 // holds conflict markers is merged as any other text.
 func Merge(base, ours, theirs []byte, labels Labels) (Result, error) {
-	for _, in := range [][]byte{base, ours, theirs} {
-		if bytes.IndexByte(in, 0) >= 0 {
-			return Result{}, ErrBinary
-		}
+	if err := text(base, ours, theirs); err != nil {
+		return Result{}, err
 	}
 	// A change on one side only, or the same change on both, needs no
 	// anchors at all, and git takes it the same way.

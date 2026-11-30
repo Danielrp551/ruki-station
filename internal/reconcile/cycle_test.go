@@ -361,6 +361,34 @@ func TestADamagedFileIsNotPublished(t *testing.T) {
 	}
 }
 
+// A memory that quotes NUL bytes on purpose is no damage: a real one quotes
+// the Exif signature, and was once never published. It reaches the other
+// machine, and edits made apart on it merge.
+func TestTextQuotingNulBytesIsSynchronized(t *testing.T) {
+	t.Parallel()
+	laptop, pc := stations(t)
+	body := "1. Exif\n\n2. Check `Exif\x00\x00`.\n\n3. Offsets.\n"
+	laptop.write(t, notesPath, memoryText("2026-11-29T10:00:00Z", body))
+	if r := laptop.cycle(t); r.Published != 1 {
+		t.Fatalf("the laptop published %d versions, want 1; notes %v", r.Published, r.Notes)
+	}
+	pc.cycle(t)
+	sameTrees(t, laptop, pc)
+
+	laptop.write(t, notesPath, memoryText("2026-11-29T12:00:00Z", strings.Replace(body, "1. Exif", "1. Exif, in the sub-IFD", 1)))
+	pc.write(t, notesPath, memoryText("2026-11-29T11:00:00Z", strings.Replace(body, "3. Offsets.", "3. Offsets, not values.", 1)))
+	laptop.cycle(t)
+	if r := pc.cycle(t); !slices.Equal(r.Merged, []string{notesPath}) || len(r.Conflicts) != 0 {
+		t.Fatalf("the PC merged %v with conflicts in %v; notes %v", r.Merged, r.Conflicts, r.Notes)
+	}
+	laptop.cycle(t)
+	sameTrees(t, laptop, pc)
+	want := memoryText("2026-11-29T12:00:00Z", "1. Exif, in the sub-IFD\n\n2. Check `Exif\x00\x00`.\n\n3. Offsets, not values.\n")
+	if got, _ := laptop.read(t, notesPath); got != want {
+		t.Errorf("merged:\n%q\nwant:\n%q", got, want)
+	}
+}
+
 // A member that publishes a version whose blob holds other content is
 // caught before that content is written anywhere, and stops that one file
 // only: the others are written, and the state is saved.

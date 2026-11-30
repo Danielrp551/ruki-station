@@ -42,6 +42,12 @@ type MemoryResult struct {
 // key, the body by lines. When the three versions do not all have
 // frontmatter, the whole file is merged by lines.
 func Memory(base, ours, theirs []byte, labels Labels, rules FrontmatterRules) (MemoryResult, error) {
+	// The frontmatter is merged by key, not by Merge, so the whole of each
+	// version is checked here: a version that is not text is not merged in
+	// any part.
+	if err := text(base, ours, theirs); err != nil {
+		return MemoryResult{}, err
+	}
 	fb, bb, okB := splitFrontmatter(base)
 	fo, bo, okO := splitFrontmatter(ours)
 	ft, bt, okT := splitFrontmatter(theirs)

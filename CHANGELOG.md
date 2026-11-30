@@ -26,6 +26,9 @@ All notable changes to this project are recorded here. The format follows
   `status` works with the remote out of reach; a name the file system takes
   for another is said to be so; a share out of reach mid-cycle is not taken
   for a tampered remote; an idle cycle writes nothing.
+- A memory that quotes a NUL byte on purpose is published and merged: only
+  zeros at the end of a file, or sixteen or more in a row, are taken for a
+  write a power loss cut.
 
 - `migrate plan`, `apply`, `sweep`, `undo` and `unbridge`: move a workspace
   folder and rewrite every reference to it, with a journal that undoes the

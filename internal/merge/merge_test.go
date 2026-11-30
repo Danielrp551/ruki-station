@@ -104,8 +104,34 @@ func TestAConflictKeepsAllThreeVersions(t *testing.T) {
 
 func TestBinaryInputIsRefused(t *testing.T) {
 	t.Parallel()
-	if _, err := Merge([]byte("a\n"), []byte("a\x00\n"), []byte("a\n"), Labels{}); !errors.Is(err, ErrBinary) {
-		t.Errorf("Merge with a NUL byte = %v, want ErrBinary", err)
+	for i := range 3 {
+		in := [][]byte{[]byte("a\n"), []byte("a\n"), []byte("b\n")}
+		in[i] = []byte("caf\xe9\n")
+		if _, err := Merge(in[0], in[1], in[2], Labels{}); !errors.Is(err, ErrBinary) {
+			t.Errorf("Merge with input %d not UTF-8 = %v, want ErrBinary", i, err)
+		}
+	}
+	// Frontmatter is merged by key, not by Merge, and is checked all the same.
+	for i := range 3 {
+		in := [][]byte{[]byte("---\nname: a\n---\nbody\n"), []byte("---\nname: a\n---\nbody\n"), []byte("---\nname: b\n---\nbody\n")}
+		in[i] = []byte("---\nname: caf\xe9\n---\nbody\n")
+		if _, err := Memory(in[0], in[1], in[2], Labels{}, FrontmatterRules{}); !errors.Is(err, ErrBinary) {
+			t.Errorf("Memory with frontmatter %d not UTF-8 = %v, want ErrBinary", i, err)
+		}
+	}
+}
+
+// Text can quote a NUL byte: a real memory quotes the Exif signature. Its
+// lines merge as any others, and edits on both sides meet.
+func TestALineHoldingANulMerges(t *testing.T) {
+	t.Parallel()
+	base := "1. Exif\n\n2. Check `Exif\x00\x00`.\n\n3. Offsets.\n"
+	ours := strings.Replace(base, "1. Exif", "1. Exif, in the sub-IFD", 1)
+	theirs := strings.Replace(base, "3. Offsets.", "3. Offsets, not values.", 1)
+	r := mustMerge(t, base, ours, theirs)
+	want := "1. Exif, in the sub-IFD\n\n2. Check `Exif\x00\x00`.\n\n3. Offsets, not values.\n"
+	if r.Conflicts != 0 || string(r.Content) != want {
+		t.Errorf("got %d conflicts, %q\nwant 0, %q", r.Conflicts, r.Content, want)
 	}
 }
 

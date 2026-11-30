@@ -243,7 +243,13 @@ func TestGuards(t *testing.T) {
 		"short note cut short":     {[]byte("a short note, kept small\n"), []byte("a\n"), true},
 		"NUL where a write failed": {nil, append([]byte("start"), make([]byte, 64)...), false},
 		"all zeros":                {big, make([]byte, len(big)), false},
-		"not UTF-8":                {nil, []byte("caf\xe9\n"), false},
+		// A real memory quotes the Exif signature with its two NUL bytes.
+		"a quoted signature":    {nil, []byte("3. Check the `Exif\x00\x00` signature.\n"), true},
+		"fifteen NULs inside":   {nil, []byte("a" + strings.Repeat("\x00", 15) + "b\n"), true},
+		"sixteen NULs inside":   {nil, []byte("a" + strings.Repeat("\x00", 16) + "b\n"), false},
+		"one NUL at the end":    {nil, []byte("a line\n\x00"), false},
+		"a single NUL, no more": {nil, []byte{0}, false},
+		"not UTF-8":             {nil, []byte("caf\xe9\n"), false},
 	} {
 		err := g.Check(c.previous, c.next)
 		if (err == nil) != c.ok {

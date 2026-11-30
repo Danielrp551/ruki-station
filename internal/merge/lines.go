@@ -7,6 +7,9 @@
 // a conflict where git would merge, but it must never merge silently where git
 // reports a conflict, and where both merge the result is byte for byte the
 // same. A test checks that against `git merge-file` whenever git is present.
+// The one difference on purpose is a NUL byte: git takes a file that holds
+// one for binary and does not merge it, while here it is a byte like any
+// other (see ErrBinary).
 //
 // Lines are compared and kept exactly, terminators included, so files with
 // CRLF, LF or both keep every byte they had.

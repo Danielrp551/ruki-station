@@ -137,7 +137,7 @@ func TestConflictMarkersNameTheVersions(t *testing.T) {
 	if m.Conflicts != 2 {
 		t.Errorf("Conflicts = %d, want 2 (the body and the description)", m.Conflicts)
 	}
-	if _, err := mergeHeads(&base, side([]byte("a\x00")), b, memoryRules); err == nil || !strings.Contains(err.Error(), "merging versions") {
+	if _, err := mergeHeads(&base, side([]byte("caf\xe9\n")), b, memoryRules); err == nil || !strings.Contains(err.Error(), "merging versions") {
 		t.Errorf("a binary head = %v, want an error naming the versions", err)
 	}
 }

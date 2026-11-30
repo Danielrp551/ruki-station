@@ -130,8 +130,9 @@ ruki-station status                          # what this machine knows, the remo
 - **Edits made apart are merged.** Each memory file's frontmatter merges by
   key, the later write's timestamp winning, and its body by lines; edits that
   overlap keep both versions between conflict markers, which `sync` lists.
-- **Damage does not spread.** A file that holds NUL bytes, is not UTF-8, was
-  left empty or lost most of itself is not published; a cycle that would
+- **Damage does not spread.** A file that is not UTF-8, holds the zeros a
+  write cut by a power loss leaves (at its end, or sixteen or more in a row),
+  was left empty or lost most of itself is not published; a cycle that would
   delete more than half the files, or overwrite too many, stops before
   changing anything, and a file moved is not deleted; a file, a project
   folder or a profile that cannot be read or reached is never taken for
