@@ -153,7 +153,7 @@ wrote, removed and merged, and its notes and errors when they change. A
 cycle that did nothing new writes nothing, and the file is moved aside at
 1 MiB. A cycle that does nothing writes nothing at all, its state included,
 so running one every few minutes costs little: over a network share, an idle
-cycle has taken 4 seconds.
+cycle takes about a third of a second, and a few seconds on a busy machine.
 
 On Windows, [`scripts/schedule-sync.ps1`](scripts/schedule-sync.ps1) registers
 a task of your own that runs a cycle every five minutes and once at logon,
@@ -166,9 +166,9 @@ powershell -ExecutionPolicy Bypass -File scripts\schedule-sync.ps1 -Exe <path to
 It runs while you are logged on, as you: the identity is sealed for your
 user, and a share is reached with your credentials. It runs at the priority
 Windows gives background tasks, so it yields to your work and takes longer:
-the idle cycle of 4 seconds took 13 there, and on a busy machine a cycle that
-published four files took a minute. Running the script again replaces the
-task. Elsewhere, a cron entry
+a run that finds nothing to do takes about two seconds, 13 on a busy machine,
+where a cycle that published four files took a minute. Running the script
+again replaces the task. Elsewhere, a cron entry
 or a systemd user timer running `ruki-station sync --log <file>` does the
 same.
 
