@@ -433,6 +433,25 @@ func TestABrokenBlobStopsOnlyItsFile(t *testing.T) {
 	}
 }
 
+// Found by the independent review: a small file a power cut left empty was
+// published, under the shrink guard's floor, and emptied the other copy.
+func TestASmallFileLeftEmptyIsNotPublished(t *testing.T) {
+	t.Parallel()
+	laptop, pc := stations(t)
+	good := memoryText("2026-11-29T10:00:00Z", strings.Repeat("A real note line.\n", 30))
+	laptop.write(t, notesPath, good)
+	laptop.cycle(t)
+	pc.cycle(t)
+	laptop.write(t, notesPath, "")
+	if r := laptop.cycle(t); r.Published != 0 {
+		t.Errorf("the laptop published %d versions of a file left empty", r.Published)
+	}
+	pc.cycle(t)
+	if got, _ := pc.read(t, notesPath); got != good {
+		t.Errorf("the PC's good copy (%d bytes) became %d bytes", len(good), len(got))
+	}
+}
+
 // A memory folder emptied by mistake must not empty every other machine's.
 func TestEmptyingTheFolderIsStopped(t *testing.T) {
 	t.Parallel()
