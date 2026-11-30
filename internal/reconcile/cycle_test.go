@@ -553,6 +553,40 @@ func TestTheShareIsOfTheFilesBeforeTheCycle(t *testing.T) {
 	}
 }
 
+// A cycle that changes nothing writes nothing, not even this machine's
+// state, which a cycle every few minutes would otherwise write each time.
+func TestAnIdleCycleWritesNothing(t *testing.T) {
+	t.Parallel()
+	laptop, pc := stations(t)
+	laptop.write(t, notesPath, memoryText("2026-11-29T10:00:00Z", threeParagraphs))
+	laptop.cycle(t)
+	pc.cycle(t)
+	statePath := filepath.Join(pc.State, stateFile)
+	before, err := os.Stat(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// On Windows, Go reads a file's identity only when it is first compared,
+	// by its path: compared after a write, before would be the new file.
+	// Comparing it now pins it to the file there now.
+	os.SameFile(before, before)
+	for range 2 {
+		if r := pc.cycle(t); r.Read != 0 || r.Published != 0 || len(r.Written) != 0 {
+			t.Fatalf("an idle cycle did %+v", r)
+		}
+	}
+	if after, err := os.Stat(statePath); err != nil || !os.SameFile(before, after) {
+		t.Errorf("an idle cycle wrote the state again: %v", err)
+	}
+	// A cycle that learns something writes it.
+	laptop.write(t, notesPath, memoryText("2026-11-29T11:00:00Z", threeParagraphs+"\nMore.\n"))
+	laptop.cycle(t)
+	pc.cycle(t)
+	if after, err := os.Stat(statePath); err != nil || os.SameFile(before, after) {
+		t.Errorf("a cycle that learned a version did not write the state: %v", err)
+	}
+}
+
 // A memory folder emptied by mistake must not empty every other machine's.
 func TestEmptyingTheFolderIsStopped(t *testing.T) {
 	t.Parallel()

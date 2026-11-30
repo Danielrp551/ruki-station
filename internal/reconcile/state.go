@@ -109,12 +109,21 @@ func loadState(dir, machine string) (*state, error) {
 	return &s, nil
 }
 
+// save writes the state, unless the file already holds exactly it: a cycle
+// that changed nothing, as most do once run every few minutes, writes
+// nothing. The state is written the same way every time, its maps by key
+// and its versions by id, so the same state is the same bytes.
 func (s *state) save(dir string) error {
 	data, err := json.MarshalIndent(s, "", " ")
 	if err != nil {
 		return fmt.Errorf("reconcile: %w", err)
 	}
-	if err := atomicfile.Replace(filepath.Join(dir, stateFile), append(data, '\n')); err != nil {
+	data = append(data, '\n')
+	path := filepath.Join(dir, stateFile)
+	if have, err := atomicfile.ReadFile(path); err == nil && bytes.Equal(have, data) {
+		return nil
+	}
+	if err := atomicfile.Replace(path, data); err != nil {
 		return fmt.Errorf("reconcile: saving the state: %w", err)
 	}
 	return nil
