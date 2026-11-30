@@ -60,8 +60,20 @@ func (l cycleLog) record(now time.Time, r reconcile.Report, cycleErr error) erro
 	// The first line is empty when the last cycle said no notes: trimmed
 	// away, the error's digest would be read as the notes'.
 	last := append(strings.Split(strings.TrimSuffix(string(data), "\n"), "\n"), "", "")
-	newNotes, newErr := said[0] != last[0], said[1] != last[1]
+	newErr := said[1] != last[1]
+	newNotes := said[0] != last[0]
 	acted := r.Read > 0 || r.Published > 0 || len(r.Written)+len(r.Removed)+len(r.Merged)+len(r.Conflicts) > 0
+	if cycleErr != nil {
+		// Found by the third independent review: a cycle that stops saves
+		// nothing, so what it read and merged is read and merged again on the
+		// next run, and the same entry was written on every run; and its
+		// notes, gathered or not before it stopped, were taken for the notes
+		// gone. Of a failed cycle, only what does not happen again is new:
+		// what it published, wrote or removed, and its error.
+		acted = r.Published > 0 || len(r.Written)+len(r.Removed) > 0
+		newNotes = false
+		said[0] = last[0]
+	}
 	if !acted && !newNotes && !newErr {
 		return nil
 	}

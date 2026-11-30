@@ -72,6 +72,54 @@ func TestTheLogHoldsWhatHappenedOnce(t *testing.T) {
 	}
 }
 
+// Found by the third independent review: a cycle that stops saves nothing,
+// so on every run it reads and merges the same again, and the same entry was
+// written each time; and a cycle that failed before gathering its notes, as
+// with the share out of reach, was logged as the notes gone, and the next as
+// the notes back. A failed cycle is written for its error, once, and for
+// what it did that does not happen again; its notes are left as they were.
+func TestAFailedCycleIsWrittenForWhatIsNew(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "sync.log")
+	l := cycleLog{path: path, limit: logLimit}
+	at := time.Date(2026, 11, 30, 5, 0, 0, 0, time.UTC)
+	note := reconcile.Report{Notes: []string{"C--a/memory/c.md: not published: it shrank"}}
+	stopped := errors.New("reconcile: the cycle would change more files than allowed")
+	away := errors.New(`remote: CreateFile \\server\ruki: The network path was not found.`)
+	for i, step := range []struct {
+		r   reconcile.Report
+		err error
+	}{
+		{note, nil},
+		{reconcile.Report{Read: 1, Merged: []string{"C--a/memory/a.md"}}, stopped},
+		{reconcile.Report{Read: 1, Merged: []string{"C--a/memory/a.md"}}, stopped},
+		{reconcile.Report{Read: 1, Merged: []string{"C--a/memory/a.md"}}, stopped},
+		{reconcile.Report{}, away},
+		{note, nil},
+		{reconcile.Report{Published: 1}, away},
+		// The same error, after publishing: what it published is new.
+		{reconcile.Report{Published: 2}, away},
+	} {
+		if err := l.record(at.Add(time.Duration(i)*time.Minute), step.r, step.err); err != nil {
+			t.Fatal(err)
+		}
+	}
+	logged := readLog(t, path)
+	for want, n := range map[string]int{
+		"  error: " + stopped.Error(): 1,
+		"  error: " + away.Error():    3,
+		"published 2,":                1,
+		"note: C--a/memory/c.md":      1,
+		"notes: none now":             0,
+		"  error: none now":           1,
+		"published 1,":                1,
+	} {
+		if got := strings.Count(logged, want); got != n {
+			t.Errorf("%q written %d times, want %d:\n%s", want, got, n, logged)
+		}
+	}
+}
+
 // The log is moved aside once it reaches its limit, so the two files stay
 // under about twice it.
 func TestTheLogIsKeptSmall(t *testing.T) {
