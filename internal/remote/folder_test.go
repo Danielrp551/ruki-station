@@ -422,3 +422,34 @@ func TestAKilledWritersTemporaryFileIsHarmless(t *testing.T) {
 		t.Errorf("a temporary file was readable: %v", err)
 	}
 }
+
+// Found by the independent review: a link planted inside the remote, where
+// one machine's folder of blobs would be, led that machine's writes to a
+// place outside the remote. Nothing is read or written through such a link.
+func TestALinkPlantedInTheRemoteLeadsNowhere(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	f := openFolder(t, root)
+	outside := filepath.Join(t.TempDir(), "somewhere-else")
+	write(t, filepath.Join(outside, "already"), "outside")
+	if err := os.Mkdir(filepath.Join(root, "blobs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := link.Dir(filepath.Join(root, "blobs", "m1"), outside); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Put(ctx, "blobs/m1/new", []byte("x")); err == nil {
+		t.Error("a put through a planted link succeeded")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "new")); err == nil {
+		t.Error("the put wrote outside the remote")
+	}
+	if _, err := f.Get(ctx, "blobs/m1/already"); err == nil {
+		t.Error("a get read through a planted link")
+	}
+	// A file where a folder of the name would be is refused as well.
+	write(t, filepath.Join(root, "logs"), "a file")
+	if err := f.Put(ctx, "logs/m1/000000000001", []byte("x")); err == nil {
+		t.Error("a put under a file succeeded")
+	}
+}

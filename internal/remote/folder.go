@@ -61,6 +61,9 @@ func (f *Folder) Get(ctx context.Context, name string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := f.folders(name, false); err != nil {
+		return nil, err
+	}
 	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, fmt.Errorf("remote: %w", err)
@@ -182,12 +185,36 @@ func (f *Folder) path(name string) (string, error) {
 // makeFolders makes the folders a name needs below the root, one at a time
 // from the root down, so a root that is gone is never made again.
 func (f *Folder) makeFolders(name string) error {
+	return f.folders(name, true)
+}
+
+// folders checks that every folder between the root and the object called
+// name is a plain folder, making the missing ones when create is set. A link
+// there is refused: found by the independent review, a link planted in the
+// remote led writes, and reads, to a place outside it. The root itself may be
+// a link, to a share or a synced folder.
+func (f *Folder) folders(name string, create bool) error {
 	segments := strings.Split(name, "/")
 	dir := f.root
 	for _, s := range segments[:len(segments)-1] {
 		dir = filepath.Join(dir, s)
-		if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		info, err := os.Lstat(dir)
+		switch {
+		case errors.Is(err, fs.ErrNotExist) && create:
+			if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+				return fmt.Errorf("remote: %w", err)
+			}
+			if info, err = os.Lstat(dir); err != nil {
+				return fmt.Errorf("remote: %w", err)
+			}
+		case err != nil:
 			return fmt.Errorf("remote: %w", err)
+		}
+		if !info.IsDir() || info.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("remote: %s is not a plain folder, and nothing is read or written through it", dir)
+		}
+		if _, isLink := link.Target(dir); isLink {
+			return fmt.Errorf("remote: %s is a link, and nothing is read or written through it", dir)
 		}
 	}
 	return nil
