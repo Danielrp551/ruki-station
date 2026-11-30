@@ -133,15 +133,44 @@ func TestTheCommandLineFromInitToSync(t *testing.T) {
 	if _, err := os.Stat(pc.memory(key, "notes.md")); err == nil {
 		t.Fatal("the dry run wrote the file")
 	}
-	if out, errOut, code := pc.cli(t, "sync"); code != 0 || !strings.Contains(out, "Files written (1)") {
+	if _, errOut, code := pc.cli(t, "sync", "--dry-run", "--log", filepath.Join(t.TempDir(), "x.log")); code != 2 {
+		t.Errorf("a dry run with a log: %d %s", code, errOut)
+	}
+	logPath := filepath.Join(t.TempDir(), "logs", "sync.log")
+	if out, errOut, code := pc.cli(t, "sync", "--log", logPath); code != 0 || !strings.Contains(out, "Files written (1)") {
 		t.Fatalf("the PC's sync: %d %s\n%s", code, errOut, out)
 	}
 	if got, _ := os.ReadFile(pc.memory(key, "notes.md")); string(got) != "---\nname: notes\n---\nA note.\n" {
 		t.Errorf("the PC holds %q", got)
 	}
+	logged, err := os.ReadFile(logPath)
+	if err != nil || !strings.Contains(string(logged), "  written: "+key+"/memory/notes.md") {
+		t.Errorf("the log holds %q, %v", logged, err)
+	}
+	if _, errOut, code := pc.cli(t, "sync", "--log", logPath); code != 0 {
+		t.Fatalf("the PC's idle sync: %d %s", code, errOut)
+	}
+	if again, _ := os.ReadFile(logPath); !bytes.Equal(again, logged) {
+		t.Errorf("an idle sync wrote to the log: %q", again)
+	}
+	// A log that cannot be written is said, and the cycle that had something
+	// to write there is not failed for it.
+	if err := os.WriteFile(laptop.memory(key, "more.md"), []byte("- more\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, errOut, code := laptop.cli(t, "sync"); code != 0 {
+		t.Fatalf("the laptop's second sync: %d %s", code, errOut)
+	}
+	blocked := filepath.Join(t.TempDir(), "a file")
+	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, errOut, code := pc.cli(t, "sync", "--log", filepath.Join(blocked, "sync.log")); code != 0 || !strings.Contains(out, "Files written (1)") || !strings.Contains(errOut, "the log was not written") {
+		t.Errorf("a sync with a log that cannot be written: %d %s\n%s", code, errOut, out)
+	}
 
 	out, _, code = pc.cli(t, "status")
-	if code != 0 || !strings.Contains(out, "0 records published  (this machine)") || strings.Count(out, "records read") != 1 || !strings.Contains(out, "Files: 1.") {
+	if code != 0 || !strings.Contains(out, "0 records published  (this machine)") || strings.Count(out, "records read") != 1 || !strings.Contains(out, "Files: 2.") {
 		t.Errorf("status: %d\n%s", code, out)
 	}
 }
@@ -169,9 +198,13 @@ func TestARepeatingSyncStopsWhenAPersonMustLook(t *testing.T) {
 	if err := os.RemoveAll(filepath.Dir(laptop.memory(key, "x"))); err != nil {
 		t.Fatal(err)
 	}
-	_, errOut, code := laptop.cli(t, "sync", "--every", "10ms")
+	logPath := filepath.Join(t.TempDir(), "sync.log")
+	_, errOut, code := laptop.cli(t, "sync", "--every", "10ms", "--log", logPath)
 	if code != 1 || !strings.Contains(errOut, "a person must look") {
 		t.Errorf("a repeating sync that would delete every file: %d %s", code, errOut)
+	}
+	if logged, err := os.ReadFile(logPath); err != nil || !strings.Contains(string(logged), "  error: ") {
+		t.Errorf("the repeating sync's log holds %q, %v", logged, err)
 	}
 }
 

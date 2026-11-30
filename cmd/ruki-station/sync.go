@@ -33,10 +33,13 @@ comparing fingerprints on both screens.
   ruki-station enroll                        on a machine already in: lists the machines asking
   ruki-station enroll <machine> --fingerprint <fingerprint read on that machine's screen>
   ruki-station join --fingerprint <fingerprint read on the enrolling machine's screen>
-  ruki-station sync [--dry-run] [--every <duration>] [--verbose] [policy flags]
+  ruki-station sync [--dry-run | --every <duration>] [--log <file>] [--verbose] [policy flags]
   ruki-station status
 
-sync --dry-run shows what a cycle would do and changes nothing. Policy flags,
+sync --dry-run shows what a cycle would do and changes nothing. sync --log
+appends to the file what each cycle did, when it did anything, failed, or
+said other notes than the cycle before; a cycle that did nothing new writes
+nothing there. Policy flags,
 with their defaults: --max-changed %v and --changed-floor %d stop a cycle
 that would overwrite or delete more than that share of the files here and at
 least that many, and one that would leave none of them unless the share is
@@ -178,22 +181,33 @@ func syncRun(args []string, stdout, stderr io.Writer) int {
 	dry := fs.Bool("dry-run", false, "show what a cycle would do, and change nothing")
 	every := fs.Duration("every", 0, "run a cycle at this interval until interrupted")
 	verbose := fs.Bool("verbose", false, "show every path and note")
+	logPath := fs.String("log", "", "append what each cycle did to this file")
 	fs.Float64Var(&p.MaxChanged, "max-changed", p.MaxChanged, "")
 	fs.IntVar(&p.ChangedFloor, "changed-floor", p.ChangedFloor, "")
 	fs.Int64Var(&p.BlobLimit, "blob-limit", p.BlobLimit, "")
 	fs.Float64Var(&p.MaxShrink, "max-shrink", p.MaxShrink, "")
 	fs.IntVar(&p.ShrinkFloor, "shrink-floor", p.ShrinkFloor, "")
-	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || *every < 0 || (*dry && *every > 0) {
-		fmt.Fprint(stderr, "usage: ruki-station sync [--dry-run | --every <duration>] [--verbose] [policy flags]\n")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || *every < 0 || (*dry && *every > 0) || (*dry && *logPath != "") {
+		fmt.Fprint(stderr, "usage: ruki-station sync [--dry-run | --every <duration>] [--log <file>] [--verbose] [policy flags]\n")
 		return 2
 	}
 	st, err := newStation()
 	if err != nil {
 		return fail(stderr, err)
 	}
+	// A log that cannot be written is said, and never stops synchronizing.
+	record := func(r reconcile.Report, err error) {
+		if *logPath == "" {
+			return
+		}
+		if logErr := (cycleLog{path: *logPath, limit: logLimit}).record(time.Now(), r, err); logErr != nil {
+			fmt.Fprintln(stderr, "ruki-station: the log was not written:", logErr)
+		}
+	}
 	if *every == 0 {
 		r, err := st.Sync(context.Background(), p, *dry)
 		renderReport(stdout, r, *verbose)
+		record(r, err)
 		if err != nil {
 			return fail(stderr, err)
 		}
@@ -205,6 +219,7 @@ func syncRun(args []string, stdout, stderr io.Writer) int {
 		r, err := st.Sync(ctx, p, false)
 		fmt.Fprintf(stdout, "%s\n", time.Now().Format(time.DateTime))
 		renderReport(stdout, r, *verbose)
+		record(r, err)
 		switch {
 		case errors.Is(err, reconcile.ErrTooManyChanges), errors.Is(err, reconcile.ErrTampered), errors.Is(err, reconcile.ErrCopied):
 			return fail(stderr, fmt.Errorf("%w; stopped, a person must look", err))
