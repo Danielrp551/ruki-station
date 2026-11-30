@@ -1,9 +1,11 @@
 package merge
 
 // maxCells bounds the dynamic programming behind essential: two tables of
-// this many cells, two bytes each. Files larger than that, on both sides of
-// one merge, get no anchors, so any edit on both sides of them conflicts.
-const maxCells = 4_000_000
+// this many cells, two bytes each, 36 MB at most, held only while one file
+// merges. That is about 3,000 lines on each side; the longest memory file on
+// the machine this was measured on had 2,599. Larger files get no anchors, so
+// any edit on both sides of them conflicts.
+const maxCells = 9_000_000
 
 // essential maps each line of a to the line of b it is matched with in every
 // longest common subsequence of a and b, or -1 when some longest common
