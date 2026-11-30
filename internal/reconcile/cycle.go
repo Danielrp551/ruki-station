@@ -95,6 +95,9 @@ type Report struct {
 	Merged, Conflicts []string
 	// Notes say what was left for a later cycle, and why.
 	Notes []string
+	// Preview is set when nothing was done: the counts and paths are what
+	// the cycle would have done.
+	Preview bool
 }
 
 // ErrTooManyChanges reports a cycle stopped before it changed anything,
@@ -130,6 +133,15 @@ func Cycle(ctx context.Context, m Machine, tree Tree, p Policy) (Report, error) 
 	return cycle(ctx, m, tree, p, nil)
 }
 
+// Preview runs a cycle without its effects: it reports what the cycle would
+// publish, write, remove and merge, including a stop for too many changes,
+// and publishes, writes and saves nothing, nor keeps any content in this
+// machine's store. The one thing it may do is what loading the state always
+// does: finish the recovery of a cycle that was stopped.
+func Preview(ctx context.Context, m Machine, tree Tree, p Policy) (Report, error) {
+	return runCycle(ctx, m, tree, p, nil, true)
+}
+
 // run is one cycle in progress.
 type run struct {
 	s       *session
@@ -145,9 +157,15 @@ type run struct {
 	frozen map[string]bool
 	made   []Version
 	r      Report
+	// preview is set when the cycle only reports what it would do.
+	preview bool
 }
 
 func cycle(ctx context.Context, m Machine, tree Tree, p Policy, crash func(string) error) (Report, error) {
+	return runCycle(ctx, m, tree, p, crash, false)
+}
+
+func runCycle(ctx context.Context, m Machine, tree Tree, p Policy, crash func(string) error, preview bool) (Report, error) {
 	if err := p.check(); err != nil {
 		return Report{}, err
 	}
@@ -156,7 +174,7 @@ func cycle(ctx context.Context, m Machine, tree Tree, p Policy, crash func(strin
 		return Report{}, err
 	}
 	defer s.close()
-	c := &run{s: s, tree: tree, p: p, crash: crash, disk: map[string]File{}, mine: map[string]string{}, cache: map[string][]byte{}, frozen: map[string]bool{}}
+	c := &run{s: s, tree: tree, p: p, crash: crash, disk: map[string]File{}, mine: map[string]string{}, cache: map[string][]byte{}, frozen: map[string]bool{}, preview: preview}
 	if crash == nil {
 		c.crash = func(string) error { return nil }
 	}
@@ -211,6 +229,9 @@ func cycle(ctx context.Context, m Machine, tree Tree, p Policy, crash func(strin
 	plan := c.plan(ordered)
 	if err := c.checkChanges(plan); err != nil {
 		return c.r, err
+	}
+	if c.preview {
+		return c.rehearse(ctx, plan)
 	}
 	if err := c.publish(ctx); err != nil {
 		return c.r, err
@@ -468,6 +489,32 @@ func (c *run) publish(ctx context.Context) error {
 	return c.crash("record")
 }
 
+// rehearse reports what publishing and writing would do, doing neither.
+func (c *run) rehearse(ctx context.Context, plan []string) (Report, error) {
+	c.r.Preview = true
+	c.r.Published = len(c.made)
+	for _, path := range plan {
+		if _, err := c.tree.Locate(path); err != nil {
+			c.note(path, "would not be written: "+err.Error())
+			continue
+		}
+		_, deleted, err := c.content(ctx, c.s.graph.Heads(path)[0])
+		switch {
+		case pathOnly(err):
+			c.note(path, "would not be written: "+err.Error())
+		case err != nil:
+			return c.r, err
+		case deleted:
+			if _, here := c.disk[path]; here {
+				c.r.Removed = append(c.r.Removed, path)
+			}
+		default:
+			c.r.Written = append(c.r.Written, path)
+		}
+	}
+	return c.r, nil
+}
+
 // storeBlob stores content at name. Sealing draws a random nonce, so a blob a
 // stopped cycle already stored holds other bytes for the same content; it
 // counts as stored once it opens to that content.
@@ -602,8 +649,10 @@ func (c *run) content(ctx context.Context, id string) ([]byte, bool, error) {
 	if seal.Name(s.key, data) != v.Content {
 		return nil, false, fmt.Errorf("%w: %w: blob %s is not the content of version %s", errUnusable, ErrTampered, v.Blob, short(id))
 	}
-	if err := s.objects().put(data); err != nil {
-		return nil, false, err
+	if !c.preview {
+		if err := s.objects().put(data); err != nil {
+			return nil, false, err
+		}
 	}
 	c.cache[id] = data
 	return data, false, nil
