@@ -1,9 +1,7 @@
 package remote
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -13,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -84,31 +81,6 @@ func TestStoreNeverReadsAHugeObjectWhole(t *testing.T) {
 	}
 	if n := after.TotalAlloc - before.TotalAlloc; n > 16<<20 {
 		t.Errorf("Store over a planted object of 64 MiB allocated %d MiB", n>>20)
-	}
-}
-
-// Found by the independent review: an object was read whole whatever its
-// size, so a huge file planted where an object belongs filled every reader's
-// memory. A larger object than the reader allows is refused, unread; and a
-// name taken by a larger object is a conflict, not read either.
-func TestAnObjectLargerThanTheLimitIsRefused(t *testing.T) {
-	t.Parallel()
-	f := openFolder(t, t.TempDir())
-	data := []byte(strings.Repeat("x", 100))
-	if err := f.Put(ctx, "logs/m1/1", data); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := f.Get(ctx, "logs/m1/1", 100); err != nil || !bytes.Equal(got, data) {
-		t.Errorf("Get with a limit of its size = %d bytes, %v", len(got), err)
-	}
-	if _, err := f.Get(ctx, "logs/m1/1", 99); !errors.Is(err, ErrTooLarge) {
-		t.Errorf("Get with a limit under its size = %v, want ErrTooLarge", err)
-	}
-	if err := Store(ctx, f, "logs/m1/1", data[:99]); !errors.Is(err, ErrConflict) {
-		t.Errorf("Store over a larger object = %v, want ErrConflict", err)
-	}
-	if err := Store(ctx, f, "logs/m1/1", data); err != nil {
-		t.Errorf("Store of what the name holds = %v", err)
 	}
 }
 
@@ -200,62 +172,9 @@ func TestTwoMachinesRacingForANameNeverBothWin(t *testing.T) {
 	}
 }
 
-// Readers on one machine list and read while the other machine writes.
-// Every object carries the hash of its own bytes, so a reader that ever saw
-// one half written would find the hash wrong.
-func TestReadersSeeAnObjectWholeOrNotAtAll(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	writer, reader := openFolder(t, root), openFolder(t, root)
-	const objects = 120
-	body := bytes.Repeat([]byte("memory line\n"), 64<<10/12)
-
-	var done atomic.Bool
-	var wg sync.WaitGroup
-	var seen atomic.Int64
-	errs := make(chan error, 4)
-	for range 3 {
-		wg.Go(func() {
-			for !done.Load() {
-				names, err := reader.List(ctx, "blobs")
-				if err != nil {
-					errs <- err
-					return
-				}
-				for _, n := range names {
-					data, err := reader.Get(ctx, n, testLimit)
-					if err != nil {
-						errs <- fmt.Errorf("get %s: %w", n, err)
-						return
-					}
-					sum := sha256.Sum256(data[sha256.Size:])
-					if len(data) < sha256.Size || !bytes.Equal(data[:sha256.Size], sum[:]) {
-						errs <- fmt.Errorf("%s was read with %d bytes that do not match their hash", n, len(data))
-						return
-					}
-					seen.Add(1)
-				}
-			}
-		})
-	}
-	for i := range objects {
-		content := append(fmt.Appendf(nil, "object %d\n", i), body...)
-		sum := sha256.Sum256(content)
-		if err := writer.Put(ctx, fmt.Sprintf("blobs/%04d", i), append(sum[:], content...)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	done.Store(true)
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		t.Error(err)
-	}
-	if seen.Load() == 0 {
-		t.Error("the readers read nothing while the writer wrote")
-	}
-}
-
+// The promises every remote keeps are tested in remotetest; a folder adds
+// that a refused put leaves no temporary file, and that a folder holding the
+// name takes it, said at once.
 func TestAnObjectIsNeverReplaced(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -263,12 +182,8 @@ func TestAnObjectIsNeverReplaced(t *testing.T) {
 	if err := f.Put(ctx, "format", []byte("1\n")); err != nil {
 		t.Fatal(err)
 	}
-	err := f.Put(ctx, "format", []byte("2\n"))
-	if !errors.Is(err, fs.ErrExist) {
+	if err := f.Put(ctx, "format", []byte("2\n")); !errors.Is(err, fs.ErrExist) {
 		t.Fatalf("second put = %v, want an error matching fs.ErrExist", err)
-	}
-	if got, _ := f.Get(ctx, "format", testLimit); string(got) != "1\n" {
-		t.Errorf("format = %q after a refused put", got)
 	}
 	if left := leftovers(t, root); len(left) > 0 {
 		t.Errorf("a refused put left %v", left)
@@ -284,37 +199,6 @@ func TestAnObjectIsNeverReplaced(t *testing.T) {
 	}
 	if took := time.Since(began); took > time.Second {
 		t.Errorf("put over a folder took %v: it was retried", took)
-	}
-
-	if _, err := f.Get(ctx, "missing", testLimit); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("get of a missing object = %v, want an error matching fs.ErrNotExist", err)
-	}
-
-	cancelled, cancel := context.WithCancel(ctx)
-	cancel()
-	if err := f.Put(cancelled, "late", []byte("x")); !errors.Is(err, context.Canceled) {
-		t.Errorf("put with a cancelled context = %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(root, "late")); !errors.Is(err, fs.ErrNotExist) {
-		t.Error("a put with a cancelled context stored its object")
-	}
-}
-
-func TestStoreCountsTheSameBytesAsStored(t *testing.T) {
-	t.Parallel()
-	f := openFolder(t, t.TempDir())
-	name := "logs/m1/000001"
-	if err := Store(ctx, f, name, []byte("record")); err != nil {
-		t.Fatal(err)
-	}
-	if err := Store(ctx, f, name, []byte("record")); err != nil {
-		t.Errorf("storing the same bytes again = %v, want nil", err)
-	}
-	if err := Store(ctx, f, name, []byte("other")); !errors.Is(err, ErrConflict) {
-		t.Errorf("storing other bytes under a taken name = %v, want ErrConflict", err)
-	}
-	if err := Store(ctx, f, "Bad", []byte("x")); !errors.Is(err, ErrName) {
-		t.Errorf("storing under a bad name = %v, want ErrName", err)
 	}
 }
 
