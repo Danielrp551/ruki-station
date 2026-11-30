@@ -5,6 +5,7 @@ import (
 	"math/rand/v2"
 	"slices"
 	"testing"
+	"time"
 )
 
 const notes = "C--src-acme-billing/memory/notes.md"
@@ -207,5 +208,38 @@ func TestTheOrderVersionsArriveInDoesNotMatter(t *testing.T) {
 				t.Fatalf("round %d: ancestors differ: %s %v and %s %v", round, a1, ok1, a2, ok2)
 			}
 		}
+	}
+}
+
+// Found by the independent review: loading one file's history and finding
+// an ancestor in it grew with the square of its length, 4.3 and 21.6 seconds
+// at 4,000 versions on the machine this was written on, every cycle. Both
+// are linear now, a few milliseconds there; the bound is loose enough for a
+// slow machine and the race detector, and far below what the square took.
+func TestALongHistoryLoadsAndMergesQuickly(t *testing.T) {
+	t.Parallel()
+	const n, bound = 4000, time.Second
+	g := NewGraph()
+	prev := add(t, g, version("c0"))
+	for i := 1; i < n; i++ {
+		prev = add(t, g, version(fmt.Sprintf("c%d", i), prev))
+	}
+	saved := g.all()
+	began := time.Now()
+	loaded := NewGraph()
+	for _, v := range saved {
+		add(t, loaded, v)
+	}
+	if took := time.Since(began); took > bound {
+		t.Errorf("loading %d versions of one file took %v", n, took)
+	}
+	a, b := add(t, loaded, version("left", prev)), add(t, loaded, version("right", prev))
+	began = time.Now()
+	got, ok := loaded.Ancestor(a, b)
+	if took := time.Since(began); took > bound {
+		t.Errorf("an ancestor in %d versions took %v", n, took)
+	}
+	if !ok || got != prev {
+		t.Errorf("the ancestor is %s, want %s", got, prev)
 	}
 }

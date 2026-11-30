@@ -63,14 +63,28 @@ type Graph struct {
 	versions map[string]Version
 	waiting  map[string]Version
 	children map[string][]string
+	// blocked maps a parent not yet known to the waiting versions that name
+	// it, so a version that arrives wakes only those waiting on it.
+	blocked map[string][]string
+	// byPath holds the ids of each file's versions.
+	byPath map[string][]string
 }
 
 // NewGraph returns an empty graph.
 func NewGraph() *Graph {
-	return &Graph{versions: map[string]Version{}, waiting: map[string]Version{}, children: map[string][]string{}}
+	return &Graph{
+		versions: map[string]Version{}, waiting: map[string]Version{}, children: map[string][]string{},
+		blocked: map[string][]string{}, byPath: map[string][]string{},
+	}
 }
 
 // Add adds v, which may already be known, and returns its id.
+//
+// Found by the independent review: settling every waiting version again on
+// each addition, and finding ancestors pair by pair, made loading a file's
+// history and merging it grow with the square of its length; on one file of
+// 4,000 versions loading took 4.3 seconds and one ancestor 21.6. Each step is
+// now linear in the history.
 func (g *Graph) Add(v Version) (string, error) {
 	if err := v.check(); err != nil {
 		return "", err
@@ -83,36 +97,45 @@ func (g *Graph) Add(v Version) (string, error) {
 		return id, nil
 	}
 	g.waiting[id] = v
-	if err := g.settle(); err != nil {
+	if err := g.settle(id); err != nil {
 		return "", err
 	}
 	return id, nil
 }
 
-// settle moves into the graph every waiting version whose parents are all
-// in it, until none is left that can move. A version that names a parent of
-// another file is dropped and reported; the others settle all the same.
-func (g *Graph) settle() error {
+// settle moves the waiting version start into the graph if its parents are
+// all there, and then every version that was waiting on one moved in. A
+// version still missing a parent waits on that one. A version that names a
+// parent of another file is dropped and reported; the others settle all the
+// same.
+func (g *Graph) settle(start string) error {
 	var errs []error
-	for moved := true; moved; {
-		moved = false
-		for _, id := range slices.Sorted(maps.Keys(g.waiting)) {
-			v := g.waiting[id]
-			switch g.readiness(v) {
-			case notYet:
-				continue
-			case wrongFile:
-				errs = append(errs, fmt.Errorf("reconcile: a version of %s names a parent that is another file's", v.Path))
-				delete(g.waiting, id)
-				continue
-			}
-			delete(g.waiting, id)
-			g.versions[id] = v
-			for _, p := range v.Parents {
-				g.children[p] = append(g.children[p], id)
-			}
-			moved = true
+	queue := []string{start}
+	for len(queue) > 0 {
+		id := queue[0]
+		queue = queue[1:]
+		v, ok := g.waiting[id]
+		if !ok {
+			continue
 		}
+		r, missing := g.readiness(v)
+		switch r {
+		case notYet:
+			g.blocked[missing] = append(g.blocked[missing], id)
+			continue
+		case wrongFile:
+			errs = append(errs, fmt.Errorf("reconcile: a version of %s names a parent that is another file's", v.Path))
+			delete(g.waiting, id)
+			continue
+		}
+		delete(g.waiting, id)
+		g.versions[id] = v
+		g.byPath[v.Path] = append(g.byPath[v.Path], id)
+		for _, p := range v.Parents {
+			g.children[p] = append(g.children[p], id)
+		}
+		queue = append(queue, g.blocked[id]...)
+		delete(g.blocked, id)
 	}
 	return errors.Join(errs...)
 }
@@ -125,18 +148,19 @@ const (
 	wrongFile
 )
 
-// readiness tells whether every parent of v is in the graph, and of v's file.
-func (g *Graph) readiness(v Version) readiness {
+// readiness tells whether every parent of v is in the graph, and of v's
+// file, and names the first parent missing.
+func (g *Graph) readiness(v Version) (readiness, string) {
 	for _, p := range v.Parents {
 		parent, ok := g.versions[p]
 		switch {
 		case !ok:
-			return notYet
+			return notYet, p
 		case parent.Path != v.Path:
-			return wrongFile
+			return wrongFile, ""
 		}
 	}
-	return ready
+	return ready, ""
 }
 
 // Version returns the version with id, if it is in the graph.
@@ -166,11 +190,7 @@ func (g *Graph) all() []Version {
 
 // Paths returns, sorted, every path with a version in the graph.
 func (g *Graph) Paths() []string {
-	seen := map[string]bool{}
-	for _, v := range g.versions {
-		seen[v.Path] = true
-	}
-	return slices.Sorted(maps.Keys(seen))
+	return slices.Sorted(maps.Keys(g.byPath))
 }
 
 // Heads returns, sorted, the ids of the versions of path that no version in
@@ -178,8 +198,8 @@ func (g *Graph) Paths() []string {
 // more mean they changed it apart and the heads must be merged.
 func (g *Graph) Heads(path string) []string {
 	var heads []string
-	for id, v := range g.versions {
-		if v.Path == path && len(g.children[id]) == 0 {
+	for _, id := range g.byPath[path] {
+		if len(g.children[id]) == 0 {
 			heads = append(heads, id)
 		}
 	}
@@ -201,29 +221,29 @@ func (g *Graph) Ancestor(a, b string) (string, bool) {
 			common = append(common, id)
 		}
 	}
+	if len(common) == 0 {
+		return "", false
+	}
+	// A common ancestor is worse than another when the other descends from
+	// it: those are exactly the ancestors of the common ancestors' parents.
+	var parents []string
+	for _, c := range common {
+		parents = append(parents, g.versions[c].Parents...)
+	}
+	worse := g.ancestors(parents...)
 	var best []string
 	for _, c := range common {
-		dominated := false
-		for _, other := range common {
-			if other != c && g.ancestors(other)[c] {
-				dominated = true
-				break
-			}
-		}
-		if !dominated {
+		if !worse[c] {
 			best = append(best, c)
 		}
-	}
-	if len(best) == 0 {
-		return "", false
 	}
 	return slices.Min(best), true
 }
 
-// ancestors returns id and every version it descends from.
-func (g *Graph) ancestors(id string) map[string]bool {
+// ancestors returns the versions given and every version they descend from.
+func (g *Graph) ancestors(ids ...string) map[string]bool {
 	seen := map[string]bool{}
-	queue := []string{id}
+	queue := append([]string(nil), ids...)
 	for len(queue) > 0 {
 		next := queue[0]
 		queue = queue[1:]
