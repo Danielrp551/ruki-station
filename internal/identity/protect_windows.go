@@ -27,9 +27,29 @@ func protect(secret []byte) ([]byte, error) { return protectWith(secret, entropy
 
 func unprotect(sealed []byte) ([]byte, error) { return unprotectWith(sealed, entropy) }
 
+// purposeEntropy is the entropy a secret kept for purpose is sealed with.
+func purposeEntropy(purpose string) []byte { return []byte("ruki-station/v1/secret/" + purpose) }
+
+// protectFor and unprotectFor seal a secret kept for purpose, with entropy
+// of its own, so a secret sealed for one purpose is never opened as another
+// or as the identity.
+func protectFor(purpose string, secret []byte) ([]byte, error) {
+	return protectDescribed(secret, purposeEntropy(purpose), "Ruki Station secret: "+purpose)
+}
+
+func unprotectFor(purpose string, sealed []byte) ([]byte, error) {
+	return unprotectWith(sealed, purposeEntropy(purpose))
+}
+
 // protectWith seals secret with CryptProtectData for the current user. The
 // machine-wide flag is not set: any user of the computer could open it then.
 func protectWith(secret, extra []byte) ([]byte, error) {
+	return protectDescribed(secret, extra, description)
+}
+
+// protectDescribed is protectWith with the description stored beside the
+// sealed secret.
+func protectDescribed(secret, extra []byte, description string) ([]byte, error) {
 	in, ent := blob(secret), blob(extra)
 	desc, err := windows.UTF16PtrFromString(description)
 	if err != nil {
