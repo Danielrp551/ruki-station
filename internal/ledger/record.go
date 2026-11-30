@@ -1,0 +1,242 @@
+// Package ledger is what a machine writes to a remote: its log, one signed
+// record per cycle, chained by digest, and the blobs that hold the content
+// the records name. It says how they are written and checked; what they
+// mean is reconcile's.
+package ledger
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
+
+	"github.com/Danielrp551/ruki-station/internal/seal"
+)
+
+// format is the version of records. A reader refuses any other, so an older
+// program never misreads a log a newer one wrote.
+const format = 1
+
+// Kind says what a record is.
+type Kind string
+
+// The kinds of record.
+const (
+	// Genesis is the first record of the first machine: the epoch, its
+	// first member, and the epoch key wrapped for it.
+	Genesis Kind = "genesis"
+	// Enroll adds a member: its public keys and the epoch key wrapped for it.
+	Enroll Kind = "enroll"
+	// Change publishes new versions of files; its body is sealed.
+	Change Kind = "change"
+)
+
+// Record is one entry of a machine's log.
+type Record struct {
+	// Machine wrote the record, in its own log.
+	Machine string
+	// Seq is the record's place in the log, from 1 with no gaps.
+	Seq uint64
+	// Prev is the digest of the record before it, zero for the first, so a
+	// log cannot be reordered, cut or forked without it showing.
+	Prev [32]byte
+	// Epoch is the epoch the record was written in.
+	Epoch uint64
+	Kind  Kind
+	// Body is as stored: plain for Genesis and Enroll, sealed for Change.
+	Body []byte
+}
+
+// signPurpose is what a record's signature is made for.
+const signPurpose = "log record"
+
+// machineName is the form of a machine id, as internal/identity makes it.
+var machineName = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// seqDigits is how many digits a sequence number is padded to in a name.
+const seqDigits = 12
+
+// Name returns where the record of machine at seq is stored. The sequence
+// is zero-padded so that names sort as numbers do.
+func Name(machine string, seq uint64) string {
+	return fmt.Sprintf("logs/%s/%0*d", machine, seqDigits, seq)
+}
+
+// Digest returns the digest of a stored record, the next record's Prev.
+func Digest(object []byte) [32]byte {
+	return seal.Digest("record", object)
+}
+
+type outer struct {
+	Record    string `json:"record"`
+	Signature string `json:"signature"`
+}
+
+type inner struct {
+	Format  int    `json:"format"`
+	Machine string `json:"machine"`
+	Seq     uint64 `json:"seq"`
+	Prev    string `json:"prev"`
+	Epoch   uint64 `json:"epoch"`
+	Kind    Kind   `json:"kind"`
+	Body    string `json:"body"`
+}
+
+// Sign returns the object to store at Name(r.Machine, r.Seq), signed with
+// the writer's key. The signature covers the exact bytes of the record, so
+// nothing depends on how JSON is written.
+func Sign(r Record, key ed25519.PrivateKey) ([]byte, error) {
+	if err := r.check(); err != nil {
+		return nil, err
+	}
+	in, err := json.Marshal(inner{
+		Format:  format,
+		Machine: r.Machine,
+		Seq:     r.Seq,
+		Prev:    hex.EncodeToString(r.Prev[:]),
+		Epoch:   r.Epoch,
+		Kind:    r.Kind,
+		Body:    base64.StdEncoding.EncodeToString(r.Body),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("ledger: %w", err)
+	}
+	out, err := json.Marshal(outer{
+		Record:    base64.StdEncoding.EncodeToString(in),
+		Signature: base64.StdEncoding.EncodeToString(seal.Sign(key, signPurpose, in)),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("ledger: %w", err)
+	}
+	return append(out, '\n'), nil
+}
+
+// ErrSignature reports a record its writer did not sign, or that was
+// altered after signing.
+var ErrSignature = errors.New("ledger: the record's signature is not its writer's")
+
+// Open checks that object is the record stored at Name(machine, seq), signed
+// by key, and returns it.
+func Open(object []byte, machine string, seq uint64, key ed25519.PublicKey) (Record, error) {
+	in, sig, err := split(object)
+	if err != nil {
+		return Record{}, err
+	}
+	if !seal.Verify(key, signPurpose, in, sig) {
+		return Record{}, fmt.Errorf("%w: %s", ErrSignature, Name(machine, seq))
+	}
+	r, err := parse(in)
+	if err != nil {
+		return Record{}, err
+	}
+	if r.Machine != machine || r.Seq != seq {
+		return Record{}, fmt.Errorf("ledger: %s holds the record of machine %s at %d", Name(machine, seq), r.Machine, r.Seq)
+	}
+	return r, nil
+}
+
+// Peek returns the record in object without checking its signature, for the
+// one reader that has no key to check it with yet: a machine joining, which
+// reads the genesis to learn the key it then verifies and shows the person.
+// Nothing else may act on what Peek returns.
+func Peek(object []byte) (Record, error) {
+	in, _, err := split(object)
+	if err != nil {
+		return Record{}, err
+	}
+	return parse(in)
+}
+
+func split(object []byte) (in, sig []byte, err error) {
+	var o outer
+	if err := strict(object, &o); err != nil {
+		return nil, nil, fmt.Errorf("ledger: not a record: %w", err)
+	}
+	in, err = base64.StdEncoding.DecodeString(o.Record)
+	if err != nil {
+		return nil, nil, fmt.Errorf("ledger: not a record: %w", err)
+	}
+	sig, err = base64.StdEncoding.DecodeString(o.Signature)
+	if err != nil {
+		return nil, nil, fmt.Errorf("ledger: not a record: %w", err)
+	}
+	return in, sig, nil
+}
+
+func parse(in []byte) (Record, error) {
+	var i inner
+	if err := strict(in, &i); err != nil {
+		return Record{}, fmt.Errorf("ledger: not a record: %w", err)
+	}
+	switch {
+	case i.Format > format:
+		return Record{}, fmt.Errorf("ledger: the record is in format %d, written by a newer version of this program, which knows only %d", i.Format, format)
+	case i.Format != format:
+		return Record{}, fmt.Errorf("ledger: the record is in format %d, which this program does not know", i.Format)
+	}
+	r := Record{Machine: i.Machine, Seq: i.Seq, Epoch: i.Epoch, Kind: i.Kind}
+	prev, err := hex.DecodeString(i.Prev)
+	if err != nil || len(prev) != len(r.Prev) {
+		return Record{}, errors.New("ledger: the record's previous digest is not 32 bytes of hex")
+	}
+	copy(r.Prev[:], prev)
+	if r.Body, err = base64.StdEncoding.DecodeString(i.Body); err != nil {
+		return Record{}, fmt.Errorf("ledger: the record's body is not base64: %w", err)
+	}
+	if err := r.check(); err != nil {
+		return Record{}, err
+	}
+	return r, nil
+}
+
+func (r Record) check() error {
+	switch {
+	case !machineName.MatchString(r.Machine):
+		return fmt.Errorf("ledger: machine %q is not 32 lower-case hex digits", r.Machine)
+	case r.Seq == 0:
+		return errors.New("ledger: sequence numbers start at 1")
+	case r.Seq == 1 && r.Prev != [32]byte{}:
+		return errors.New("ledger: the first record has no previous one")
+	case r.Seq > 1 && r.Prev == [32]byte{}:
+		return fmt.Errorf("ledger: record %d does not name the one before it", r.Seq)
+	case len(strconv.FormatUint(r.Seq, 10)) > seqDigits:
+		return fmt.Errorf("ledger: sequence %d has more than %d digits", r.Seq, seqDigits)
+	case r.Epoch == 0:
+		return errors.New("ledger: epochs start at 1")
+	case r.Kind != Genesis && r.Kind != Enroll && r.Kind != Change:
+		return fmt.Errorf("ledger: unknown kind of record %q", r.Kind)
+	}
+	return nil
+}
+
+// SealBody seals a Change record's body, bound to the record it belongs to.
+func SealBody(key seal.EpochKey, r Record, body []byte) []byte {
+	return seal.Seal(key, body, bodyContext(r)...)
+}
+
+// OpenBody opens the body of a Change record.
+func OpenBody(key seal.EpochKey, r Record) ([]byte, error) {
+	return seal.Open(key, r.Body, bodyContext(r)...)
+}
+
+func bodyContext(r Record) []string {
+	return []string{"record body", strconv.FormatUint(r.Epoch, 10), r.Machine, strconv.FormatUint(r.Seq, 10), string(r.Kind)}
+}
+
+// strict decodes JSON that holds exactly the fields of v and nothing after.
+func strict(data []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	if dec.More() {
+		return errors.New("something follows it")
+	}
+	return nil
+}
