@@ -56,6 +56,14 @@ func (s *session) readLog(ctx context.Context, machine string) error {
 		object, err := s.m.Remote.Get(ctx, ledger.Name(machine, pos.Seq), ledger.MaxRecord)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
+			// Windows answers a network path out of reach as one that does
+			// not exist (Go maps ERROR_BAD_NETPATH to fs.ErrNotExist): a share
+			// that drops mid-cycle would look like a log rolled back. The
+			// remote's format mark, which nothing removes, tells the two
+			// apart. Suspected by the independent review.
+			if err := CheckRemote(ctx, s.m.Remote); err != nil {
+				return fmt.Errorf("reconcile: the remote cannot be read now; nothing was done: %w", err)
+			}
 			return fmt.Errorf("%w: record %d of %s, read before, is gone", ErrTampered, pos.Seq, machine)
 		case errors.Is(err, remote.ErrTooLarge):
 			return fmt.Errorf("%w: record %d of %s, read before, has changed: %w", ErrTampered, pos.Seq, machine, err)

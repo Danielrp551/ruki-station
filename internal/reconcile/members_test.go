@@ -393,6 +393,37 @@ func TestALogThatIsNotItsWritersStopsTheReading(t *testing.T) {
 	}
 }
 
+// A remote that drops out of reach mid-cycle, as a share whose network goes
+// for a moment, answers every name as not there, the record read before
+// among them. That is not a log rolled back: the cycle stops without calling
+// the remote tampered with, and goes on once the remote is back.
+func TestARemoteOutOfReachIsNotTakenForTampered(t *testing.T) {
+	t.Parallel()
+	_, pc, _ := pair(t)
+	s := openSession(t, pc)
+	if err := s.readLogs(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.save(); err != nil {
+		t.Fatal(err)
+	}
+	s.close()
+	h := &hiding{Remote: pc.Remote}
+	h.set(func(string) bool { return true })
+	away := pc
+	away.Remote = h
+	again := openSession(t, away)
+	err := again.readLogs(ctx)
+	if err == nil || errors.Is(err, ErrTampered) || !strings.Contains(err.Error(), "cannot be read now") {
+		t.Errorf("reading with the remote out of reach = %v, want an error that is not ErrTampered", err)
+	}
+	again.close()
+	h.set(nil)
+	if err := openSession(t, away).readLogs(ctx); err != nil {
+		t.Errorf("reading with the remote back = %v", err)
+	}
+}
+
 // A record of an epoch this program does not know yet stops the reading and
 // says so: epochs change when a machine is removed, which comes later.
 func TestARecordOfAnotherEpochStopsTheReading(t *testing.T) {
