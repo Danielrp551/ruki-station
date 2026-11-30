@@ -182,7 +182,8 @@ Synchronising machines, as designed: an encrypted remote that each machine
 appends to, never overwrites; memory and configuration merged three ways;
 sessions forked rather than mixed when two machines extend one; credentials
 that never leave the machine they belong to; and a new machine made ready with
-one command and one login per profile.
+one command and one login per profile. The milestones, and where each stands,
+are in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Development
 
