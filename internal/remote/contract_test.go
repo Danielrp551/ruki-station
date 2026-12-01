@@ -44,14 +44,19 @@ func TestFolderKeepsEveryPromise(t *testing.T) {
 }
 
 // fakeBucket makes, for each test, a fake bucket and two machines' remotes
-// on it, over HTTPS and HTTP/2 when tls is set.
-func fakeBucket(tls, locked bool, pageSize int, prefix string) remotetest.Backend {
+// on it, reached over wire: "http"; "https", HTTP/1.1 as R2's S3 endpoint is
+// reached; or "h2", HTTPS and HTTP/2, as another service may be.
+func fakeBucket(wire string, locked bool, pageSize int, prefix string) remotetest.Backend {
 	return func(t *testing.T) remotetest.Handles {
-		f := s3fake.New
-		if tls {
-			f = s3fake.NewTLS
+		var fake *s3fake.Server
+		switch wire {
+		case "http":
+			fake = s3fake.New(t)
+		case "https", "h2":
+			fake = s3fake.NewTLS(t, wire == "h2")
+		default:
+			t.Fatalf("no wire %q", wire)
 		}
-		fake := f(t)
 		fake.Locked, fake.PageSize = locked, pageSize
 		open := func() remote.Remote {
 			s, err := remote.OpenS3(remote.S3Config{Endpoint: fake.URL, Bucket: s3fake.Bucket, Prefix: prefix, KeyID: s3fake.KeyID}, s3fake.Secret, fake.Client())
@@ -66,16 +71,17 @@ func fakeBucket(tls, locked bool, pageSize int, prefix string) remotetest.Backen
 
 // A bucket keeps every promise a remote makes; a locked bucket too, which
 // answers a taken name 409 before it looks at the condition; one that pages
-// listings by sevens; a remote under a prefix; and a bucket over HTTPS and
-// HTTP/2, as R2 is reached.
+// listings by sevens; a remote under a prefix; a locked bucket over HTTPS,
+// as R2 is reached; and one over HTTP/2.
 func TestS3KeepsEveryPromise(t *testing.T) {
 	t.Parallel()
 	for name, backend := range map[string]remotetest.Backend{
-		"bucket":      fakeBucket(false, false, 1000, ""),
-		"locked":      fakeBucket(false, true, 1000, ""),
-		"small pages": fakeBucket(false, false, 7, ""),
-		"prefix":      fakeBucket(false, false, 1000, "team/a/"),
-		"https":       fakeBucket(true, true, 1000, ""),
+		"bucket":      fakeBucket("http", false, 1000, ""),
+		"locked":      fakeBucket("http", true, 1000, ""),
+		"small pages": fakeBucket("http", false, 7, ""),
+		"prefix":      fakeBucket("http", false, 1000, "team/a/"),
+		"https":       fakeBucket("https", true, 1000, ""),
+		"http/2":      fakeBucket("h2", true, 1000, ""),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

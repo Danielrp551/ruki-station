@@ -36,7 +36,8 @@ All notable changes to this project are recorded here. The format follows
   <id>`, the access key's secret asked for unseen and kept sealed on the
   machine. Requests are signed here (AWS Signature Version 4, held to AWS's
   own test suite); the one dependency added is golang.org/x/term, to read the
-  secret unseen.
+  secret unseen. It keeps every promise a remote makes on a real R2 bucket as
+  on a fake one, and carries its requests on one connection.
 
 - `migrate plan`, `apply`, `sweep`, `undo` and `unbridge`: move a workspace
   folder and rewrite every reference to it, with a journal that undoes the

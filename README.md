@@ -136,8 +136,8 @@ of the remote, nor shown. Give each machine its own access key, limited to
 the bucket with Object Read & Write, so that one can be taken away alone. A
 bucket lock that keeps objects for good is welcome: the remote only ever adds
 names, so with it the service itself refuses to replace or delete anything
-written there. The bucket is held to the same tests as a folder, and to AWS's
-own signing test suite, but has not yet been run against a real R2 bucket.
+written there. The bucket is held to the same tests as a folder, on a fake
+bucket and on a real R2 one, and its signing to AWS's own test suite.
 
 - **Nothing leaves a machine in the clear.** Each machine has an identity made
   on it and never copied (on Windows sealed with DPAPI). Content and records

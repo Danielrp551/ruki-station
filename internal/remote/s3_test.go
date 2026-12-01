@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -340,6 +341,74 @@ func TestS3AsksForNoMoreThanItMayRead(t *testing.T) {
 	}
 	if got, want := f.Ranges(), []string{"bytes=0-0", "bytes=0-99", "bytes=0-1048576"}; !slices.Equal(got, want) {
 		t.Errorf("ranges asked for = %q, want %q", got, want)
+	}
+}
+
+// R2's S3 endpoint speaks HTTP/1.1 only (it refuses HTTP/2 when offered),
+// where a connection carries the next request only when the answer before
+// was read to its end. Every kind of answer, the ones left unread too (a
+// name taken, locked or not; an object past the limit, ranged or whole),
+// leaves the client's own connection ready for the next request; only an
+// answer with more left than drainMax is dropped rather than read on.
+func TestS3CarriesEveryAnswerOnOneConnection(t *testing.T) {
+	t.Parallel()
+	f := s3fake.New(t)
+	var conns atomic.Int64
+	srv := httptest.NewUnstartedServer(f) // HTTP/1.1
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			conns.Add(1)
+		}
+	}
+	srv.Start()
+	t.Cleanup(srv.Close)
+	s, err := OpenS3(S3Config{Endpoint: srv.URL, Bucket: s3fake.Bucket, KeyID: s3fake.KeyID}, s3fake.Secret, nil) // the client it makes itself
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	f.Plant("blobs/m1/big", bytes.Repeat([]byte("x"), 100))
+	for _, c := range []struct {
+		name string
+		do   func(i int) error
+		want error
+	}{
+		{"a new name", func(i int) error { return s.Put(ctx, fmt.Sprintf("logs/m1/%d", i), []byte("x")) }, nil},
+		{"a name taken", func(int) error { return s.Put(ctx, "logs/m1/1", []byte("x")) }, fs.ErrExist},
+		{"a name taken and locked", func(int) error { f.Locked = true; return s.Put(ctx, "logs/m1/1", []byte("x")) }, fs.ErrExist},
+		{"an object read", func(int) error { _, err := s.Get(ctx, "blobs/m1/big", 100); return err }, nil},
+		{"an object past the limit", func(int) error { _, err := s.Get(ctx, "blobs/m1/big", 10); return err }, ErrTooLarge},
+		{"one sent whole past the limit", func(int) error {
+			f.IgnoreRange = true
+			_, err := s.Get(ctx, "blobs/m1/big", 10)
+			f.IgnoreRange = false
+			return err
+		}, ErrTooLarge},
+		{"an object not there", func(int) error { _, err := s.Get(ctx, "logs/m1/9", 10); return err }, fs.ErrNotExist},
+		{"a listing", func(int) error { _, err := s.List(ctx, "logs"); return err }, nil},
+		{"folders", func(int) error { _, err := s.Dirs(ctx, "logs", 10); return err }, nil},
+	} {
+		for i := range 3 {
+			if err := c.do(i); !errors.Is(err, c.want) {
+				t.Fatalf("%s: %v, want %v", c.name, err, c.want)
+			}
+		}
+		if n := conns.Load(); n != 1 {
+			t.Fatalf("after %s: %d connections, want the first one only", c.name, n)
+		}
+	}
+
+	// A quarter of a MiB left unread, more than drainMax: the connection is
+	// dropped, not read on.
+	f.Plant("blobs/m1/huge", bytes.Repeat([]byte("x"), 1<<20))
+	if _, err := s.Get(ctx, "blobs/m1/huge", 256<<10); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("Get past the limit = %v, want ErrTooLarge", err)
+	}
+	if _, err := s.Get(ctx, "blobs/m1/big", 100); err != nil {
+		t.Fatal(err)
+	}
+	if n := conns.Load(); n != 2 {
+		t.Errorf("after an answer with 256 KiB left: %d connections, want a second one", n)
 	}
 }
 

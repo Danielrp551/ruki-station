@@ -73,13 +73,14 @@ func New(t *testing.T) *Server {
 	return s
 }
 
-// NewTLS starts a fake bucket over HTTPS, speaking HTTP/2 as R2 does; its
-// Client trusts the fake's certificate.
-func NewTLS(t *testing.T) *Server {
+// NewTLS starts a fake bucket over HTTPS, speaking HTTP/1.1 as R2's S3
+// endpoint does (it turns HTTP/2 down when offered), or HTTP/2 when http2 is
+// set, as another service may; its Client trusts the fake's certificate.
+func NewTLS(t *testing.T, http2 bool) *Server {
 	t.Helper()
 	s := &Server{t: t, objects: map[string][]byte{}, PageSize: 1000}
 	srv := httptest.NewUnstartedServer(s)
-	srv.EnableHTTP2 = true
+	srv.EnableHTTP2 = http2
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	s.URL, s.client = srv.URL, srv.Client()

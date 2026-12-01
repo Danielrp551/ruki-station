@@ -91,6 +91,10 @@ var bucketName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`)
 // stallAfter is how long an attempt may move no byte before it is cut.
 const stallAfter = time.Minute
 
+// drainMax is the most of an answer read only to keep its connection: more
+// than any error the service sends, less than an object worth leaving.
+const drainMax = 64 << 10
+
 // OpenS3 returns the remote kept in the bucket c names, reached with the
 // secret of c's access key. A nil client is one made for it: it follows no
 // redirect, so a signed request never goes anywhere but where it was meant
@@ -556,7 +560,14 @@ func (s *S3) once(ctx context.Context, method, key string, params []param, extra
 	if err != nil {
 		return retry(stalled(attempt, err))
 	}
-	defer func() { _ = r.Body.Close() }()
+	defer func() {
+		// What an answer leaves unread is read first, up to drainMax, so that
+		// its connection carries the next request: over HTTP/1.1, what R2's S3
+		// endpoint speaks, a connection is used again only when the answer was
+		// read to its end. Past drainMax, a new connection costs less.
+		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, drainMax))
+		_ = r.Body.Close()
+	}()
 	kick()
 	r.Body = progressBody{progress{r.Body, kick}, r.Body}
 	if r.StatusCode == http.StatusTooManyRequests || (r.StatusCode >= 500 && r.StatusCode != http.StatusNotImplemented) {
