@@ -47,6 +47,13 @@ All notable changes to this project are recorded here. The format follows
   taken away by leaving without it and starting a new remote, with a key of
   its own; the same moves a group to another remote. An older version of
   this program stops at a leave record, saying it was written by a newer one.
+- Fixes from moving the first two machines to R2. A machine every other
+  member left now writes what they published before leaving, where it
+  changed nothing, and publishes nothing, so it moves holding what they
+  last agreed on. It stopped without writing, and on the new remote the
+  edit it had missed met its file in a conflict over the whole text. A
+  conflict is now said on every machine that writes it, not only on the
+  one that merged.
 
 - `migrate plan`, `apply`, `sweep`, `undo` and `unbridge`: move a workspace
   folder and rewrite every reference to it, with a journal that undoes the

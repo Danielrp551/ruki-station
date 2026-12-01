@@ -141,6 +141,32 @@ func (s *session) abandoned() error {
 	if len(taking) > 0 {
 		return fmt.Errorf("%w: %s; a machine taken away may still write here, so this machine synchronizes no more through it: move it too (ruki-station leave, then request the remote the machines you trust use now)", ErrLeft, strings.Join(taking, "; "))
 	}
+	if s.othersLeft() {
+		return fmt.Errorf("%w: every other machine left it, so nobody reads what this one publishes: move it too (ruki-station leave, then request the remote they use now)", ErrLeft)
+	}
+	return nil
+}
+
+// othersLeft tells whether this machine is done with the remote only because
+// every other member left it, taking nobody away. What they published before
+// leaving is still theirs to have here: a cycle writes it, where this machine
+// changed nothing, and publishes nothing.
+//
+// Found in the move of the first two machines to R2: the machine that stayed
+// stopped before writing anything, so the edit the other published a minute
+// before it left never reached its disk. On the new remote, whose history
+// starts after that edit, the file it held had no ancestor, and the merge
+// marked the whole file as a conflict.
+func (s *session) othersLeft() bool {
+	me := s.m.Identity.Machine
+	if _, ok := s.state.Left[me]; ok {
+		return false
+	}
+	for _, d := range s.state.Left {
+		if len(d.Removed) > 0 {
+			return false
+		}
+	}
 	others, gone := 0, 0
 	for machine := range s.state.Members {
 		if machine == me {
@@ -151,10 +177,7 @@ func (s *session) abandoned() error {
 			gone++
 		}
 	}
-	if others > 0 && gone == others {
-		return fmt.Errorf("%w: every other machine left it, so nobody reads what this one publishes: move it too (ruki-station leave, then request the remote they use now)", ErrLeft)
-	}
-	return nil
+	return others > 0 && gone == others
 }
 
 // departures returns a note for each member that left taking nobody away,

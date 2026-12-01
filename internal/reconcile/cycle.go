@@ -171,6 +171,9 @@ type run struct {
 	r    Report
 	// preview is set when the cycle only reports what it would do.
 	preview bool
+	// writeOnly is set on a remote every other member left, taking nobody
+	// away: the cycle writes what they published, and makes nothing.
+	writeOnly bool
 }
 
 func cycle(ctx context.Context, m Machine, tree Tree, p Policy, crash func(string) error) (Report, error) {
@@ -196,29 +199,39 @@ func runCycle(ctx context.Context, m Machine, tree Tree, p Policy, crash func(st
 	for machine, pos := range s.state.Logs {
 		before[machine] = pos.Seq
 	}
-	// A remote this machine is done with is not read again.
-	if err := s.abandoned(); err != nil {
-		return c.r, err
+	// A remote this machine is done with is not read again. When it is done
+	// only because every other member left, taking nobody away, the cycle
+	// still writes what they published before leaving, and makes and
+	// publishes nothing: see othersLeft.
+	left := s.abandoned()
+	if left != nil && !s.othersLeft() {
+		return c.r, left
 	}
-	if err := s.readLogs(ctx); err != nil {
-		return c.r, err
-	}
-	// Before anything here is scanned or written. What was read is kept, the
-	// logs of machines taken away left out of it, so that status says what
-	// this machine learned and the next cycle reads nothing.
-	if err := s.abandoned(); err != nil {
-		if preview {
+	if left == nil {
+		if err := s.readLogs(ctx); err != nil {
 			return c.r, err
 		}
-		return c.r, errors.Join(err, s.save())
-	}
-	c.r.Notes = append(c.r.Notes, s.departures()...)
-	for machine, pos := range s.state.Logs {
-		if machine != m.Identity.Machine {
-			c.r.Read += int(pos.Seq - before[machine]) //nolint:gosec // G115: positions only grow
+		// Before anything here is scanned or written. What was read is kept,
+		// the logs of machines taken away left out of it, so that status says
+		// what this machine learned and the next cycle reads nothing.
+		left = s.abandoned()
+		if left != nil && !s.othersLeft() {
+			if preview {
+				return c.r, left
+			}
+			return c.r, errors.Join(left, s.save())
+		}
+		for machine, pos := range s.state.Logs {
+			if machine != m.Identity.Machine {
+				c.r.Read += int(pos.Seq - before[machine]) //nolint:gosec // G115: positions only grow
+			}
+		}
+		if left == nil {
+			c.r.Notes = append(c.r.Notes, s.departures()...)
+			c.otherGeneses(ctx)
 		}
 	}
-	c.otherGeneses(ctx)
+	c.writeOnly = left != nil
 
 	found, err := tree.Scan()
 	if err != nil {
@@ -246,9 +259,13 @@ func runCycle(ctx context.Context, m Machine, tree Tree, p Policy, crash func(st
 			return c.r, err
 		}
 	}
-	for _, path := range ordered {
-		if err := c.merge(path); err != nil {
-			return c.r, err
+	// A merge is a version made here, which nobody would read on a remote
+	// every other member left.
+	if !c.writeOnly {
+		for _, path := range ordered {
+			if err := c.merge(path); err != nil {
+				return c.r, err
+			}
 		}
 	}
 	plan := c.plan(ordered)
@@ -256,7 +273,11 @@ func runCycle(ctx context.Context, m Machine, tree Tree, p Policy, crash func(st
 		return c.r, err
 	}
 	if c.preview {
-		return c.rehearse(ctx, plan)
+		r, err := c.rehearse(ctx, plan)
+		if err != nil {
+			return r, err
+		}
+		return r, left
 	}
 	if err := c.publish(ctx); err != nil {
 		return c.r, err
@@ -269,7 +290,11 @@ func runCycle(ctx context.Context, m Machine, tree Tree, p Policy, crash func(st
 	if err := c.crash("save"); err != nil {
 		return c.r, err
 	}
-	return c.r, s.save()
+	err = s.save()
+	if left != nil {
+		return c.r, errors.Join(left, err)
+	}
+	return c.r, err
 }
 
 // local takes in what changed at path on this machine since the last cycle:
@@ -302,6 +327,12 @@ func (c *run) local(path string) error {
 				return nil
 			}
 		}
+		if c.writeOnly {
+			// An edit or a new file made here waits for the remote this
+			// machine moves to: nobody would read it here.
+			c.frozen[path] = true
+			return nil
+		}
 		var previous []byte
 		if agreed != "" {
 			prev, deleted, err := c.content(context.Background(), agreed)
@@ -330,6 +361,11 @@ func (c *run) local(path string) error {
 		v = Version{Path: path, Content: name, Blob: ledger.BlobName(s.m.Identity.Machine, s.key, f.Content)}
 		c.cache[v.withParents(agreed).ID()] = f.Content
 	case agreed != "" && c.version(agreed).Content != "":
+		if c.writeOnly {
+			// A deletion made here waits too.
+			c.frozen[path] = true
+			return nil
+		}
 		v = Version{Path: path}
 	default:
 		return nil
@@ -578,7 +614,8 @@ func (c *run) rehearse(ctx context.Context, plan []string) (Report, error) {
 			c.note(path, "would not be written: "+err.Error())
 			continue
 		}
-		_, deleted, err := c.content(ctx, c.s.graph.Heads(path)[0])
+		head := c.s.graph.Heads(path)[0]
+		content, deleted, err := c.content(ctx, head)
 		switch {
 		case pathOnly(err):
 			c.note(path, "would not be written: "+err.Error())
@@ -590,6 +627,7 @@ func (c *run) rehearse(ctx context.Context, plan []string) (Report, error) {
 			}
 		default:
 			c.r.Written = append(c.r.Written, path)
+			c.conflictWritten(path, head, content)
 		}
 	}
 	return c.r, nil
@@ -714,6 +752,7 @@ func (c *run) write(ctx context.Context, path string) error {
 			return nil //nolint:nilerr // a file that cannot be written now is noted and tried next cycle
 		}
 		c.r.Written = append(c.r.Written, path)
+		c.conflictWritten(path, head, content)
 	}
 	s.state.Local[path] = head
 	if err := s.journal(entry{Path: path, Version: head}); err != nil {

@@ -212,9 +212,14 @@ stops too; `leave --offline` clears it. A leave stopped midway is finished
 by running it again. Without `--remove`, the same moves every machine to another
 remote. The new remote starts its history again: the old one is kept as it
 was, and each machine keeps its state for it, every version it held
-included, under `sync/left`. An older version of this program stops at a
-leave record, saying it was written by a newer version: update every machine
-before one leaves.
+included, under `sync/left`. A machine whose every other member left still
+writes what they published before leaving, and publishes nothing, so it
+moves holding what they last agreed on; what it edits or deletes meanwhile
+waits. On the new remote, whose history starts again, a file that differs
+from the version there meets it in a conflict that keeps both, and a file
+deleted meanwhile comes back: nothing is lost. An older version of this
+program stops at a leave record, saying it was written by a newer version:
+update every machine before one leaves.
 
 ## Install
 
