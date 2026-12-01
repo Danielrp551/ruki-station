@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/Danielrp551/ruki-station/internal/reconcile"
@@ -36,6 +38,15 @@ comparing fingerprints on both screens.
   ruki-station join --fingerprint <fingerprint read on the enrolling machine's screen>
   ruki-station sync [--dry-run | --every <duration>] [--log <file>] [--verbose] [policy flags]
   ruki-station status
+  ruki-station leave [--remove <machine>]... [--note <text>] [--offline]
+
+leave leaves this machine's remote, so it can init a new one or request
+another's: to take a machine away (lost, stolen, retired), delete its access
+to the remote first, then leave with --remove <its id>, and start a new
+remote without it; the machines that stay stop where they are and move too:
+leave, then request the new remote. The same, without --remove, moves every
+machine to another remote. The remote's record and this machine's state for
+it are kept under sync/left; the memory files are left as they are.
 
 A remote is --remote <folder>, or --remote s3://<bucket>[/<prefix>/] with
 --endpoint <https://...> and --key-id <id>, the id of this machine's own
@@ -303,6 +314,83 @@ func renderReport(w io.Writer, r reconcile.Report, verbose bool) {
 	list("Notes", r.Notes, verbose)
 }
 
+// memberLine is a member as status shows it.
+func memberLine(m reconcile.MemberStatus) string {
+	mark := ""
+	switch {
+	case m.TakenAway:
+		mark = "  (taken away)"
+	case m.Left:
+		mark = "  (left for another remote)"
+	}
+	// This machine's own log holds what it published; the others' what it
+	// read of them. Found in the first real test, where one column counting
+	// both read as if this machine had read its own records.
+	if m.Self {
+		return fmt.Sprintf("  %s  %s  %d records published  (this machine)%s", m.Machine, m.Fingerprint, m.Read, mark)
+	}
+	return fmt.Sprintf("  %s  %s  %d records read%s", m.Machine, m.Fingerprint, m.Read, mark)
+}
+
+// machinesFlag collects a flag given once per machine.
+type machinesFlag []string
+
+func (m *machinesFlag) String() string { return strings.Join(*m, ",") }
+
+func (m *machinesFlag) Set(v string) error {
+	*m = append(*m, v)
+	return nil
+}
+
+func syncLeave(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("leave", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var removed machinesFlag
+	fs.Var(&removed, "remove", "a machine to take away, by its id (once for each)")
+	note := fs.String("note", "", "one line for the machines that stay, as why")
+	offline := fs.Bool("offline", false, "leave a remote out of reach for good, telling nobody")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
+		fmt.Fprint(stderr, "usage: ruki-station leave [--remove <machine>]... [--note <text>] [--offline]\n")
+		return 2
+	}
+	st, err := newStation()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	name := st.RemoteName()
+	taken, kept, err := st.Leave(context.Background(), removed, *note, *offline)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	if name == "" {
+		name = "it was set up for"
+	}
+	fmt.Fprintf(stdout, "This machine left the remote %s: it reads and writes nothing more there.\n", name)
+	fmt.Fprintf(stdout, "The remote's record and this machine's state for it are kept in %s.\n", kept)
+	fmt.Fprint(stdout, takenAway(removed, taken))
+	fmt.Fprint(stdout, "\nStart a new remote here:\n  ruki-station init --remote <new remote>\nor join one another machine started:\n  ruki-station request --remote <that remote>\n")
+	if !*offline {
+		fmt.Fprint(stdout, "Each machine that stays stops synchronizing where this one left; on each: ruki-station leave, then request the new remote.\n")
+	}
+	return 0
+}
+
+// takenAway says which machines a leave took away, given those named: a
+// machine that had left already names what its first leave did.
+func takenAway(named, taken []string) string {
+	if want := slices.Sorted(slices.Values(named)); len(want) > 0 && !slices.Equal(want, taken) {
+		was := "none"
+		if len(taken) > 0 {
+			was = strings.Join(taken, ", ")
+		}
+		return fmt.Sprintf("It had left already, taking away %s; the machines named now were not taken away.\n", was)
+	}
+	if len(taken) > 0 {
+		return fmt.Sprintf("Taken away: %s. Until its access to the remote is deleted, a machine taken away can still reach it.\n", strings.Join(taken, ", "))
+	}
+	return ""
+}
+
 func syncStatus(args []string, stdout, stderr io.Writer) int {
 	if len(args) != 0 {
 		fmt.Fprint(stderr, "usage: ruki-station status\n")
@@ -322,11 +410,7 @@ func syncStatus(args []string, stdout, stderr io.Writer) int {
 		// This machine's own log holds what it published; the others' what
 		// it read of them. Found in the first real test, where one column
 		// counting both read as if this machine had read its own records.
-		if m.Self {
-			fmt.Fprintf(stdout, "  %s  %s  %d records published  (this machine)\n", m.Machine, m.Fingerprint, m.Read)
-			continue
-		}
-		fmt.Fprintf(stdout, "  %s  %s  %d records read\n", m.Machine, m.Fingerprint, m.Read)
+		fmt.Fprintln(stdout, memberLine(m))
 	}
 	fmt.Fprintf(stdout, "Files: %d. Versions: %d, %d waiting for a parent.\n", s.Files, s.Versions, s.Waiting)
 	if len(s.Unmerged) > 0 {

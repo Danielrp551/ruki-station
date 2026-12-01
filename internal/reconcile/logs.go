@@ -36,6 +36,11 @@ func (s *session) readLogs(ctx context.Context) error {
 	for grew := true; grew; {
 		grew = false
 		for _, machine := range slices.Sorted(maps.Keys(s.state.Members)) {
+			// A machine another took away is read no further: what it
+			// writes from then on may be anyone's.
+			if s.takenAway(machine) && machine != s.m.Identity.Machine {
+				continue
+			}
 			before := len(s.state.Members)
 			if err := s.readLog(ctx, machine); err != nil {
 				return err
@@ -123,6 +128,19 @@ func (s *session) apply(r ledger.Record) error {
 			s.state.Members[e.Member.Machine] = e.Member
 		case known.Recipient != e.Member.Recipient || !bytes.Equal(known.Signing, e.Member.Signing):
 			return fmt.Errorf("%w: %s enrolled machine %s with keys other than it has", ErrTampered, r.Machine, e.Member.Machine)
+		}
+	case ledger.Leave:
+		var b leaveBody
+		if err := json.Unmarshal(r.Body, &b); err != nil {
+			return fmt.Errorf("%w: leave record %d of %s does not read", ErrTampered, r.Seq, r.Machine)
+		}
+		for _, machine := range b.Removed {
+			if !machineName.MatchString(machine) || machine == r.Machine {
+				return fmt.Errorf("%w: leave record %d of %s takes away no valid machine", ErrTampered, r.Seq, r.Machine)
+			}
+		}
+		if _, ok := s.state.Left[r.Machine]; !ok {
+			s.state.Left[r.Machine] = departure{Seq: r.Seq, Removed: slices.Sorted(slices.Values(b.Removed)), Note: b.Note}
 		}
 	case ledger.Change:
 		plain, err := ledger.OpenBody(s.key, r)

@@ -18,9 +18,18 @@ import (
 	"github.com/Danielrp551/ruki-station/internal/seal"
 )
 
-// format is the version of records. A reader refuses any other, so an older
-// program never misreads a log a newer one wrote.
-const format = 1
+// The versions of records. A record of a kind the first version of this
+// program knew is written in format 1, as that version wrote it, so a machine
+// still on it reads it; a record of any later kind is written in format 2,
+// which such a machine refuses as written by a newer version, instead of
+// misreading it. Both have the same fields: an older reader decodes a record
+// strictly before it looks at its format, so a field it does not know would
+// make it call the record no record at all. A reader refuses any other
+// format.
+const (
+	formatFirst  = 1
+	formatLatest = 2
+)
 
 // Kind says what a record is.
 type Kind string
@@ -34,7 +43,18 @@ const (
 	Enroll Kind = "enroll"
 	// Change publishes new versions of files; its body is sealed.
 	Change Kind = "change"
+	// Leave says its machine left the remote, for another, and which members
+	// it took away with it.
+	Leave Kind = "leave"
 )
+
+// format returns the format a record of kind k is written in.
+func (k Kind) format() int {
+	if k == Genesis || k == Enroll || k == Change {
+		return formatFirst
+	}
+	return formatLatest
+}
 
 // Record is one entry of a machine's log.
 type Record struct {
@@ -48,7 +68,7 @@ type Record struct {
 	// Epoch is the epoch the record was written in.
 	Epoch uint64
 	Kind  Kind
-	// Body is as stored: plain for Genesis and Enroll, sealed for Change.
+	// Body is as stored: sealed for Change, plain for the others.
 	Body []byte
 }
 
@@ -103,7 +123,7 @@ func Sign(r Record, key ed25519.PrivateKey) ([]byte, error) {
 		return nil, err
 	}
 	in, err := json.Marshal(inner{
-		Format:  format,
+		Format:  r.Kind.format(),
 		Machine: r.Machine,
 		Seq:     r.Seq,
 		Prev:    hex.EncodeToString(r.Prev[:]),
@@ -182,9 +202,9 @@ func parse(in []byte) (Record, error) {
 		return Record{}, fmt.Errorf("ledger: not a record: %w", err)
 	}
 	switch {
-	case i.Format > format:
-		return Record{}, fmt.Errorf("ledger: the record is in format %d, written by a newer version of this program, which knows only %d", i.Format, format)
-	case i.Format != format:
+	case i.Format > formatLatest:
+		return Record{}, fmt.Errorf("ledger: the record is in format %d, written by a newer version of this program, which knows only up to %d", i.Format, formatLatest)
+	case i.Format < formatFirst:
 		return Record{}, fmt.Errorf("ledger: the record is in format %d, which this program does not know", i.Format)
 	}
 	r := Record{Machine: i.Machine, Seq: i.Seq, Epoch: i.Epoch, Kind: i.Kind}
@@ -198,6 +218,9 @@ func parse(in []byte) (Record, error) {
 	}
 	if err := r.check(); err != nil {
 		return Record{}, err
+	}
+	if i.Format != r.Kind.format() {
+		return Record{}, fmt.Errorf("ledger: a record of kind %s is written in format %d, not %d", r.Kind, r.Kind.format(), i.Format)
 	}
 	return r, nil
 }
@@ -216,7 +239,7 @@ func (r Record) check() error {
 		return fmt.Errorf("ledger: sequence %d has more than %d digits", r.Seq, seqDigits)
 	case r.Epoch == 0:
 		return errors.New("ledger: epochs start at 1")
-	case r.Kind != Genesis && r.Kind != Enroll && r.Kind != Change:
+	case r.Kind != Genesis && r.Kind != Enroll && r.Kind != Change && r.Kind != Leave:
 		return fmt.Errorf("ledger: unknown kind of record %q", r.Kind)
 	}
 	return nil

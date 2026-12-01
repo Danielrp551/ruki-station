@@ -387,6 +387,9 @@ func Enroll(ctx context.Context, m Machine, machine, fingerprint string) error {
 	if err := s.readLogs(ctx); err != nil {
 		return err
 	}
+	if err := s.abandoned(); err != nil {
+		return fmt.Errorf("reconcile: nobody is let into a remote being left: %w", err)
+	}
 	if keys, member := s.state.Members[machine]; member {
 		// Found by the independent review: a member was answered as enrolled
 		// whatever fingerprint was typed, as if it had been checked.

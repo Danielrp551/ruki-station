@@ -37,6 +37,17 @@ type state struct {
 	Versions []Version `json:"versions"`
 	// Local is, for each path, the version this machine's disk holds.
 	Local map[string]string `json:"local"`
+	// Left are the members that left the remote for another, as their leave
+	// records say.
+	Left map[string]departure `json:"left,omitempty"`
+}
+
+// departure is what a member's leave record says: where in its log, the
+// members it took away with it, and a note for people.
+type departure struct {
+	Seq     uint64   `json:"seq"`
+	Removed []string `json:"removed,omitempty"`
+	Note    string   `json:"note,omitempty"`
 }
 
 // memberKeys are a member's public keys.
@@ -105,6 +116,9 @@ func loadState(dir, machine string) (*state, error) {
 	}
 	if s.Local == nil {
 		s.Local = map[string]string{}
+	}
+	if s.Left == nil {
+		s.Left = map[string]departure{}
 	}
 	return &s, nil
 }

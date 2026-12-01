@@ -38,6 +38,14 @@ All notable changes to this project are recorded here. The format follows
   own test suite); the one dependency added is golang.org/x/term, to read the
   secret unseen. It keeps every promise a remote makes on a real R2 bucket as
   on a fake one, and carries its requests on one connection.
+- `leave`: a machine leaves its remote so it can start or join another, and
+  with `--remove <machine>` takes machines away. It says so in the remote:
+  the machines that stay stop synchronising there and say why, and read
+  nothing more a machine taken away writes. The remote's record, its secret
+  and the machine's state for it are kept under `sync/left`. A machine is
+  taken away by leaving without it and starting a new remote, with a key of
+  its own; the same moves a group to another remote. An older version of
+  this program stops at a leave record, saying it was written by a newer one.
 
 - `migrate plan`, `apply`, `sweep`, `undo` and `unbridge`: move a workspace
   folder and rewrite every reference to it, with a journal that undoes the

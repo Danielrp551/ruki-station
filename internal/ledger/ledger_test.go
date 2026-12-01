@@ -143,13 +143,13 @@ func TestOnlyWellFormedRecordsAreSigned(t *testing.T) {
 func TestARecordFromANewerProgramIsRefusedByName(t *testing.T) {
 	t.Parallel()
 	pub, priv := keys(t)
-	in, _ := json.Marshal(inner{Format: 2, Machine: laptop, Seq: 1, Prev: strings.Repeat("0", 64), Epoch: 1, Kind: Genesis})
+	in, _ := json.Marshal(inner{Format: 3, Machine: laptop, Seq: 1, Prev: strings.Repeat("0", 64), Epoch: 1, Kind: Genesis})
 	object, _ := json.Marshal(outer{
 		Record:    base64.StdEncoding.EncodeToString(in),
 		Signature: base64.StdEncoding.EncodeToString(seal.Sign(priv, signPurpose, in)),
 	})
 	if _, err := Open(object, laptop, 1, pub); err == nil || !strings.Contains(err.Error(), "newer version") {
-		t.Errorf("Open of format 2 = %v", err)
+		t.Errorf("Open of format 3 = %v", err)
 	}
 	// A valid record, so only what follows it can make it fail.
 	valid, err := Sign(first(), priv)

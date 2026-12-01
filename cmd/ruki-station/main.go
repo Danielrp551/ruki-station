@@ -72,6 +72,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return syncJoin(args[1:], stdout, stderr)
 	case "sync":
 		return syncRun(args[1:], stdout, stderr)
+	case "leave":
+		return syncLeave(args[1:], stdout, stderr)
 	case "status":
 		return syncStatus(args[1:], stdout, stderr)
 	case "migrate":

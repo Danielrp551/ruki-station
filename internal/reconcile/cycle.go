@@ -199,6 +199,12 @@ func runCycle(ctx context.Context, m Machine, tree Tree, p Policy, crash func(st
 	if err := s.readLogs(ctx); err != nil {
 		return c.r, err
 	}
+	// Before anything here is scanned or written: what a machine taken away
+	// wrote past its leave record may have been read just now.
+	if err := s.abandoned(); err != nil {
+		return c.r, err
+	}
+	c.r.Notes = append(c.r.Notes, s.departures()...)
 	for machine, pos := range s.state.Logs {
 		if machine != m.Identity.Machine {
 			c.r.Read += int(pos.Seq - before[machine]) //nolint:gosec // G115: positions only grow

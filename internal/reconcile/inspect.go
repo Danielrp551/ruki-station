@@ -33,6 +33,9 @@ type MemberStatus struct {
 	Read uint64
 	// Self marks this machine.
 	Self bool
+	// Left says the member left the remote for another; TakenAway, that a
+	// member that left took it away.
+	Left, TakenAway bool
 }
 
 // Inspect returns what the machine of id knows of its remote, from its state
@@ -57,7 +60,8 @@ func Inspect(id *identity.Identity, state string) (Status, error) {
 	}
 	for _, id := range slices.Sorted(maps.Keys(s.state.Members)) {
 		fp, _ := s.state.Members[id].fingerprint()
-		st.Members = append(st.Members, MemberStatus{Machine: id, Fingerprint: fp, Read: s.state.Logs[id].Seq, Self: id == m.Identity.Machine})
+		_, left := s.state.Left[id]
+		st.Members = append(st.Members, MemberStatus{Machine: id, Fingerprint: fp, Read: s.state.Logs[id].Seq, Self: id == m.Identity.Machine, Left: left, TakenAway: s.takenAway(id)})
 	}
 	for _, path := range s.graph.Paths() {
 		st.Versions += len(s.graph.byPath[path])

@@ -55,13 +55,17 @@ auto memory, kept the same on two machines.
 - [x] An S3-compatible remote (Cloudflare R2 first): every promise a remote
   makes, kept on a real R2 bucket as on a fake one; each machine's access
   key its own, its secret sealed on the machine.
-- [ ] Taking a machine away: its access key deleted, and a new key for what
-  is written after.
-- [ ] Moving to another remote, each machine in its own time, with nothing
-  lost.
+- [x] Taking a machine away: its access deleted, the machines that stay leave
+  the remote without it and start a new one, with a key of its own. The same
+  moves a group to another remote, each machine in its own time; the new
+  remote starts its history again, and every machine keeps the old one.
 - [ ] The two real machines on R2, one of them away from home.
 - [ ] A server mode of the same binary, so a home machine can be the remote,
   reached over a private network.
+- [ ] Later: taking a machine away without leaving the remote, its history
+  kept, by making keys again within it. Designed and reviewed twice, and set
+  aside: with no order between the machines' logs, each design reviewed could
+  leave members apart.
 
 ## 3. Work that is not in git
 

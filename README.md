@@ -108,9 +108,9 @@ paths of `REPOS-old` and `REPOSITORIES` are left alone.
 
 ## Synchronising memory
 
-`init`, `request`, `enroll`, `join`, `sync` and `status` keep Claude Code's
-auto memory the same on every machine, through a remote: a folder every
-machine can reach, such as a network share.
+`init`, `request`, `enroll`, `join`, `sync`, `status` and `leave` keep
+Claude Code's auto memory the same on every machine, through a remote: a
+folder every machine can reach, such as a network share.
 
 ```
 ruki-station init --remote <folder>          # on the first machine
@@ -189,6 +189,30 @@ where a cycle that published four files took a minute. Running the script
 again replaces the task. Elsewhere, a cron entry
 or a systemd user timer running `ruki-station sync --log <file>` does the
 same.
+
+### Taking a machine away, or moving to another remote
+
+A machine is taken away (lost, stolen, retired) by the machines that stay:
+they leave the remote without it and start a new one.
+
+1. Delete its access to the remote first: its access key, or for a share its
+   password. Until then it can still reach the remote, and anything that can
+   write there can stop the others' cycles.
+2. On a machine that stays: `ruki-station leave --remove <its id>` (`status`
+   lists the ids), then `ruki-station init --remote <new remote>`, such as the
+   same bucket under a new prefix.
+3. Every other machine that stays stops synchronising where the first one
+   left, and says why. On each: `ruki-station leave`, then `request` the new
+   remote, and `enroll` and `join` as the first time.
+
+The machine taken away never gets the new remote's key, and the machines
+that stay read nothing more it writes to the old one; what it had already
+read, it keeps. Without `--remove`, the same moves every machine to another
+remote. The new remote starts its history again: the old one is kept as it
+was, and each machine keeps its state for it, every version it held
+included, under `sync/left`. An older version of this program stops at a
+leave record, saying it was written by a newer version: update every machine
+before one leaves.
 
 ## Install
 
@@ -272,8 +296,8 @@ three. Scheduled tasks are only read on Windows.
 
 ## What comes next
 
-Remotes other than a folder, synchronisation that runs on its own, and more
-than memory: configuration merged three ways,
+The two real machines on a bucket, one of them away from home, then a home
+machine as the remote; and more than memory: configuration merged three ways,
 sessions forked rather than mixed when two machines extend one, credentials
 that never leave the machine they belong to, and a new machine made ready
 with one command and one login per profile. The milestones, and where each
