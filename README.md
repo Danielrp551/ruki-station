@@ -139,6 +139,40 @@ names, so with it the service itself refuses to replace or delete anything
 written there. The bucket is held to the same tests as a folder, on a fake
 bucket and on a real R2 one, and its signing to AWS's own test suite.
 
+The remote can also be a folder of a machine at home, served by this program
+to the others over [Tailscale](https://tailscale.com), from home and away:
+
+```
+ruki-station serve key add laptop       # in a terminal of the serving machine: shows a key's id and secret, once
+ruki-station serve --dir C:\ruki\remote --host <machine>.<tailnet>.ts.net:8443
+tailscale serve --bg --https=8443 http://127.0.0.1:47390
+```
+
+and on each other machine, with its own key:
+
+```
+ruki-station init --remote s3://ruki/<prefix>/ --endpoint https://<machine>.<tailnet>.ts.net:8443 --key-id <id>
+```
+
+The server listens on the serving machine's loopback only; Tailscale Serve
+brings the tailnet's machines to it over HTTPS, and nothing reaches it from
+the network the machine is on, nor from the internet (a request Tailscale
+Funnel brings is refused). It speaks the part of the S3 protocol the client
+speaks to R2, so a served remote is a bucket to the other machines, and is
+held to the same tests, also behind a proxy set up as Serve is. Every request
+is signed with the machine's own key; a key removed (`serve key remove`) is
+refused from the next request on. An object is stored once and never
+replaced; one too large, or a put that would leave the disk with less than
+`--min-free` (1 GiB), is refused. A key's secret is shown only on a terminal,
+never through a pipe, and kept sealed for the user on the serving machine
+(as the R2 secret is on each machine: any program running as that user
+could read it). The serving machine itself uses the folder as its remote,
+`--remote <folder>/<prefix>`, which works with Tailscale down. On Windows,
+[`scripts/schedule-serve.ps1`](scripts/schedule-serve.ps1) keeps the server
+running while the user is logged on, starting it again within minutes if it
+stops. The other machines reach the server only while that machine is on,
+awake and logged on, with Tailscale up.
+
 - **Nothing leaves a machine in the clear.** Each machine has an identity made
   on it and never copied (on Windows sealed with DPAPI). Content and records
   are encrypted with a key wrapped for each machine with age's post-quantum

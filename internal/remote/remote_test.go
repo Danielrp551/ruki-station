@@ -19,6 +19,7 @@ func TestNameGrammar(t *testing.T) {
 		"9",
 		"con1", "console", "nul0x", "com10", "lpt", "auxiliary.json",
 		strings.Repeat("x", 255),
+		strings.Repeat(strings.Repeat("x", 200)+"/", 5) + strings.Repeat("y", 19), // 1024 bytes
 	} {
 		if err := CheckName(name); err != nil {
 			t.Errorf("CheckName(%q) = %v, want nil", name, err)
@@ -47,6 +48,7 @@ func TestNameGrammar(t *testing.T) {
 		"-x", "_x",
 		"é",
 		strings.Repeat("x", 256),
+		strings.Repeat(strings.Repeat("x", 200)+"/", 5) + strings.Repeat("y", 20), // 1025 bytes
 	} {
 		if err := CheckName(name); !errors.Is(err, ErrName) {
 			t.Errorf("CheckName(%q) = %v, want ErrName", name, err)

@@ -1,11 +1,10 @@
 //go:build windows
 
-package migrate
+package diskspace
 
 import "golang.org/x/sys/windows"
 
-// freeSpace is the space available to this user on the volume of path.
-func freeSpace(path string) (uint64, error) {
+func free(path string) (uint64, error) {
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return 0, err

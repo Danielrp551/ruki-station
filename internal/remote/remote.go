@@ -76,6 +76,11 @@ func Store(ctx context.Context, r Remote, name string, data []byte) error {
 // bytes of the ASCII the grammar allows.
 const maxSegment = 255
 
+// maxName is the longest name, in bytes: the longest key S3 and R2 store.
+// Found by the independent review of the server: a name of 35 KB made
+// folder after folder before the system refused it.
+const maxName = 1024
+
 var (
 	segmentChars = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 	// Device names Windows reserves, also when an extension follows them:
@@ -103,6 +108,9 @@ var (
 func CheckName(name string) error {
 	if name == "" {
 		return fmt.Errorf("%w: the name is empty", ErrName)
+	}
+	if len(name) > maxName {
+		return fmt.Errorf("%w: the name is longer than %d bytes", ErrName, maxName)
 	}
 	for _, s := range strings.Split(name, "/") {
 		if problem := segmentProblem(s); problem != "" {

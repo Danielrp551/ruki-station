@@ -184,6 +184,42 @@ func TestReadingAMissingFileDoesNotWait(t *testing.T) {
 	}
 }
 
+// ReadHead reads no more than it is asked for, says the whole file's size,
+// and takes an empty file and a missing one as they are.
+func TestReadHead(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "object")
+	if err := os.WriteFile(path, []byte("0123456789"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for n, want := range map[int64]string{0: "", 4: "0123", 10: "0123456789", 100: "0123456789"} {
+		if data, size, err := ReadHead(path, n); err != nil || string(data) != want || size != 10 {
+			t.Errorf("ReadHead(%d) = %q, %d, %v; want %q of 10", n, data, size, err, want)
+		}
+	}
+	empty := filepath.Join(dir, "empty")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if data, size, err := ReadHead(empty, 10); err != nil || len(data) != 0 || size != 0 {
+		t.Errorf("ReadHead of an empty file = %q, %d, %v", data, size, err)
+	}
+	began := time.Now()
+	if _, _, err := ReadHead(filepath.Join(dir, "missing"), 10); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("ReadHead of a missing file = %v", err)
+	}
+	if _, _, err := ReadHead(dir, 10); err == nil {
+		t.Error("ReadHead of a folder read something")
+	}
+	if took := time.Since(began); took > patience/2 {
+		t.Errorf("ReadHead of a missing file and a folder took %v", took)
+	}
+	if _, _, err := ReadHead(path, -1); err == nil {
+		t.Error("ReadHead of -1 bytes")
+	}
+}
+
 // A folder is not a file held by another program: reading one is refused at
 // once.
 func TestReadingAFolderIsRefusedAtOnce(t *testing.T) {

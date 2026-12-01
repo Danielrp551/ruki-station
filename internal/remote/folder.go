@@ -53,24 +53,110 @@ func OpenFolder(root string) (*Folder, error) {
 	return &Folder{root: filepath.Clean(root)}, nil
 }
 
-// Get returns the object stored under name, of at most limit bytes.
-func (f *Folder) Get(ctx context.Context, name string, limit int64) ([]byte, error) {
+// errNotObject and errNotPlainFolder tell what a folder holds where an
+// object, or a folder on the way to one, was looked for, so that a server
+// can answer each as S3 does.
+var (
+	errNotObject      = errors.New("is not an object")
+	errNotPlainFolder = errors.New("nothing is read or written through it")
+)
+
+// object returns where the object called name is, once every check a read
+// makes has passed: the name, the folders on the way, the object itself.
+func (f *Folder) object(ctx context.Context, name string) (string, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return "", err
 	}
 	path, err := f.path(name)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	if err := f.folders(name, false); err != nil {
-		return nil, err
+		return "", err
 	}
-	info, err := os.Lstat(path)
+	info, err := os.Lstat(path) //nolint:gosec // G703: a name in the grammar (CheckName), below the root
 	if err != nil {
-		return nil, fmt.Errorf("remote: %w", err)
+		return "", fmt.Errorf("remote: %w", err)
 	}
 	if !isObject(info.Mode(), path) {
-		return nil, fmt.Errorf("remote: %s is not an object", path)
+		return "", fmt.Errorf("remote: %s %w", path, errNotObject)
+	}
+	return path, nil
+}
+
+// there tells whether the folder's root is there, a folder.
+func (f *Folder) there() error {
+	info, err := os.Stat(f.root)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("remote: %s is not a folder", f.root)
+	}
+	return nil
+}
+
+// head returns at most n bytes from the start of the object called name,
+// and its size: a server answering a ranged read needs no more of it.
+func (f *Folder) head(ctx context.Context, name string, n int64) ([]byte, int64, error) {
+	path, err := f.object(ctx, name)
+	if err != nil {
+		return nil, 0, err
+	}
+	data, size, err := atomicfile.ReadHead(path, n)
+	if err != nil {
+		return nil, 0, fmt.Errorf("remote: %w", err)
+	}
+	return data, size, nil
+}
+
+// level returns, sorted, the objects and the folders directly below dir,
+// or below the root when dir is "", both as full names; none when dir is
+// not there.
+func (f *Folder) level(ctx context.Context, dir string) (objects, folders []string, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	path := f.root
+	name := func(seg string) string { return seg }
+	if dir != "" {
+		if path, err = f.path(dir); err != nil {
+			return nil, nil, err
+		}
+		if err := f.folders(dir+"/x", false); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil, nil, nil
+			}
+			return nil, nil, err
+		}
+		name = func(seg string) string { return dir + "/" + seg }
+	}
+	entries, err := os.ReadDir(path)
+	if errors.Is(err, fs.ErrNotExist) && dir != "" {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("remote: %w", err)
+	}
+	for _, e := range entries {
+		if segmentProblem(e.Name()) != "" {
+			continue
+		}
+		switch {
+		case e.IsDir():
+			folders = append(folders, name(e.Name()))
+		case isObject(e.Type(), filepath.Join(path, e.Name())):
+			objects = append(objects, name(e.Name()))
+		}
+	}
+	return objects, folders, nil
+}
+
+// Get returns the object stored under name, of at most limit bytes.
+func (f *Folder) Get(ctx context.Context, name string, limit int64) ([]byte, error) {
+	path, err := f.object(ctx, name)
+	if err != nil {
+		return nil, err
 	}
 	data, err := atomicfile.ReadFileLimit(path, limit)
 	if errors.Is(err, atomicfile.ErrTooLarge) {
@@ -112,15 +198,36 @@ func (f *Folder) List(ctx context.Context, dir string) ([]string, error) {
 			return nil, err
 		}
 		path = p
-	}
-	// The root may itself be a link, to a share or a synced folder; it is
-	// followed. Links below it are not.
-	info, err := os.Stat(path)
-	if dir != "" && (errors.Is(err, fs.ErrNotExist) || (err == nil && !info.IsDir())) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("remote: %w", err)
+		// The folders above dir are checked as those above an object are, and
+		// dir itself is never a link: found by the independent review of the
+		// server, a link planted at dir was followed, and the names below its
+		// target were listed. Nothing there, or an object, has nothing below.
+		if err := f.folders(dir, false); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		info, err := os.Lstat(path) //nolint:gosec // G703: a name in the grammar (CheckName), below the root
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return nil, nil
+		case err != nil:
+			return nil, fmt.Errorf("remote: %w", err)
+		}
+		if _, isLink := link.Target(path); isLink || info.Mode()&fs.ModeSymlink != 0 {
+			return nil, fmt.Errorf("remote: %s is a link, and %w", path, errNotPlainFolder)
+		}
+		if !info.IsDir() {
+			return nil, nil
+		}
+	} else {
+		// The root may itself be a link, to a share or a synced folder; it
+		// is followed. Links below it are not: walk goes into plain folders
+		// only.
+		if _, err := os.Stat(path); err != nil {
+			return nil, fmt.Errorf("remote: %w", err)
+		}
 	}
 	var names []string
 	if err := walk(ctx, path, dir, &names); err != nil {
@@ -245,23 +352,23 @@ func (f *Folder) folders(name string, create bool) error {
 	dir := f.root
 	for _, s := range segments[:len(segments)-1] {
 		dir = filepath.Join(dir, s)
-		info, err := os.Lstat(dir)
+		info, err := os.Lstat(dir) //nolint:gosec // G703: segments of a name in the grammar (CheckName), below the root
 		switch {
 		case errors.Is(err, fs.ErrNotExist) && create:
-			if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+			if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) { //nolint:gosec // G703: as above
 				return fmt.Errorf("remote: %w", err)
 			}
-			if info, err = os.Lstat(dir); err != nil {
+			if info, err = os.Lstat(dir); err != nil { //nolint:gosec // G703: as above
 				return fmt.Errorf("remote: %w", err)
 			}
 		case err != nil:
 			return fmt.Errorf("remote: %w", err)
 		}
 		if !info.IsDir() || info.Mode()&fs.ModeSymlink != 0 {
-			return fmt.Errorf("remote: %s is not a plain folder, and nothing is read or written through it", dir)
+			return fmt.Errorf("remote: %s is not a plain folder, and %w", dir, errNotPlainFolder)
 		}
 		if _, isLink := link.Target(dir); isLink {
-			return fmt.Errorf("remote: %s is a link, and nothing is read or written through it", dir)
+			return fmt.Errorf("remote: %s is a link, and %w", dir, errNotPlainFolder)
 		}
 	}
 	return nil

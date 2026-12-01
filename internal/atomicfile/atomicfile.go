@@ -165,6 +165,46 @@ func ReadFile(path string) ([]byte, error) {
 	return ReadFileLimit(path, math.MaxInt64)
 }
 
+// ReadHead reads at most n bytes from the start of path and returns them
+// with the file's size, opening it and trying again as ReadFile does: a
+// server answering a read of the start of an object needs no more of it,
+// however large the file is. A file that ends before its size said is an
+// error, not a shorter file.
+func ReadHead(path string, n int64) ([]byte, int64, error) {
+	if n < 0 {
+		return nil, 0, fmt.Errorf("atomicfile: reading %d bytes of %s", n, path)
+	}
+	var data []byte
+	var size int64
+	err := retry(func() error {
+		f, err := open(path)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = f.Close() }()
+		info, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		// A folder is refused; a file Windows reports as irregular, as a
+		// cloud-sync client's on-demand file is, is read as any file, as
+		// ReadFile reads it (found by the independent review).
+		if info.IsDir() {
+			return fmt.Errorf("atomicfile: %s is a folder, not a file", path)
+		}
+		size = info.Size()
+		data = make([]byte, min(n, size))
+		if _, err := io.ReadFull(f, data); err != nil {
+			return fmt.Errorf("atomicfile: %s holds fewer bytes than its size says: %w", path, err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	return data, size, nil
+}
+
 // ErrTooLarge reports a file holding more bytes than the reader allows.
 var ErrTooLarge = errors.New("atomicfile: the file holds more than allowed")
 

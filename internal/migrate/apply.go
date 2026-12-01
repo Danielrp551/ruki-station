@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Danielrp551/ruki-station/internal/diskspace"
 	"github.com/Danielrp551/ruki-station/internal/link"
 	"github.com/Danielrp551/ruki-station/internal/pathspell"
 )
@@ -446,7 +447,7 @@ func checkSpace(p *Plan, stateDir string) error {
 		need += r.Bytes
 	}
 	need += need / 10
-	free, err := freeSpace(stateDir)
+	free, err := diskspace.Free(stateDir)
 	if err != nil {
 		return nil //nolint:nilerr // space cannot be measured here; the writes report it if it runs out
 	}

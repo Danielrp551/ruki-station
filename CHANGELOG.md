@@ -73,6 +73,15 @@ All notable changes to this project are recorded here. The format follows
   markers, is merged by lines, which keeps every line: merged by key, a
   key said twice kept one of its lines and lost the others, with no
   conflict said.
+- `serve`: a machine keeps a remote in a folder of its own for the others,
+  reached over Tailscale (Tailscale Serve, HTTPS, the tailnet only, the
+  server on the loopback), speaking the part of the S3 protocol the client
+  speaks to R2: to the other machines it is a bucket. Each machine signs
+  with a key of its own, made with `serve key add` and shown once, on a
+  terminal only; a key removed is refused from the next request on.
+  `scripts/schedule-serve.ps1` keeps it running on Windows. A folder remote
+  no longer lists through a link at the folder listed, and a name is at
+  most 1024 bytes on every remote, as in S3 and R2.
 
 - `migrate plan`, `apply`, `sweep`, `undo` and `unbridge`: move a workspace
   folder and rewrite every reference to it, with a journal that undoes the
