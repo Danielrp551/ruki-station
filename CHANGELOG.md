@@ -63,6 +63,9 @@ All notable changes to this project are recorded here. The format follows
   file system has no POSIX semantics, as WSL's and a Windows share's have
   not. Files are read here sharing delete, as Claude Code reads them, so
   reading one never holds its replacement here off.
+- `sync --log` says, when a note or an error is no longer said, how many
+  cycles in a row said it, from when to when: written once, an error said
+  for hours read the same as one said by a single cycle.
 
 - `migrate plan`, `apply`, `sweep`, `undo` and `unbridge`: move a workspace
   folder and rewrite every reference to it, with a journal that undoes the

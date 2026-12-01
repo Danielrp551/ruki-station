@@ -168,10 +168,14 @@ bucket and on a real R2 one, and its signing to AWS's own test suite.
 
 `sync --log <file>` appends what each cycle did: what it read, published,
 wrote, removed and merged, and its notes and errors when they change. A
-cycle that did nothing new writes nothing, and the file is moved aside at
-1 MiB. A cycle that does nothing writes nothing at all, its state included,
-so running one every few minutes costs little: over a network share, an idle
-cycle takes about a third of a second, and a few seconds on a busy machine.
+note or an error said by cycle after cycle is written once, and when it is
+no longer said, with how many cycles in a row said it, from when to when;
+while it is said, a small record beside the log is rewritten each cycle to
+count it. A cycle that did nothing new writes nothing to the log, and the
+file is moved aside at 1 MiB. A cycle that does nothing and has nothing
+wrong writes nothing at all, its state included, so running one every few
+minutes costs little: over a network share, an idle cycle takes about a
+third of a second, and a few seconds on a busy machine.
 
 On Windows, [`scripts/schedule-sync.ps1`](scripts/schedule-sync.ps1) registers
 a task of your own that runs a cycle every five minutes and once at logon,

@@ -166,7 +166,7 @@ func TestTheCommandLineFromInitToSync(t *testing.T) {
 	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out, errOut, code := pc.cli(t, "sync", "--log", filepath.Join(blocked, "sync.log")); code != 0 || !strings.Contains(out, "Files written (1)") || !strings.Contains(errOut, "the log was not written") {
+	if out, errOut, code := pc.cli(t, "sync", "--log", filepath.Join(blocked, "sync.log")); code != 0 || !strings.Contains(out, "Files written (1)") || !strings.Contains(errOut, "the log could not be kept") {
 		t.Errorf("a sync with a log that cannot be written: %d %s\n%s", code, errOut, out)
 	}
 

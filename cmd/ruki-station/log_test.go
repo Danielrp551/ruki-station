@@ -120,6 +120,156 @@ func TestAFailedCycleIsWrittenForWhatIsNew(t *testing.T) {
 	}
 }
 
+// Found by the PC's session: written once, an error said by every cycle for
+// hours read the same as one said by a single cycle. When an error or the
+// notes are no longer said, the log says how many cycles in a row said them,
+// from when to when. A failed cycle does not say the notes, so it is not
+// counted for them.
+func TestTheLogSaysHowLongSomethingWasSaid(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "sync.log")
+	l := cycleLog{path: path, limit: logLimit}
+	at := time.Date(2026, 11, 30, 5, 0, 0, 0, time.UTC)
+	away := errors.New("the remote cannot be read now")
+	full := errors.New("too many changes")
+	odd := errors.New("an odd error")
+	note := reconcile.Report{Notes: []string{"C--a/memory/c.md: not published"}}
+	other := reconcile.Report{Notes: []string{"C--a/memory/d.md: not published"}}
+	steps := []struct {
+		r     reconcile.Report
+		err   error
+		wrote []string
+		not   []string
+	}{
+		{err: away, wrote: []string{"  error: " + away.Error()}, not: []string{"before was said"}},
+		{err: away},
+		{err: away},
+		{wrote: []string{"  error: none now\n  (the error before was said by 3 cycles, from 2026-11-30 05:00:00 to 2026-11-30 05:02:00)\n"}},
+		{err: odd, wrote: []string{"  error: " + odd.Error()}},
+		// Said by one cycle only: nothing more to say about it.
+		{err: full, wrote: []string{"  error: " + full.Error()}, not: []string{"before was said"}},
+		{err: full},
+		{err: away, wrote: []string{"  error: " + away.Error() + "\n  (the error before was said by 2 cycles, from 2026-11-30 05:05:00 to 2026-11-30 05:06:00)\n"}},
+		// The error before was said by one cycle only, and there were no notes.
+		{r: note, wrote: []string{"  note: C--a/memory/c.md", "  error: none now\n"}, not: []string{"before w"}},
+		{r: note},
+		// A failed cycle leaves the notes as they were and is not counted.
+		{err: away, wrote: []string{"  error: " + away.Error()}},
+		{r: note, wrote: []string{"  error: none now\n"}},
+		{r: other, wrote: []string{"  note: C--a/memory/d.md: not published\n  (the notes before were said by 3 cycles, from 2026-11-30 05:08:00 to 2026-11-30 05:11:00)\n"}},
+		{wrote: []string{"  notes: none now\n"}, not: []string{"(the notes before"}},
+		{err: away, wrote: []string{"  error: " + away.Error()}},
+		{err: away},
+		// The same error, from a cycle that published first: written again,
+		// as what it published is new, and it is still said.
+		{r: reconcile.Report{Published: 1}, err: away, wrote: []string{"published 1", "  error: " + away.Error()}, not: []string{"before w"}},
+		{wrote: []string{"  error: none now\n  (the error before was said by 3 cycles, from 2026-11-30 05:14:00 to 2026-11-30 05:16:00)\n"}},
+	}
+	logged := ""
+	for i, s := range steps {
+		if err := l.record(at.Add(time.Duration(i)*time.Minute), s.r, s.err); err != nil {
+			t.Fatalf("step %d: %v", i, err)
+		}
+		now := readLog(t, path)
+		added := strings.TrimPrefix(now, logged)
+		if (added == "") != (s.wrote == nil) {
+			t.Errorf("step %d wrote %q", i, added)
+		}
+		for _, w := range s.wrote {
+			if !strings.Contains(added, w) {
+				t.Errorf("step %d: %q not in %q", i, w, added)
+			}
+		}
+		for _, n := range s.not {
+			if strings.Contains(added, n) {
+				t.Errorf("step %d: %q in %q", i, n, added)
+			}
+		}
+		logged = now
+	}
+}
+
+// A cycle with nothing wrong writes nothing, the record of what was said
+// included; one that says the same error again rewrites only that record.
+func TestAQuietCycleWritesNothing(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sync.log")
+	l := cycleLog{path: path, limit: logLimit}
+	at := time.Date(2026, 11, 30, 5, 0, 0, 0, time.UTC)
+	for i := range 3 {
+		if err := l.record(at.Add(time.Duration(i)*time.Minute), reconcile.Report{}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("quiet cycles wrote %v (%v)", entries, err)
+	}
+	away := errors.New("the remote cannot be read now")
+	for i := range 2 {
+		if err := l.record(at.Add(time.Duration(10+i)*time.Minute), reconcile.Report{}, away); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if last := readLog(t, path+".last"); !strings.Contains(last, "\n2 2026-11-30T05:10:00Z 2026-11-30T05:11:00Z\n") {
+		t.Errorf("the record of what was said holds %q", last)
+	}
+	if err := l.record(at.Add(20*time.Minute), reconcile.Report{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	logged, last := readLog(t, path), readLog(t, path+".last")
+	if last != "\n\n0\n0\n" {
+		t.Errorf("with nothing said, the record holds %q, want no digest and no count", last)
+	}
+	// The same content written again would read the same: the file itself
+	// must be the same one. On Windows, os.SameFile reads the file's id only
+	// when first asked, so it is asked at once, before any cycle.
+	kept, err := os.Stat(path + ".last")
+	if err != nil || !os.SameFile(kept, kept) {
+		t.Fatal(err)
+	}
+	for i := range 3 {
+		if err := l.record(at.Add(time.Duration(30+i)*time.Minute), reconcile.Report{}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now, err := os.Stat(path + ".last")
+	if err != nil || !os.SameFile(kept, now) {
+		t.Errorf("quiet cycles after an error wrote the record again (%v)", err)
+	}
+	if readLog(t, path) != logged {
+		t.Errorf("quiet cycles after an error wrote to the log")
+	}
+}
+
+// A record written before counts, two digests, is read: what it says is not
+// said again, and how long it was said is not known, so not said.
+// The same holds for a record saved by hand with CRLF line endings.
+func TestARecordWithoutCountsIsRead(t *testing.T) {
+	t.Parallel()
+	for _, eol := range []string{"\n", "\r\n"} {
+		path := filepath.Join(t.TempDir(), "sync.log")
+		l := cycleLog{path: path, limit: logLimit}
+		away := errors.New("the remote cannot be read now")
+		if err := os.WriteFile(path+".last", []byte(eol+digest(away.Error())+eol), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Date(2026, 11, 30, 5, 0, 0, 0, time.UTC)
+		if err := l.record(at, reconcile.Report{}, away); err != nil {
+			t.Fatal(err)
+		}
+		if logged := readLog(t, path); logged != "" {
+			t.Errorf("%q: the same error after an old record was written again: %q", eol, logged)
+		}
+		if err := l.record(at.Add(time.Minute), reconcile.Report{}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if logged := readLog(t, path); !strings.Contains(logged, "  error: none now\n") || strings.Contains(logged, "before was said") {
+			t.Errorf("%q: after an old record, the error gone was written %q", eol, logged)
+		}
+	}
+}
+
 // The log is moved aside once it reaches its limit, so the two files stay
 // under about twice it.
 func TestTheLogIsKeptSmall(t *testing.T) {
