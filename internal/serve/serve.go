@@ -163,7 +163,9 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	stop, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	err = srv.Shutdown(stop)
-	<-done
+	if served := <-done; served != nil && !errors.Is(served, http.ErrServerClosed) {
+		s.logger.Printf("the server stopped with %v", served)
+	}
 	s.logger.Printf("stopped")
 	return err
 }
