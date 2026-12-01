@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -142,6 +143,58 @@ func TestReplaceWaitsForAReaderToClose(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(path); string(got) != "new" {
 		t.Errorf("the file holds %q", got)
+	}
+}
+
+// A file open here for reading can still be replaced, at once, as Claude
+// Code's own readers let it be, and the reader goes on reading the version
+// it opened.
+func TestAFileBeingReadCanBeReplaced(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "notes.md")
+	if err := Replace(path, []byte("old")); err != nil {
+		t.Fatal(err)
+	}
+	f, err := open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	began := time.Now()
+	if err := Replace(path, []byte("new")); err != nil {
+		t.Fatalf("Replace while the file was open here = %v", err)
+	}
+	if took := time.Since(began); took > patience/2 {
+		t.Errorf("Replace waited %v for a file open here", took)
+	}
+	if got, err := io.ReadAll(f); err != nil || string(got) != "old" {
+		t.Errorf("the reader read %q (%v), want the version it opened", got, err)
+	}
+	if got, err := ReadFile(path); err != nil || string(got) != "new" {
+		t.Errorf("the file holds %q (%v)", got, err)
+	}
+}
+
+// A folder in the way is refused at once, not waited for as a file another
+// program holds, and stays a folder.
+func TestReplacingAFolderIsRefusedAtOnce(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "notes.md")
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	if err := Replace(path, []byte("x")); err == nil {
+		t.Fatal("Replace took the place of a folder")
+	}
+	if took := time.Since(began); took > patience/2 {
+		t.Errorf("Replace over a folder took %v: it was tried again", took)
+	}
+	if info, err := os.Stat(path); err != nil || !info.IsDir() {
+		t.Errorf("the folder is gone: %v", err)
+	}
+	if left := leftovers(t, filepath.Dir(path)); len(left) > 0 {
+		t.Errorf("temporary files left: %v", left)
 	}
 }
 

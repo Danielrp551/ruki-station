@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"time"
@@ -69,15 +70,18 @@ func createNew(path string, data []byte, publish func(temp, path string) error) 
 // mix. The new file keeps the old one's permissions, or is readable and
 // writable by the owner only if there was none.
 //
-// The rename is os.Root's, which on Windows asks for POSIX semantics: the
-// file is replaced even while another program has it open, as Claude Code
-// has its memory files while it reads them. The classic rename os.Rename
-// does waits for every such reader to close it. Measured on Windows 11
-// against a reader in a loop: os.Rename replaced 17 times of 20, failing
-// after its two seconds of retries, Node's reader being Claude Code's; the
-// POSIX rename replaced 60 times of 60, ten times faster, and the reader saw
-// no error. Where the file system has no POSIX semantics (FAT), os.Root falls
-// back to the classic rename, and the retries remain.
+// On Windows the rename asks for POSIX semantics: the file is replaced even
+// while another program has it open, if that program shares delete, as
+// Claude Code does with its memory files while it reads them, and as
+// ReadFile here does. The classic rename os.Rename does waits for every such
+// reader to close it. Measured on Windows 11 against a reader in a loop:
+// os.Rename replaced 17 times of 20, failing after its two seconds of
+// retries, Node's reader being Claude Code's; the POSIX rename replaced 60
+// times of 60, ten times faster, and the reader saw no error. A reader that
+// does not share delete holds the POSIX rename off too, and it is tried
+// again for as long, never the classic rename. Where the file system has no
+// POSIX semantics (FAT, the WSL file system, a share served by Windows) the
+// classic rename is used; see replace.
 func Replace(path string, data []byte) error {
 	p, err := Prepare(path, data)
 	if err != nil {
@@ -136,12 +140,12 @@ func Prepare(path string, data []byte) (*Pending, error) {
 func (p *Pending) Commit() error {
 	defer os.Remove(p.temp)
 	dir := filepath.Dir(p.path)
-	root, err := os.OpenRoot(dir)
+	f, err := openFolder(dir)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = root.Close() }()
-	if err := retry(func() error { return root.Rename(filepath.Base(p.temp), filepath.Base(p.path)) }); err != nil {
+	defer func() { _ = f.Close() }()
+	if err := retry(func() error { return f.replace(filepath.Base(p.temp), filepath.Base(p.path)) }); err != nil {
 		return err
 	}
 	if err := syncDir(dir); err != nil {
@@ -153,16 +157,12 @@ func (p *Pending) Commit() error {
 // Abort throws the prepared file away.
 func (p *Pending) Abort() { os.Remove(p.temp) }
 
-// ReadFile is os.ReadFile, trying again for a moment when the system refuses
-// for a reason that passes.
+// ReadFile reads the whole of path, as os.ReadFile does, trying again for a
+// moment when the system refuses for a reason that passes. On Windows it
+// opens the file sharing delete, as Claude Code does, so that reading a file
+// never keeps Replace from replacing it (see open).
 func ReadFile(path string) ([]byte, error) {
-	var data []byte
-	err := retry(func() error {
-		var err error
-		data, err = os.ReadFile(path)
-		return err
-	})
-	return data, err
+	return ReadFileLimit(path, math.MaxInt64)
 }
 
 // ErrTooLarge reports a file holding more bytes than the reader allows.
@@ -178,7 +178,7 @@ var ErrTooLarge = errors.New("atomicfile: the file holds more than allowed")
 func ReadFileLimit(path string, limit int64) ([]byte, error) {
 	var data []byte
 	err := retry(func() error {
-		f, err := os.Open(path)
+		f, err := open(path)
 		if err != nil {
 			return err
 		}

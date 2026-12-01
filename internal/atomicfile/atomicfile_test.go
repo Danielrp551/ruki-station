@@ -184,6 +184,25 @@ func TestReadingAMissingFileDoesNotWait(t *testing.T) {
 	}
 }
 
+// A folder is not a file held by another program: reading one is refused at
+// once.
+func TestReadingAFolderIsRefusedAtOnce(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for name, read := range map[string]func(string) ([]byte, error){
+		"ReadFile":      ReadFile,
+		"ReadFileLimit": func(p string) ([]byte, error) { return ReadFileLimit(p, 1<<10) },
+	} {
+		began := time.Now()
+		if got, err := read(dir); err == nil {
+			t.Errorf("%s of a folder = %q", name, got)
+		}
+		if took := time.Since(began); took > patience/2 {
+			t.Errorf("%s of a folder took %v: it was tried again", name, took)
+		}
+	}
+}
+
 // Past 260 characters Windows needs the \\?\ form unless the machine opted
 // into long paths. On a machine that opted in this checks only that the form
 // works.

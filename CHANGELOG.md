@@ -54,6 +54,15 @@ All notable changes to this project are recorded here. The format follows
   edit it had missed met its file in a conflict over the whole text. A
   conflict is now said on every machine that writes it, not only on the
   one that merged.
+- On Windows, a file being replaced is never missing to a program looking
+  for it, not even for a moment. Files are replaced with POSIX semantics,
+  which a program reading the file, as Claude Code does, does not hold off;
+  when one that does not share delete holds it, that rename is tried again,
+  not the classic rename, which under load once left a name missing for
+  63 ms in 16,000 replacements. The classic rename is still used where the
+  file system has no POSIX semantics, as WSL's and a Windows share's have
+  not. Files are read here sharing delete, as Claude Code reads them, so
+  reading one never holds its replacement here off.
 
 - `migrate plan`, `apply`, `sweep`, `undo` and `unbridge`: move a workspace
   folder and rewrite every reference to it, with a journal that undoes the
