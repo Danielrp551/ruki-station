@@ -14,9 +14,14 @@ import (
 	"github.com/Danielrp551/ruki-station/internal/atomicfile"
 )
 
-// stateFormat is the version of the local state file. A reader refuses any
-// other.
-const stateFormat = 1
+// stateFormat is the version of the local state file. A state that records
+// members that left is written in format 2, which a version of this program
+// that knows nothing of leaving refuses by its format; any other is written
+// in format 1, as it always was. A reader refuses any other format.
+const (
+	stateFormat     = 1
+	stateFormatLeft = 2
+)
 
 // state is what one machine keeps about one remote, in its state folder. It
 // is written whole, with a temporary file and a rename, only once a cycle
@@ -103,8 +108,8 @@ func loadState(dir, machine string) (*state, error) {
 		return nil, fmt.Errorf("reconcile: the state in %s does not read: %w", dir, err)
 	}
 	switch {
-	case s.Format != stateFormat:
-		return nil, fmt.Errorf("reconcile: the state in %s is in format %d, and this program knows %d", dir, s.Format, stateFormat)
+	case s.Format != stateFormat && s.Format != stateFormatLeft:
+		return nil, fmt.Errorf("reconcile: the state in %s is in format %d, and this program knows %d and %d", dir, s.Format, stateFormat, stateFormatLeft)
 	case s.Machine != machine:
 		return nil, fmt.Errorf("reconcile: the state in %s belongs to machine %s, not to this machine's identity %s", dir, s.Machine, machine)
 	}
@@ -128,6 +133,10 @@ func loadState(dir, machine string) (*state, error) {
 // nothing. The state is written the same way every time, its maps by key
 // and its versions by id, so the same state is the same bytes.
 func (s *state) save(dir string) error {
+	s.Format = stateFormat
+	if len(s.Left) > 0 {
+		s.Format = stateFormatLeft
+	}
 	data, err := json.MarshalIndent(s, "", " ")
 	if err != nil {
 		return fmt.Errorf("reconcile: %w", err)

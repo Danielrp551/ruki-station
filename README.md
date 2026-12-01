@@ -206,8 +206,10 @@ they leave the remote without it and start a new one.
    remote, and `enroll` and `join` as the first time.
 
 The machine taken away never gets the new remote's key, and the machines
-that stay read nothing more it writes to the old one; what it had already
-read, it keeps. Without `--remove`, the same moves every machine to another
+that stay read nothing more it writes to the old one, whatever order they
+read the logs in; what it had already read, it keeps. If it still runs, it
+stops too; `leave --offline` clears it. A leave stopped midway is finished
+by running it again. Without `--remove`, the same moves every machine to another
 remote. The new remote starts its history again: the old one is kept as it
 was, and each machine keeps its state for it, every version it held
 included, under `sync/left`. An older version of this program stops at a

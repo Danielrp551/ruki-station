@@ -127,7 +127,13 @@ func (s Station) identity(create bool) (*identity.Identity, error) {
 }
 
 // recorded returns the remote this machine uses, as remote.json records it.
+// While a leave stopped midway is not finished, there is none: found by the
+// independent review, a cycle went on with half a machine's remote moved
+// aside, and made its state folder again, empty.
 func (s Station) recorded() (config, error) {
+	if present(s.leavingPath()) {
+		return config{}, ErrLeaving
+	}
 	data, err := atomicfile.ReadFile(s.configPath())
 	if errors.Is(err, fs.ErrNotExist) {
 		return config{}, ErrNotSetUp

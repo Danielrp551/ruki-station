@@ -7,6 +7,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/Danielrp551/ruki-station/internal/lockfile"
 
 	"github.com/Danielrp551/ruki-station/internal/reconcile"
 	"github.com/Danielrp551/ruki-station/internal/remote/s3fake"
@@ -99,6 +102,95 @@ func TestALeaveStoppedMidwayIsFinishedByRunningItAgain(t *testing.T) {
 	}
 	if _, err := laptop.Sync(ctx, DefaultPolicy(), false); !errors.Is(err, reconcile.ErrLeft) {
 		t.Errorf("the laptop, the last member, = %v, want ErrLeft", err)
+	}
+}
+
+// A leave stopped between moving the state aside and moving the record of
+// the remote is finished by running it again, whatever it is given, into the
+// same folder; until then no command takes the remote for this machine's,
+// and no cycle makes its state folder again.
+func TestALeaveStoppedBetweenItsMovesIsFinished(t *testing.T) {
+	t.Parallel()
+	laptop, pc, _ := joined(t)
+	lost := machineID(t, laptop)
+	m, err := pc.member()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reconcile.Leave(ctx, m, []string{lost}, ""); err != nil {
+		t.Fatal(err)
+	}
+	mark, err := pc.newLeaving([]string{lost})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(mark.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(pc.stateDir(), filepath.Join(mark.Dir, "state")); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := pc.Sync(ctx, DefaultPolicy(), false); !errors.Is(err, ErrLeaving) {
+		t.Errorf("a cycle meanwhile = %v, want ErrLeaving", err)
+	}
+	if exists(pc.stateDir()) {
+		t.Error("a cycle made the state folder again")
+	}
+	if _, err := pc.Status(); !errors.Is(err, ErrLeaving) {
+		t.Errorf("status meanwhile = %v", err)
+	}
+	if _, err := pc.Init(ctx, Folder(t.TempDir())); !errors.Is(err, ErrLeaving) {
+		t.Errorf("init meanwhile = %v", err)
+	}
+
+	taken, kept, err := pc.Leave(ctx, []string{lost}, "", false)
+	if err != nil || kept != mark.Dir || !slices.Equal(taken, []string{lost}) {
+		t.Fatalf("leaving again = %v, %s, %v; want %s", taken, kept, err, mark.Dir)
+	}
+	if !exists(filepath.Join(kept, "remote.json")) || exists(pc.leavingPath()) {
+		t.Error("the record of the remote was not moved, or the mark stayed")
+	}
+	if _, err := pc.Init(ctx, Folder(t.TempDir())); err != nil {
+		t.Errorf("init after leaving: %v", err)
+	}
+}
+
+// A leave waits for a cycle holding the state's lock to end.
+func TestALeaveWaitsForACycleToEnd(t *testing.T) {
+	_, pc, _ := joined(t)
+	tries, wait := lockTries, lockWait
+	lockTries, lockWait = 100, 20*time.Millisecond
+	t.Cleanup(func() { lockTries, lockWait = tries, wait })
+	held, err := lockfile.Acquire(filepath.Join(pc.stateDir(), "lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		_ = held.Release()
+	}()
+	if _, _, err := pc.Leave(ctx, nil, "", false); err != nil {
+		t.Errorf("a leave while a cycle ran: %v", err)
+	}
+}
+
+// Leaving offline is suggested only when the remote could not be reached or
+// read: not for a leave asked for wrongly, nor one this machine cannot make.
+func TestOfflineIsSuggestedOnlyWhenTheRemoteFailed(t *testing.T) {
+	t.Parallel()
+	_, pc, root := joined(t)
+	if _, _, err := pc.Leave(ctx, []string{"0123456789abcdef0123456789abcdef"}, "", false); err == nil || strings.Contains(err.Error(), "--offline") {
+		t.Errorf("a leave naming a stranger = %v", err)
+	}
+	if _, err := pc.Sync(ctx, DefaultPolicy(), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(root, root+".gone"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := pc.Leave(ctx, nil, "", false); err == nil || !strings.Contains(err.Error(), "leave --offline") {
+		t.Errorf("a leave with the remote gone = %v", err)
 	}
 }
 

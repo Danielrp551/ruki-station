@@ -31,6 +31,9 @@ type leaveBody struct {
 // left it.
 var ErrLeft = errors.New("reconcile: this remote was left")
 
+// ErrBadLeave reports a leave asked for wrongly: nothing was done.
+var ErrBadLeave = errors.New("reconcile: no such leave")
+
 // maxNote is the longest note a leave record carries.
 const maxNote = 200
 
@@ -38,11 +41,12 @@ const maxNote = 200
 // taking the members in removed away with it. A member that reads it stops
 // synchronizing through the remote, when it took machines away or when it
 // was the last other member, and is to move too. Leaving again changes
-// nothing: it returns the machines the first leave took away.
+// nothing: it returns the machines the first leave took away. A machine
+// taken away has nothing more to say there, as nobody reads its log.
 func Leave(ctx context.Context, m Machine, removed []string, note string) ([]string, error) {
 	me := m.Identity.Machine
 	if len(note) > maxNote || strings.ContainsAny(note, "\r\n") {
-		return nil, fmt.Errorf("reconcile: a note is one line of at most %d bytes", maxNote)
+		return nil, fmt.Errorf("%w: a note is one line of at most %d bytes", ErrBadLeave, maxNote)
 	}
 	s, err := open(m)
 	if err != nil {
@@ -55,16 +59,19 @@ func Leave(ctx context.Context, m Machine, removed []string, note string) ([]str
 	if d, ok := s.state.Left[me]; ok {
 		return d.Removed, s.save()
 	}
+	if by := s.takenBy(me); len(by) > 0 {
+		return nil, fmt.Errorf("%w: machine %s took this machine away, and nobody reads what it writes there now; leave it with --offline", ErrLeft, strings.Join(by, ", "))
+	}
 	seen := map[string]bool{}
 	for _, machine := range removed {
 		_, member := s.state.Members[machine]
 		switch {
 		case machine == me:
-			return nil, errors.New("reconcile: a machine does not take itself away; it leaves")
+			return nil, fmt.Errorf("%w: a machine does not take itself away; it leaves", ErrBadLeave)
 		case seen[machine]:
-			return nil, fmt.Errorf("reconcile: machine %s is named twice", machine)
+			return nil, fmt.Errorf("%w: machine %s is named twice", ErrBadLeave, machine)
 		case !member:
-			return nil, fmt.Errorf("reconcile: machine %s is not a member of this remote", machine)
+			return nil, fmt.Errorf("%w: machine %s is not a member of this remote", ErrBadLeave, machine)
 		}
 		seen[machine] = true
 	}
@@ -80,33 +87,59 @@ func Leave(ctx context.Context, m Machine, removed []string, note string) ([]str
 	return taken, s.save()
 }
 
-// takenAway tells whether a member that left took machine away with it.
-func (s *session) takenAway(machine string) bool {
-	for _, d := range s.state.Left {
-		if slices.Contains(d.Removed, machine) {
-			return true
+// depart takes in a leave record, which must take away only valid machines
+// other than its writer. A machine's first leave stands.
+func (s *session) depart(r ledger.Record) error {
+	var b leaveBody
+	if err := json.Unmarshal(r.Body, &b); err != nil {
+		return fmt.Errorf("%w: leave record %d of %s does not read", ErrTampered, r.Seq, r.Machine)
+	}
+	for _, machine := range b.Removed {
+		if !machineName.MatchString(machine) || machine == r.Machine {
+			return fmt.Errorf("%w: leave record %d of %s takes away no valid machine", ErrTampered, r.Seq, r.Machine)
 		}
 	}
-	return false
+	if _, ok := s.state.Left[r.Machine]; !ok {
+		s.state.Left[r.Machine] = departure{Seq: r.Seq, Removed: slices.Sorted(slices.Values(b.Removed)), Note: b.Note}
+	}
+	return nil
+}
+
+// takenAway tells whether a member that left took machine away with it.
+func (s *session) takenAway(machine string) bool { return len(s.takenBy(machine)) > 0 }
+
+// takenBy returns the members whose leave took machine away.
+func (s *session) takenBy(machine string) []string {
+	var by []string
+	for _, writer := range slices.Sorted(maps.Keys(s.state.Left)) {
+		if slices.Contains(s.state.Left[writer].Removed, machine) {
+			by = append(by, writer)
+		}
+	}
+	return by
 }
 
 // abandoned says why this machine is to synchronize no more through the
 // remote, or nil: it left it; a member left it taking machines away, which
 // may still write here; or every other member left it, so nobody reads what
-// this one publishes.
+// this one publishes. It never repeats a leave's note: a machine taken away
+// may have written it.
 func (s *session) abandoned() error {
 	me := s.m.Identity.Machine
 	if _, ok := s.state.Left[me]; ok {
-		return fmt.Errorf("%w: this machine left it; run leave again to finish leaving, then init or join the new remote", ErrLeft)
+		return fmt.Errorf("%w: this machine left it; run leave again to finish leaving, then init a new remote or request one", ErrLeft)
 	}
-	for _, machine := range slices.Sorted(maps.Keys(s.state.Left)) {
-		d := s.state.Left[machine]
-		switch {
-		case slices.Contains(d.Removed, me):
-			return fmt.Errorf("%w: machine %s left it%s and took this machine away", ErrLeft, machine, d.noted())
-		case len(d.Removed) > 0:
-			return fmt.Errorf("%w: machine %s left it%s, taking away %s, which may still write here; this machine synchronizes no more through it: move it too (ruki-station leave, then join the remote %s uses now)", ErrLeft, machine, d.noted(), strings.Join(d.Removed, ", "), machine)
+	if by := s.takenBy(me); len(by) > 0 {
+		return fmt.Errorf("%w: machine %s left it and took this machine away", ErrLeft, strings.Join(by, ", "))
+	}
+	var taking []string
+	for _, writer := range slices.Sorted(maps.Keys(s.state.Left)) {
+		if d := s.state.Left[writer]; len(d.Removed) > 0 {
+			taking = append(taking, fmt.Sprintf("machine %s left it taking away %s", writer, strings.Join(d.Removed, ", ")))
 		}
+	}
+	if len(taking) > 0 {
+		return fmt.Errorf("%w: %s; a machine taken away may still write here, so this machine synchronizes no more through it: move it too (ruki-station leave, then request the remote the machines you trust use now)", ErrLeft, strings.Join(taking, "; "))
 	}
 	others, gone := 0, 0
 	for machine := range s.state.Members {
@@ -119,18 +152,18 @@ func (s *session) abandoned() error {
 		}
 	}
 	if others > 0 && gone == others {
-		return fmt.Errorf("%w: every other machine left it, so nobody reads what this one publishes: move it too (ruki-station leave, then join the remote they use now)", ErrLeft)
+		return fmt.Errorf("%w: every other machine left it, so nobody reads what this one publishes: move it too (ruki-station leave, then request the remote they use now)", ErrLeft)
 	}
 	return nil
 }
 
-// departures returns a note for each member that left without taking any
-// machine away, while others still synchronize here.
+// departures returns a note for each member that left taking nobody away,
+// while the others still synchronize here.
 func (s *session) departures() []string {
 	var out []string
 	for _, machine := range slices.Sorted(maps.Keys(s.state.Left)) {
 		if d := s.state.Left[machine]; len(d.Removed) == 0 && machine != s.m.Identity.Machine {
-			out = append(out, "machine "+machine+" left this remote for another"+d.noted()+"; move this machine too when it suits you: ruki-station leave, then join that remote")
+			out = append(out, "machine "+machine+" left this remote for another"+d.noted()+"; move this machine too when it suits you: ruki-station leave, then request that remote")
 		}
 	}
 	return out

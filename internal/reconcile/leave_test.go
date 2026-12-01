@@ -1,6 +1,8 @@
 package reconcile
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -9,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/Danielrp551/ruki-station/internal/ledger"
+	"github.com/Danielrp551/ruki-station/internal/seal"
 )
 
 // trio makes three members of one remote, each with its memory folder: the
@@ -21,86 +24,210 @@ func trio(t *testing.T) (laptop, pc, work station) {
 	return station{l, tree{t.TempDir()}}, station{p, tree{t.TempDir()}}, station{w, tree{t.TempDir()}}
 }
 
+// roles makes a trio and names its machines for a taking away: the machine
+// taken away, the one that leaves taking it, and the one that stays. With
+// takenFirst the log of the machine taken away is the first in the order
+// logs are read in, else the last: what a member concludes must not depend
+// on it.
+func roles(t *testing.T, takenFirst bool) (taken, leaver, stayer station) {
+	t.Helper()
+	a, b, c := trio(t)
+	ms := []station{a, b, c}
+	slices.SortFunc(ms, func(x, y station) int { return strings.Compare(x.Identity.Machine, y.Identity.Machine) })
+	if takenFirst {
+		return ms[0], ms[1], ms[2]
+	}
+	return ms[2], ms[1], ms[0]
+}
+
 // cycleFails runs a cycle that must fail with ErrLeft, saying want.
-func cycleFails(t *testing.T, s station, want string) {
+func cycleFails(t *testing.T, s station, want string) error {
 	t.Helper()
 	_, err := Cycle(ctx, s.Machine, s.tree, policy())
 	if !errors.Is(err, ErrLeft) || !strings.Contains(err.Error(), want) {
 		t.Fatalf("cycle on %s = %v, want ErrLeft saying %q", s.Identity.Machine[:8], err, want)
 	}
+	return err
 }
 
-// The real use: the laptop is lost, its access key deleted, and the PC
-// leaves the remote taking it away. The work machine stops there rather
-// than take anything more from the laptop, even what the laptop wrote after
-// the leave; the laptop, if it still runs, stops too; the PC, which left,
-// does nothing more there; and leaving again changes nothing.
+// staleView returns s seeing the remote as it was before leaver's record at
+// seq, as a machine that has not read it yet.
+func staleView(s, leaver station, seq uint64) station {
+	h := &hiding{}
+	h.set(logFrom(leaver.Identity.Machine, seq))
+	return behind(s, h)
+}
+
+func bothOrders(t *testing.T, test func(t *testing.T, takenFirst bool)) {
+	t.Helper()
+	for _, takenFirst := range []bool{true, false} {
+		name := "taken read last"
+		if takenFirst {
+			name = "taken read first"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			test(t, takenFirst)
+		})
+	}
+}
+
+// The real use: a machine is lost and another leaves the remote taking it
+// away. The machine that stays stops there and never takes what the lost
+// one wrote after the leave, whichever log it reads first; it keeps what it
+// learned, so status says it and the next cycle reads nothing. The lost
+// machine, if it still runs, stops too; the one that left does nothing more
+// there; and leaving again changes nothing.
 func TestLeavingTakesAMachineAway(t *testing.T) {
 	t.Parallel()
+	bothOrders(t, func(t *testing.T, takenFirst bool) {
+		taken, leaver, stayer := roles(t, takenFirst)
+		taken.write(t, notesPath, memoryText("2026-12-01T10:00:00Z", "Shared before.\n"))
+		taken.cycle(t)
+		leaver.cycle(t)
+		stayer.cycle(t)
+		before := stayer.snapshot(t)
+		takenRead := logSeq(t, stayer.Machine, taken.Identity.Machine)
+
+		gone, err := Leave(ctx, leaver.Machine, []string{taken.Identity.Machine}, "laptop lost")
+		if err != nil || !slices.Equal(gone, []string{taken.Identity.Machine}) {
+			t.Fatalf("Leave = %v, %v", gone, err)
+		}
+		leaveSeq := logSeq(t, leaver.Machine, leaver.Identity.Machine)
+
+		stale := staleView(taken, leaver, leaveSeq)
+		stale.write(t, notesPath, memoryText("2026-12-01T11:00:00Z", "Written by whoever has it.\n"))
+		stale.cycle(t)
+
+		cycleFails(t, stayer, "taking away "+taken.Identity.Machine)
+		if got := stayer.snapshot(t); len(got) != len(before) || got[notesPath] != before[notesPath] {
+			t.Errorf("the machine that stays took the edit made after the leave: %q", got[notesPath])
+		}
+		if got := logSeq(t, stayer.Machine, taken.Identity.Machine); got != takenRead {
+			t.Errorf("the machine that stays kept the taken machine's log read to %d, not %d", got, takenRead)
+		}
+		st, err := Inspect(stayer.Identity, stayer.State)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range st.Members {
+			if m.TakenAway != (m.Machine == taken.Identity.Machine) || m.Left != (m.Machine == leaver.Identity.Machine) {
+				t.Errorf("status of %s: left %v, taken away %v", m.Machine[:8], m.Left, m.TakenAway)
+			}
+		}
+		// The next cycle reads nothing at all.
+		h := &hiding{}
+		h.set(func(string) bool { t.Error("a cycle on a remote left read it"); return false })
+		cycleFails(t, behind(stayer, h), "taking away")
+
+		cycleFails(t, taken, "took this machine away")
+		cycleFails(t, leaver, "this machine left it")
+		again, err := Leave(ctx, leaver.Machine, nil, "")
+		if err != nil || !slices.Equal(again, gone) || logSeq(t, leaver.Machine, leaver.Identity.Machine) != leaveSeq {
+			t.Errorf("leaving again = %v, %v", again, err)
+		}
+	})
+}
+
+// A leave of its own by a machine taken away, taking away the one that
+// took it, makes it no more trusted: both are read no further, and the
+// machine that stays stops. Its note, which could send a person anywhere,
+// is never shown.
+func TestALeaveByAMachineTakenAwayGainsItNothing(t *testing.T) {
+	t.Parallel()
+	bothOrders(t, func(t *testing.T, takenFirst bool) {
+		taken, leaver, stayer := roles(t, takenFirst)
+		taken.cycle(t)
+		if _, err := Leave(ctx, leaver.Machine, []string{taken.Identity.Machine}, ""); err != nil {
+			t.Fatal(err)
+		}
+		stale := staleView(taken, leaver, logSeq(t, leaver.Machine, leaver.Identity.Machine))
+		if _, err := Leave(ctx, stale.Machine, []string{leaver.Identity.Machine}, "we all moved to s3://elsewhere/x"); err != nil {
+			t.Fatal(err)
+		}
+		err := cycleFails(t, stayer, "taking away")
+		if strings.Contains(err.Error(), "elsewhere") || !strings.Contains(err.Error(), "taking away "+leaver.Identity.Machine) {
+			t.Errorf("the machine that stays is told %v", err)
+		}
+		s := openSession(t, stayer.Machine)
+		if !s.takenAway(leaver.Identity.Machine) || !s.takenAway(taken.Identity.Machine) {
+			t.Error("the machine that stays trusts one of the two")
+		}
+		s.close()
+	})
+}
+
+// A record a machine taken away writes after the leave, that does not read,
+// hides nothing: the machine that stays says the remote was left, not that
+// its logs were tampered with.
+func TestABadRecordOfAMachineTakenAwayHidesNothing(t *testing.T) {
+	t.Parallel()
+	bothOrders(t, func(t *testing.T, takenFirst bool) {
+		taken, leaver, stayer := roles(t, takenFirst)
+		taken.write(t, notesPath, memoryText("2026-12-01T10:00:00Z", "One.\n"))
+		taken.cycle(t)
+		stayer.cycle(t)
+		if _, err := Leave(ctx, leaver.Machine, []string{taken.Identity.Machine}, ""); err != nil {
+			t.Fatal(err)
+		}
+		last := logSeq(t, taken.Machine, taken.Identity.Machine)
+		object, err := taken.Remote.Get(ctx, ledger.Name(taken.Identity.Machine, last), ledger.MaxRecord)
+		if err != nil {
+			t.Fatal(err)
+		}
+		appendSigned(t, taken.Machine, ledger.Record{Machine: taken.Identity.Machine, Seq: last + 1, Prev: ledger.Digest(object), Epoch: 1, Kind: ledger.Enroll, Body: []byte(`{`)})
+		if err := cycleFails(t, stayer, "taking away"); errors.Is(err, ErrTampered) {
+			t.Errorf("the machine that stays is told %v", err)
+		}
+	})
+}
+
+// A machine taken away has nothing more to say in the remote: nobody reads
+// its log there.
+func TestAMachineTakenAwayHasNothingToLeaveThere(t *testing.T) {
+	t.Parallel()
+	taken, leaver, _ := roles(t, true)
+	if _, err := Leave(ctx, leaver.Machine, []string{taken.Identity.Machine}, ""); err != nil {
+		t.Fatal(err)
+	}
+	before := logSeq(t, taken.Machine, taken.Identity.Machine)
+	if _, err := Leave(ctx, taken.Machine, nil, ""); !errors.Is(err, ErrLeft) || !strings.Contains(err.Error(), "--offline") {
+		t.Errorf("the leave of a machine taken away = %v", err)
+	}
+	if got := logSeq(t, taken.Machine, taken.Identity.Machine); got != before {
+		t.Errorf("it wrote record %d", got)
+	}
+}
+
+// The program never writes after a leave, so nothing after one is read: an
+// enrollment a machine that left appears to make later lets nobody in.
+func TestNothingAfterALeaveIsRead(t *testing.T) {
+	t.Parallel()
 	laptop, pc, work := trio(t)
-	laptop.write(t, notesPath, memoryText("2026-12-01T10:00:00Z", "Shared before.\n"))
-	laptop.cycle(t)
-	pc.cycle(t)
-	work.cycle(t)
-	sameTrees(t, laptop, work)
-	before := work.snapshot(t)
-
-	taken, err := Leave(ctx, pc.Machine, []string{laptop.Identity.Machine}, "laptop lost")
-	if err != nil || !slices.Equal(taken, []string{laptop.Identity.Machine}) {
-		t.Fatalf("Leave = %v, %v", taken, err)
-	}
-	pcSeq := logSeq(t, pc.Machine, pc.Identity.Machine)
-
-	// The laptop, not seeing the PC's leave, publishes an edit after it.
-	h := &hiding{}
-	h.set(logFrom(pc.Identity.Machine, pcSeq))
-	stale := behind(laptop, h)
-	stale.write(t, notesPath, memoryText("2026-12-01T11:00:00Z", "Written by whoever has the laptop.\n"))
-	stale.cycle(t)
-	laptopSeq := logSeq(t, laptop.Machine, laptop.Identity.Machine)
-
-	cycleFails(t, work, "taking away "+laptop.Identity.Machine)
-	if got := work.snapshot(t); len(got) != len(before) || got[notesPath] != before[notesPath] {
-		t.Errorf("the work machine took the laptop's edit after the leave: %q", got[notesPath])
-	}
-	// Once it knows of the leave, it reads the laptop's log no further.
-	s := openSession(t, work.Machine)
-	if err := s.readLogs(ctx); err != nil {
+	if _, err := Leave(ctx, pc.Machine, nil, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.save(); err != nil {
-		t.Fatal(err)
-	}
-	s.close()
-	known := logSeq(t, work.Machine, laptop.Identity.Machine)
-	st, err := Inspect(work.Identity, work.State)
+	seq := logSeq(t, pc.Machine, pc.Identity.Machine)
+	object, err := pc.Remote.Get(ctx, ledger.Name(pc.Identity.Machine, seq), ledger.MaxRecord)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, m := range st.Members {
-		if m.TakenAway != (m.Machine == laptop.Identity.Machine) || m.Left != (m.Machine == pc.Identity.Machine) {
-			t.Errorf("status of %s: left %v, taken away %v", m.Machine[:8], m.Left, m.TakenAway)
-		}
-	}
-	stale.write(t, notesPath, memoryText("2026-12-01T11:30:00Z", "Written again.\n"))
-	stale.cycle(t)
-	if logSeq(t, laptop.Machine, laptop.Identity.Machine) <= laptopSeq {
-		t.Fatal("the laptop published nothing more")
-	}
-	s = openSession(t, work.Machine)
-	if err := s.readLogs(ctx); err != nil {
+	stranger := machine(t, t.TempDir())
+	body, err := json.Marshal(enrollment{Member: keysOf(stranger.Identity), Members: map[string]memberKeys{stranger.Identity.Machine: keysOf(stranger.Identity)}})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got := s.state.Logs[laptop.Identity.Machine].Seq; got != known {
-		t.Errorf("the work machine read the laptop's log from %d to %d, knowing it was taken away", known, got)
+	appendSigned(t, pc.Machine, ledger.Record{Machine: pc.Identity.Machine, Seq: seq + 1, Prev: ledger.Digest(object), Epoch: 1, Kind: ledger.Enroll, Body: body})
+	for range 2 {
+		work.cycle(t)
+		laptop.cycle(t)
 	}
-	s.close()
-
-	cycleFails(t, laptop, "took this machine away")
-	cycleFails(t, pc, "this machine left it")
-	again, err := Leave(ctx, pc.Machine, nil, "")
-	if err != nil || !slices.Equal(again, taken) || logSeq(t, pc.Machine, pc.Identity.Machine) != pcSeq {
-		t.Errorf("leaving again = %v, %v; the log went from %d to %d", again, err, pcSeq, logSeq(t, pc.Machine, pc.Identity.Machine))
+	for _, s := range []station{work, laptop} {
+		ses := openSession(t, s.Machine)
+		if _, in := ses.state.Members[stranger.Identity.Machine]; in || ses.state.Logs[pc.Identity.Machine].Seq != seq {
+			t.Errorf("%s read past the leave: members %v, the log read to %d", s.Identity.Machine[:8], members(ses), ses.state.Logs[pc.Identity.Machine].Seq)
+		}
+		ses.close()
 	}
 }
 
@@ -119,13 +246,12 @@ func TestAMachineLeavingAloneLeavesTheOthersTold(t *testing.T) {
 	work.write(t, notesPath, memoryText("2026-12-01T12:00:00Z", "Two.\n"))
 	r := work.cycle(t)
 	if !slices.ContainsFunc(r.Notes, func(n string) bool {
-		return strings.Contains(n, "machine "+pc.Identity.Machine+" left this remote for another") && strings.Contains(n, `"moved to the bucket"`)
+		return strings.Contains(n, "machine "+pc.Identity.Machine+" left this remote for another") && strings.Contains(n, `"moved to the bucket"`) && strings.Contains(n, "then request that remote")
 	}) {
 		t.Errorf("notes = %q", r.Notes)
 	}
 	laptop.cycle(t)
 	sameTrees(t, laptop, work)
-	// Status says what the last cycle that finished knew.
 	st, err := Inspect(laptop.Identity, laptop.State)
 	if err != nil {
 		t.Fatal(err)
@@ -135,41 +261,64 @@ func TestAMachineLeavingAloneLeavesTheOthersTold(t *testing.T) {
 			t.Errorf("status of %s: left %v, taken away %v", m.Machine[:8], m.Left, m.TakenAway)
 		}
 	}
-
 	if _, err := Leave(ctx, work.Machine, nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	cycleFails(t, laptop, "every other machine left it")
 }
 
-// A machine taken away reads its own log still: when its state is behind
-// what it published, as after a cycle stopped between publishing and saving,
-// its own leave goes where its log ends, not on top of a record it wrote.
-func TestAMachineTakenAwayLeavesWhereItsLogEnds(t *testing.T) {
+// A dry run on a remote left says so and keeps nothing.
+func TestADryRunOnARemoteLeftKeepsNothing(t *testing.T) {
 	t.Parallel()
-	laptop, pc := stations(t)
-	// The machine taken away is the one whose log is read last, so that it
-	// knows it was taken away before it comes to its own log.
-	if laptop.Identity.Machine < pc.Identity.Machine {
-		laptop, pc = pc, laptop
+	taken, leaver, stayer := roles(t, true)
+	if _, err := Leave(ctx, leaver.Machine, []string{taken.Identity.Machine}, ""); err != nil {
+		t.Fatal(err)
 	}
-	laptop.write(t, notesPath, memoryText("2026-12-01T10:00:00Z", "One.\n"))
-	laptop.cycle(t)
-	saved, err := os.ReadFile(filepath.Join(laptop.State, stateFile))
+	before, err := os.ReadFile(filepath.Join(stayer.State, stateFile))
 	if err != nil {
 		t.Fatal(err)
 	}
-	laptop.write(t, notesPath, memoryText("2026-12-01T11:00:00Z", "Two.\n"))
-	laptop.cycle(t)
-	if err := os.WriteFile(filepath.Join(laptop.State, stateFile), saved, 0o600); err != nil {
+	if _, err := Preview(ctx, stayer.Machine, stayer.tree, policy()); !errors.Is(err, ErrLeft) {
+		t.Errorf("Preview = %v, want ErrLeft", err)
+	}
+	if after, _ := os.ReadFile(filepath.Join(stayer.State, stateFile)); !bytes.Equal(after, before) {
+		t.Error("a dry run saved the state")
+	}
+}
+
+// A state that records members that left is written in format 2, which a
+// version knowing nothing of leaving refuses by its format; any other, in
+// format 1, as always.
+func TestAStateWithDeparturesIsOfFormatTwo(t *testing.T) {
+	t.Parallel()
+	laptop, pc, _ := pair(t)
+	formatOf := func(m Machine) int {
+		data, err := os.ReadFile(filepath.Join(m.State, stateFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var f struct{ Format int }
+		if err := json.Unmarshal(data, &f); err != nil {
+			t.Fatal(err)
+		}
+		return f.Format
+	}
+	if got := formatOf(laptop); got != 1 {
+		t.Errorf("a state with no departure is of format %d", got)
+	}
+	if _, err := Leave(ctx, pc, nil, ""); err != nil {
 		t.Fatal(err)
 	}
-	pc.cycle(t)
-	if _, err := Leave(ctx, pc.Machine, []string{laptop.Identity.Machine}, ""); err != nil {
-		t.Fatal(err)
+	if got := formatOf(pc); got != 2 {
+		t.Errorf("a state with a departure is of format %d", got)
 	}
-	if _, err := Leave(ctx, laptop.Machine, nil, "taken away"); err != nil {
-		t.Errorf("the laptop's own leave: %v", err)
+	if _, err := loadState(pc.State, pc.Identity.Machine); err != nil {
+		t.Errorf("a state of format 2 does not load: %v", err)
+	}
+	data, _ := os.ReadFile(filepath.Join(pc.State, stateFile))
+	overwrite(t, pc.State, stateFile, bytes.Replace(data, []byte(`"format": 2`), []byte(`"format": 3`), 1))
+	if _, err := loadState(pc.State, pc.Identity.Machine); err == nil || !strings.Contains(err.Error(), "format 3") {
+		t.Errorf("a state of format 3 = %v", err)
 	}
 }
 
@@ -189,8 +338,8 @@ func TestLeaveRefusesWhatIsNotATakingAway(t *testing.T) {
 		"two lines":    {nil, "one\ntwo"},
 		"a line ended": {nil, "one\r"},
 	} {
-		if _, err := Leave(ctx, pc, c.removed, c.note); err == nil {
-			t.Errorf("%s: Leave succeeded", name)
+		if _, err := Leave(ctx, pc, c.removed, c.note); !errors.Is(err, ErrBadLeave) {
+			t.Errorf("%s: Leave = %v, want ErrBadLeave", name, err)
 		}
 	}
 	if seq := logSeq(t, pc, pc.Identity.Machine); seq != 0 {
@@ -243,7 +392,8 @@ func TestALeaveRecordThatTakesAwayNoMachineIsTampering(t *testing.T) {
 	}
 }
 
-// A machine leaves once: what its first leave record says stands.
+// A machine leaves once: what its first leave record says stands, and
+// nothing after it is read.
 func TestTheFirstLeaveOfALogStands(t *testing.T) {
 	t.Parallel()
 	laptop, pc, _ := pair(t)
@@ -269,4 +419,42 @@ func TestTheFirstLeaveOfALogStands(t *testing.T) {
 	if d := s.state.Left[laptop.Identity.Machine]; d.Seq != 3 || d.Note != "first" || len(d.Removed) != 0 {
 		t.Errorf("the laptop's departure = %+v, want its first", d)
 	}
+}
+
+// The machine that leaves may be one the machine that stays has not learned
+// of yet, enrolled since it last read: the leave counts all the same, before
+// anything the machine taken away wrote is taken in.
+func TestALeaveByAMachineNotYetKnownCountsAllTheSame(t *testing.T) {
+	t.Parallel()
+	laptop, pc, root := pair(t)
+	lap := station{laptop, tree{t.TempDir()}}
+	stayer := station{pc, tree{t.TempDir()}}
+	lap.write(t, notesPath, memoryText("2026-12-01T10:00:00Z", "One.\n"))
+	lap.cycle(t)
+	stayer.cycle(t)
+	before := stayer.snapshot(t)
+	laptopRead := logSeq(t, stayer.Machine, laptop.Identity.Machine)
+	newcomer := machine(t, root)
+	enroll(t, laptop, newcomer)
+	if _, err := Leave(ctx, newcomer, []string{laptop.Identity.Machine}, ""); err != nil {
+		t.Fatal(err)
+	}
+	stale := staleView(lap, station{newcomer, tree{}}, 1)
+	after := memoryText("2026-12-01T11:00:00Z", "After the leave.\n")
+	stale.write(t, notesPath, after)
+	stale.cycle(t)
+	cycleFails(t, stayer, "taking away "+laptop.Identity.Machine)
+	if got := stayer.snapshot(t); got[notesPath] != before[notesPath] {
+		t.Errorf("the machine that stays took %q", got[notesPath])
+	}
+	s := openSession(t, stayer.Machine)
+	if got := s.state.Logs[laptop.Identity.Machine].Seq; got != laptopRead {
+		t.Errorf("the laptop's log was taken in from %d to %d", laptopRead, got)
+	}
+	for _, v := range s.graph.all() {
+		if v.Content == seal.Name(s.key, []byte(after)) {
+			t.Errorf("the state holds the version the laptop made after the leave: %s", v.ID())
+		}
+	}
+	s.close()
 }

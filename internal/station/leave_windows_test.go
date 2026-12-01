@@ -22,7 +22,11 @@ func TestMovingTheStateAsideWaitsOutACycle(t *testing.T) {
 		time.Sleep(300 * time.Millisecond)
 		_ = held.Close()
 	}()
-	kept, err := pc.moveAside()
+	mark, err := pc.newLeaving(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, err := pc.moveAside(mark)
 	if err != nil || !exists(filepath.Join(kept, "state", "state.json")) {
 		t.Fatalf("moveAside = %s, %v", kept, err)
 	}

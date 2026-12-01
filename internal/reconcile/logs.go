@@ -32,31 +32,109 @@ type changeBody struct {
 // Each record must be signed by its log's machine, name the one before it,
 // and be of the epoch this machine knows; the record last read must still be
 // there, unchanged. Anything else stops the reading with ErrTampered.
+//
+// Reading goes in two steps, so that what it takes in does not depend on
+// the order of the logs. Every log is first fetched and checked as far as it
+// goes, members' and those of the machines their enroll records name, and
+// the leave records found are taken in. When a leave took any machine away,
+// nothing else is taken in but this machine's own log: this machine is to
+// stop synchronizing there, and a machine taken away may have written
+// anything since. Otherwise the members' logs are taken in. Found by the
+// independent review: read in one step, a machine taken away whose id came
+// first had its log taken in before the leave that took it away was read. A
+// log is read no further than its machine's leave: the program never writes
+// after it.
 func (s *session) readLogs(ctx context.Context) error {
-	for grew := true; grew; {
-		grew = false
-		for _, machine := range slices.Sorted(maps.Keys(s.state.Members)) {
-			// A machine another took away is read no further: what it
-			// writes from then on may be anyone's.
-			if s.takenAway(machine) && machine != s.m.Identity.Machine {
-				continue
+	me := s.m.Identity.Machine
+	for moved := true; moved; {
+		before := s.progress()
+		logs, failed := s.fetchAll(ctx)
+		readers := slices.Sorted(maps.Keys(s.state.Members))
+		if s.anyTaken() {
+			readers = []string{me}
+			moved = false
+		}
+		for _, machine := range readers {
+			for _, f := range logs[machine] {
+				if err := s.apply(f.record); err != nil {
+					return err
+				}
+				s.state.Logs[machine] = newPosition(f.record.Seq, ledger.Digest(f.object))
 			}
-			before := len(s.state.Members)
-			if err := s.readLog(ctx, machine); err != nil {
+			if err := failed[machine]; err != nil {
 				return err
 			}
-			if len(s.state.Members) != before {
-				grew = true
-			}
 		}
+		moved = moved && s.progress() != before
 	}
 	s.read = true
 	return nil
 }
 
-func (s *session) readLog(ctx context.Context, machine string) error {
-	keys := s.state.Members[machine]
+// fetchAll fetches the log of every member, and of every machine an enroll
+// record it fetched names, to find every leave whatever order the logs come
+// in; it returns the members' logs, and why each stopped short.
+func (s *session) fetchAll(ctx context.Context) (map[string][]fetched, map[string]error) {
+	logs, failed := map[string][]fetched{}, map[string]error{}
+	keys := maps.Clone(s.state.Members)
+	queue := slices.Sorted(maps.Keys(keys))
+	for len(queue) > 0 {
+		machine := queue[0]
+		queue = queue[1:]
+		recs, err := s.fetchLog(ctx, machine, keys[machine])
+		if _, member := s.state.Members[machine]; member {
+			logs[machine], failed[machine] = recs, err
+		}
+		for _, f := range recs {
+			var e enrollment
+			if f.record.Kind != ledger.Enroll || json.Unmarshal(f.record.Body, &e) != nil || !machineName.MatchString(e.Member.Machine) {
+				continue
+			}
+			if _, known := keys[e.Member.Machine]; !known {
+				keys[e.Member.Machine] = e.Member
+				queue = append(queue, e.Member.Machine)
+			}
+		}
+	}
+	return logs, failed
+}
+
+// anyTaken tells whether a leave took any machine away.
+func (s *session) anyTaken() bool {
+	for _, d := range s.state.Left {
+		if len(d.Removed) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// progress counts the records reading has taken in: a member enrolled is
+// learned of through one.
+func (s *session) progress() uint64 {
+	var n uint64
+	for _, pos := range s.state.Logs {
+		n += pos.Seq
+	}
+	return n
+}
+
+// fetched is a record of a log, its signature and its place checked, not yet
+// taken in.
+type fetched struct {
+	object []byte
+	record ledger.Record
+}
+
+// fetchLog fetches and checks the records of machine's log, signed with
+// keys, past where it was read, up to and with its leave record, taking that
+// in; it returns those it checked, and why it stopped before the log's end,
+// if it did.
+func (s *session) fetchLog(ctx context.Context, machine string, keys memberKeys) ([]fetched, error) {
 	pos := s.state.Logs[machine]
+	if d, ok := s.state.Left[machine]; ok && pos.Seq >= d.Seq {
+		return nil, nil
+	}
 	if pos.Seq > 0 {
 		object, err := s.m.Remote.Get(ctx, ledger.Name(machine, pos.Seq), ledger.MaxRecord)
 		switch {
@@ -67,43 +145,48 @@ func (s *session) readLog(ctx context.Context, machine string) error {
 			// remote's format mark, which nothing removes, tells the two
 			// apart. Suspected by the independent review.
 			if err := CheckRemote(ctx, s.m.Remote); err != nil {
-				return fmt.Errorf("reconcile: the remote cannot be read now; nothing was done: %w", err)
+				return nil, fmt.Errorf("reconcile: the remote cannot be read now; nothing was done: %w", err)
 			}
-			return fmt.Errorf("%w: record %d of %s, read before, is gone", ErrTampered, pos.Seq, machine)
+			return nil, fmt.Errorf("%w: record %d of %s, read before, is gone", ErrTampered, pos.Seq, machine)
 		case errors.Is(err, remote.ErrTooLarge):
-			return fmt.Errorf("%w: record %d of %s, read before, has changed: %w", ErrTampered, pos.Seq, machine, err)
+			return nil, fmt.Errorf("%w: record %d of %s, read before, has changed: %w", ErrTampered, pos.Seq, machine, err)
 		case err != nil:
-			return err
+			return nil, err
 		case ledger.Digest(object) != pos.digest():
-			return fmt.Errorf("%w: record %d of %s, read before, has changed", ErrTampered, pos.Seq, machine)
+			return nil, fmt.Errorf("%w: record %d of %s, read before, has changed", ErrTampered, pos.Seq, machine)
 		}
 	}
+	var out []fetched
+	prev := pos.digest()
 	for seq := pos.Seq + 1; ; seq++ {
 		object, err := s.m.Remote.Get(ctx, ledger.Name(machine, seq), ledger.MaxRecord)
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil
+			return out, nil
 		}
 		if errors.Is(err, remote.ErrTooLarge) {
-			return fmt.Errorf("%w: %w", ErrTampered, err)
+			return out, fmt.Errorf("%w: %w", ErrTampered, err)
 		}
 		if err != nil {
-			return err
+			return out, err
 		}
 		r, err := ledger.Open(object, machine, seq, keys.Signing)
 		if err != nil {
-			return fmt.Errorf("%w: %w", ErrTampered, err)
+			return out, fmt.Errorf("%w: %w", ErrTampered, err)
 		}
-		if r.Prev != pos.digest() {
-			return fmt.Errorf("%w: record %d of %s does not follow the one before it", ErrTampered, seq, machine)
+		if r.Prev != prev {
+			return out, fmt.Errorf("%w: record %d of %s does not follow the one before it", ErrTampered, seq, machine)
 		}
 		if r.Epoch != s.state.Epoch {
-			return fmt.Errorf("reconcile: record %d of %s is of epoch %d, and this machine knows only %d", seq, machine, r.Epoch, s.state.Epoch)
+			return out, fmt.Errorf("reconcile: record %d of %s is of epoch %d, and this machine knows only %d", seq, machine, r.Epoch, s.state.Epoch)
 		}
-		if err := s.apply(r); err != nil {
-			return err
+		if r.Kind == ledger.Leave {
+			if err := s.depart(r); err != nil {
+				return out, err
+			}
+			return append(out, fetched{object, r}), nil
 		}
-		pos = newPosition(seq, ledger.Digest(object))
-		s.state.Logs[machine] = pos
+		out = append(out, fetched{object, r})
+		prev = ledger.Digest(object)
 	}
 }
 
@@ -130,18 +213,7 @@ func (s *session) apply(r ledger.Record) error {
 			return fmt.Errorf("%w: %s enrolled machine %s with keys other than it has", ErrTampered, r.Machine, e.Member.Machine)
 		}
 	case ledger.Leave:
-		var b leaveBody
-		if err := json.Unmarshal(r.Body, &b); err != nil {
-			return fmt.Errorf("%w: leave record %d of %s does not read", ErrTampered, r.Seq, r.Machine)
-		}
-		for _, machine := range b.Removed {
-			if !machineName.MatchString(machine) || machine == r.Machine {
-				return fmt.Errorf("%w: leave record %d of %s takes away no valid machine", ErrTampered, r.Seq, r.Machine)
-			}
-		}
-		if _, ok := s.state.Left[r.Machine]; !ok {
-			s.state.Left[r.Machine] = departure{Seq: r.Seq, Removed: slices.Sorted(slices.Values(b.Removed)), Note: b.Note}
-		}
+		return s.depart(r)
 	case ledger.Change:
 		plain, err := ledger.OpenBody(s.key, r)
 		if err != nil {

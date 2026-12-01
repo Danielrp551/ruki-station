@@ -2,6 +2,7 @@ package station
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -9,12 +10,28 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/Danielrp551/ruki-station/internal/atomicfile"
+	"github.com/Danielrp551/ruki-station/internal/lockfile"
 	"github.com/Danielrp551/ruki-station/internal/reconcile"
 )
 
 // leftDir is the folder, in the sync folder, where each remote this machine
 // left is kept: its record, its secret and this machine's state for it.
 func (s Station) leftDir() string { return filepath.Join(s.syncDir(), "left") }
+
+// leavingPath is a mark kept while a leave moves things aside: where they
+// go, and what the leave took away. A leave stopped midway is finished from
+// it, into the same folder.
+func (s Station) leavingPath() string { return filepath.Join(s.syncDir(), "leaving.json") }
+
+type leaving struct {
+	Dir   string   `json:"dir"`
+	Taken []string `json:"taken,omitempty"`
+}
+
+// ErrLeaving reports a leave stopped while it moved things aside: until it
+// is run again, no remote is this machine's.
+var ErrLeaving = errors.New("station: a leave stopped midway; run leave again to finish it")
 
 // Leave leaves this machine's remote, so it can start or join another, as
 // when the machines that stay start a new remote without one taken away, or
@@ -24,11 +41,20 @@ func (s Station) leftDir() string { return filepath.Join(s.syncDir(), "left") }
 // Then the record of the remote, its secret and this machine's state for it
 // are moved into a folder of their own under sync/left, returned; the memory
 // files are left as they are. A leave stopped midway is finished by running
-// it again; it returns the machines the leave took away.
+// it again, whatever it is given; it returns the machines the leave took
+// away.
 //
-// offline leaves without saying so, for a remote out of reach for good: the
-// members that stay are not told, so it takes no machine away.
+// offline leaves without saying so, for a remote out of reach for good, or
+// one that took this machine away: the members that stay are not told, so it
+// takes no machine away.
 func (s Station) Leave(ctx context.Context, removed []string, note string, offline bool) (taken []string, kept string, err error) {
+	if mark, ok, err := s.leaving(); err != nil || ok {
+		if err != nil {
+			return nil, "", err
+		}
+		kept, err := s.moveAside(mark)
+		return mark.Taken, kept, err
+	}
 	id, err := s.identity(false)
 	if err != nil {
 		return nil, "", err
@@ -43,16 +69,54 @@ func (s Station) Leave(ctx context.Context, removed []string, note string, offli
 	case !offline && joined:
 		m, err := s.machine(id)
 		if err != nil {
-			return nil, "", err
+			return nil, "", leaveFailed(err)
 		}
-		if taken, err = reconcile.Leave(ctx, m, removed, note); err != nil {
-			return nil, "", fmt.Errorf("%w (when the remote is out of reach for good, leave --offline, which tells nobody)", err)
+		if taken, err = leavePatiently(ctx, m, removed, note); err != nil {
+			return nil, "", leaveFailed(err)
 		}
 	case len(removed) > 0:
 		return nil, "", errors.New("station: this machine never joined its remote, so it takes no machine away there")
 	}
-	kept, err = s.moveAside()
+	mark, err := s.newLeaving(taken)
+	if err != nil {
+		return nil, "", err
+	}
+	kept, err = s.moveAside(mark)
 	return taken, kept, err
+}
+
+// lockTries and lockWait are how long a leave waits for a cycle holding the
+// state's lock to end: a cycle runs every few minutes, and one that reads
+// what a first synchronization published can take a while.
+var (
+	lockTries = 300
+	lockWait  = 200 * time.Millisecond
+)
+
+func leavePatiently(ctx context.Context, m reconcile.Machine, removed []string, note string) ([]string, error) {
+	for try := 1; ; try++ {
+		taken, err := reconcile.Leave(ctx, m, removed, note)
+		if !errors.Is(err, lockfile.ErrHeld) || try == lockTries {
+			return taken, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(lockWait):
+		}
+	}
+}
+
+// leaveFailed says why a leave failed and, when what failed was reaching or
+// reading the remote, how to leave without it. Found by the independent
+// review: every failure was told to leave offline, a leave refused for a
+// name typed wrong or a cycle running meanwhile too, and leaving offline
+// tells the machines that stay nothing.
+func leaveFailed(err error) error {
+	if errors.Is(err, reconcile.ErrBadLeave) || errors.Is(err, reconcile.ErrLeft) || errors.Is(err, lockfile.ErrHeld) {
+		return err
+	}
+	return fmt.Errorf("%w (when the remote is out of reach for good, leave --offline, which tells nobody)", err)
 }
 
 // RemoteName names the remote this machine synchronizes through, or is ""
@@ -65,39 +129,76 @@ func (s Station) RemoteName() string {
 	return c.where().String()
 }
 
-// moveAside moves the record of the remote, its secret and the state into a
-// new folder under sync/left, the state first.
-func (s Station) moveAside() (string, error) {
-	var parts []string
-	for _, p := range []string{s.stateDir(), s.configPath(), s.secretPath()} {
-		_, err := os.Lstat(p)
-		switch {
-		case err == nil:
-			parts = append(parts, p)
-		case !errors.Is(err, fs.ErrNotExist):
-			return "", fmt.Errorf("station: %w", err)
+// leaving returns the mark of a leave stopped midway, if there is one.
+func (s Station) leaving() (leaving, bool, error) {
+	data, err := atomicfile.ReadFile(s.leavingPath())
+	if errors.Is(err, fs.ErrNotExist) {
+		return leaving{}, false, nil
+	}
+	if err != nil {
+		return leaving{}, false, fmt.Errorf("station: %w", err)
+	}
+	var mark leaving
+	if err := json.Unmarshal(data, &mark); err != nil || filepath.Dir(mark.Dir) != s.leftDir() {
+		return leaving{}, false, fmt.Errorf("station: %s does not read as a leave's mark; look at it, and remove it once nothing is left to move", s.leavingPath())
+	}
+	return mark, true, nil
+}
+
+// newLeaving chooses the folder a leave moves things into, and marks it.
+func (s Station) newLeaving(taken []string) (leaving, error) {
+	var parts int
+	for _, p := range s.leftParts() {
+		if present(p) {
+			parts++
 		}
 	}
-	if len(parts) == 0 {
-		return "", ErrNotSetUp
+	if parts == 0 {
+		return leaving{}, ErrNotSetUp
 	}
 	base := filepath.Join(s.leftDir(), time.Now().UTC().Format("20060102T150405Z"))
 	dir := base
-	for i := 2; ; i++ {
-		if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
-			break
-		}
+	for i := 2; present(dir); i++ {
 		dir = fmt.Sprintf("%s-%d", base, i)
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	mark := leaving{Dir: dir, Taken: taken}
+	data, err := json.Marshal(mark)
+	if err != nil {
+		return leaving{}, fmt.Errorf("station: %w", err)
+	}
+	if err := atomicfile.Replace(s.leavingPath(), append(data, '\n')); err != nil {
+		return leaving{}, err
+	}
+	return mark, nil
+}
+
+// leftParts are what a leave moves aside, the state first.
+func (s Station) leftParts() []string {
+	return []string{s.stateDir(), s.configPath(), s.secretPath()}
+}
+
+// moveAside moves what is left of the record of the remote, its secret and
+// the state into the folder the mark names, then takes the mark away.
+func (s Station) moveAside(mark leaving) (string, error) {
+	if err := os.MkdirAll(mark.Dir, 0o700); err != nil {
 		return "", fmt.Errorf("station: %w", err)
 	}
-	for _, p := range parts {
-		if err := renamePatiently(p, filepath.Join(dir, filepath.Base(p))); err != nil {
-			return dir, fmt.Errorf("station: moving %s aside: %w; a cycle running meanwhile holds it a moment: run leave again", p, err)
+	for _, p := range s.leftParts() {
+		to := filepath.Join(mark.Dir, filepath.Base(p))
+		switch {
+		case !present(p):
+			continue
+		case present(to):
+			return mark.Dir, fmt.Errorf("station: both %s and %s are there; look at them before leaving again", p, to)
+		}
+		if err := renamePatiently(p, to); err != nil {
+			return mark.Dir, fmt.Errorf("station: moving %s aside: %w; run leave again", p, err)
 		}
 	}
-	return dir, nil
+	if err := os.Remove(s.leavingPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return mark.Dir, fmt.Errorf("station: %w", err)
+	}
+	return mark.Dir, nil
 }
 
 func present(path string) bool {
@@ -105,10 +206,9 @@ func present(path string) bool {
 	return err == nil
 }
 
-// renameTries and renameWait are how long a rename waits out a cycle that
-// holds the state's lock: a cycle on a remote this machine left stops as soon
-// as it has read the logs, and Windows refuses to move a folder holding an
-// open file meanwhile.
+// renameTries and renameWait are how long a rename waits out a process that
+// holds a file in the state open a moment: Windows refuses to move a folder
+// holding an open file.
 var (
 	renameTries = 50
 	renameWait  = 200 * time.Millisecond

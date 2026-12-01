@@ -48,13 +48,15 @@ const (
 	Leave Kind = "leave"
 )
 
-// format returns the format a record of kind k is written in.
-func (k Kind) format() int {
-	if k == Genesis || k == Enroll || k == Change {
-		return formatFirst
-	}
-	return formatLatest
-}
+// kindFormats is the format each kind is written in: the kinds the first
+// version knew in format 1, and each later kind in the format it came with,
+// never 1. A reader that meets a kind it does not know, in a format past 1,
+// says a newer version wrote it.
+var kindFormats = map[Kind]int{Genesis: formatFirst, Enroll: formatFirst, Change: formatFirst, Leave: formatLatest}
+
+// format returns the format a record of kind k is written in, 0 for a kind
+// this program does not know.
+func (k Kind) format() int { return kindFormats[k] }
 
 // Record is one entry of a machine's log.
 type Record struct {
@@ -207,6 +209,9 @@ func parse(in []byte) (Record, error) {
 	case i.Format < formatFirst:
 		return Record{}, fmt.Errorf("ledger: the record is in format %d, which this program does not know", i.Format)
 	}
+	if i.Kind.format() == 0 && i.Format > formatFirst {
+		return Record{}, fmt.Errorf("ledger: the record is of kind %q, written by a newer version of this program, which does not know it", i.Kind)
+	}
 	r := Record{Machine: i.Machine, Seq: i.Seq, Epoch: i.Epoch, Kind: i.Kind}
 	prev, err := hex.DecodeString(i.Prev)
 	if err != nil || len(prev) != len(r.Prev) {
@@ -239,7 +244,7 @@ func (r Record) check() error {
 		return fmt.Errorf("ledger: sequence %d has more than %d digits", r.Seq, seqDigits)
 	case r.Epoch == 0:
 		return errors.New("ledger: epochs start at 1")
-	case r.Kind != Genesis && r.Kind != Enroll && r.Kind != Change && r.Kind != Leave:
+	case r.Kind.format() == 0:
 		return fmt.Errorf("ledger: unknown kind of record %q", r.Kind)
 	}
 	return nil

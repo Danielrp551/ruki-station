@@ -41,6 +41,18 @@ func TestALeaveRecordIsWrittenInFormatTwo(t *testing.T) {
 	if err := strict(in, &first); err != nil || first.Format != 1 {
 		t.Errorf("a change record is in format %d, %v", first.Format, err)
 	}
+	// A kind this program does not know: in a format past 1, a newer version
+	// wrote it; in format 1, nobody did.
+	for format, want := range map[int]string{2: "written by a newer version", 1: "unknown kind"} {
+		in, _ := json.Marshal(inner{Format: format, Machine: laptop, Seq: 3, Prev: strings.Repeat("01", 32), Epoch: 1, Kind: "rotate"})
+		object, _ := json.Marshal(outer{
+			Record:    base64.StdEncoding.EncodeToString(in),
+			Signature: base64.StdEncoding.EncodeToString(seal.Sign(priv, signPurpose, in)),
+		})
+		if _, err := Open(object, laptop, 3, pub); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("an unknown kind in format %d = %v, want %q", format, err, want)
+		}
+	}
 	// Each kind only in its format.
 	for name, i := range map[string]inner{
 		"a leave in format 1":  {Format: 1, Machine: laptop, Seq: 3, Prev: strings.Repeat("01", 32), Epoch: 1, Kind: Leave},

@@ -41,7 +41,8 @@ All notable changes to this project are recorded here. The format follows
 - `leave`: a machine leaves its remote so it can start or join another, and
   with `--remove <machine>` takes machines away. It says so in the remote:
   the machines that stay stop synchronising there and say why, and read
-  nothing more a machine taken away writes. The remote's record, its secret
+  nothing more a machine taken away writes, whatever order they read the
+  logs in, nor anything a log holds after its leave. The remote's record, its secret
   and the machine's state for it are kept under `sync/left`. A machine is
   taken away by leaving without it and starting a new remote, with a key of
   its own; the same moves a group to another remote. An older version of

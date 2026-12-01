@@ -55,7 +55,7 @@ func TestTheCommandLineTakesAMachineAway(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("leave: %d %s", code, errOut)
 	}
-	for _, want := range []string{"This machine left the remote", "Taken away: " + laptopID, "ruki-station init --remote", "on each: ruki-station leave"} {
+	for _, want := range []string{"This machine left the remote", "Taken away: " + laptopID, "ruki-station init --remote", "stops synchronizing where this one left"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("leave says:\n%s\nwithout %q", out, want)
 		}
@@ -75,6 +75,28 @@ func TestTheCommandLineTakesAMachineAway(t *testing.T) {
 	}
 	if _, errOut, code := laptop.cli(t, "sync"); code != 1 || !strings.Contains(errOut, "took this machine away") {
 		t.Errorf("the laptop's sync: %d %s", code, errOut)
+	}
+}
+
+// A repeating sync stops on a remote left: nothing more happens there until
+// a person moves the machine.
+func TestARepeatingSyncStopsOnARemoteLeft(t *testing.T) {
+	laptop, pc, laptopID := joinedPair(t, t.TempDir())
+	if _, errOut, code := pc.cli(t, "leave", "--remove", laptopID); code != 0 {
+		t.Fatalf("leave: %d %s", code, errOut)
+	}
+	_, errOut, code := laptop.cli(t, "sync", "--every", "10ms")
+	if code != 1 || !strings.Contains(errOut, "took this machine away") || !strings.Contains(errOut, "a person must look") {
+		t.Errorf("a repeating sync on a remote left: %d %s", code, errOut)
+	}
+}
+
+// A leave that takes nobody away says the others go on there.
+func TestALeaveTakingNobodySaysTheOthersGoOn(t *testing.T) {
+	_, pc, _ := joinedPair(t, t.TempDir())
+	out, errOut, code := pc.cli(t, "leave", "--note", "moving")
+	if code != 0 || !strings.Contains(out, "The other machines go on synchronizing there") || strings.Contains(out, "stops synchronizing where this one left") {
+		t.Errorf("leave: %d %s\n%s", code, errOut, out)
 	}
 }
 

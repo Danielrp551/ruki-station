@@ -262,7 +262,8 @@ func syncRun(args []string, stdout, stderr io.Writer) int {
 		renderReport(stdout, r, *verbose)
 		record(r, err)
 		switch {
-		case errors.Is(err, reconcile.ErrTooManyChanges), errors.Is(err, reconcile.ErrTampered), errors.Is(err, reconcile.ErrCopied):
+		case errors.Is(err, reconcile.ErrTooManyChanges), errors.Is(err, reconcile.ErrTampered), errors.Is(err, reconcile.ErrCopied),
+			errors.Is(err, reconcile.ErrLeft), errors.Is(err, station.ErrLeaving):
 			return fail(stderr, fmt.Errorf("%w; stopped, a person must look", err))
 		case err != nil && ctx.Err() == nil:
 			fmt.Fprintln(stderr, "ruki-station:", err)
@@ -369,8 +370,11 @@ func syncLeave(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "The remote's record and this machine's state for it are kept in %s.\n", kept)
 	fmt.Fprint(stdout, takenAway(removed, taken))
 	fmt.Fprint(stdout, "\nStart a new remote here:\n  ruki-station init --remote <new remote>\nor join one another machine started:\n  ruki-station request --remote <that remote>\n")
-	if !*offline {
-		fmt.Fprint(stdout, "Each machine that stays stops synchronizing where this one left; on each: ruki-station leave, then request the new remote.\n")
+	switch {
+	case len(taken) > 0:
+		fmt.Fprint(stdout, "Each machine that stays stops synchronizing where this one left, and says why; on each: ruki-station leave, then request the new remote.\n")
+	case !*offline:
+		fmt.Fprint(stdout, "The other machines go on synchronizing there with each other, told this one left; the last of them stops. Move each when it suits you: ruki-station leave, then request the new remote.\n")
 	}
 	return 0
 }

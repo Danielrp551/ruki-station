@@ -196,13 +196,21 @@ func runCycle(ctx context.Context, m Machine, tree Tree, p Policy, crash func(st
 	for machine, pos := range s.state.Logs {
 		before[machine] = pos.Seq
 	}
+	// A remote this machine is done with is not read again.
+	if err := s.abandoned(); err != nil {
+		return c.r, err
+	}
 	if err := s.readLogs(ctx); err != nil {
 		return c.r, err
 	}
-	// Before anything here is scanned or written: what a machine taken away
-	// wrote past its leave record may have been read just now.
+	// Before anything here is scanned or written. What was read is kept, the
+	// logs of machines taken away left out of it, so that status says what
+	// this machine learned and the next cycle reads nothing.
 	if err := s.abandoned(); err != nil {
-		return c.r, err
+		if preview {
+			return c.r, err
+		}
+		return c.r, errors.Join(err, s.save())
 	}
 	c.r.Notes = append(c.r.Notes, s.departures()...)
 	for machine, pos := range s.state.Logs {
