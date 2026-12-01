@@ -40,7 +40,8 @@ type MemoryResult struct {
 
 // Memory merges a file that may open with frontmatter: the frontmatter by
 // key, the body by lines. When the three versions do not all have
-// frontmatter, the whole file is merged by lines.
+// frontmatter, or one's is not plain (see plain), the whole file is merged
+// by lines.
 func Memory(base, ours, theirs []byte, labels Labels, rules FrontmatterRules) (MemoryResult, error) {
 	// The frontmatter is merged by key, not by Merge, so the whole of each
 	// version is checked here: a version that is not text is not merged in
@@ -51,7 +52,7 @@ func Memory(base, ours, theirs []byte, labels Labels, rules FrontmatterRules) (M
 	fb, bb, okB := splitFrontmatter(base)
 	fo, bo, okO := splitFrontmatter(ours)
 	ft, bt, okT := splitFrontmatter(theirs)
-	if !okB || !okO || !okT {
+	if !okB || !okO || !okT || !plain(fb.entries) || !plain(fo.entries) || !plain(ft.entries) {
 		r, err := Merge(base, ours, theirs, labels)
 		return MemoryResult{Result: r}, err
 	}
@@ -82,6 +83,46 @@ func Memory(base, ours, theirs []byte, labels Labels, rules FrontmatterRules) (M
 		Result:               Result{Content: out.Bytes(), Conflicts: body.Conflicts + len(conflicts)},
 		FrontmatterConflicts: conflicts,
 	}, nil
+}
+
+// plain tells whether a frontmatter's entries can be merged by key: no key
+// twice in one mapping, and no line of a conflict's markers. Merged by key,
+// a key said twice was kept once, its other lines lost, and no conflict
+// said; and the markers of a conflict, each line taken with the key before
+// it, were cut apart, a closing marker kept where its opening one was not.
+// Found by the independent review of the merge of versions with no history
+// in common, which leaves the fences out of the markers and so the markers
+// inside the frontmatter. A file whose frontmatter is not plain is merged by
+// lines, which keeps every line.
+func plain(es []entry) bool {
+	seen := map[string]bool{}
+	for _, e := range es {
+		if seen[e.key] {
+			return false
+		}
+		seen[e.key] = true
+		for _, l := range splitLines(e.raw) {
+			if markerLine(l) {
+				return false
+			}
+		}
+		if !plain(e.children) {
+			return false
+		}
+	}
+	return true
+}
+
+// markerLine tells whether l is a line of a conflict's markers, as git and
+// this package write them: seven of one character, then a space or the end
+// of the line.
+func markerLine(l []byte) bool {
+	for _, m := range [][]byte{[]byte("<<<<<<<"), []byte("|||||||"), []byte("======="), []byte(">>>>>>>")} {
+		if rest, ok := bytes.CutPrefix(l, m); ok {
+			return len(rest) == 0 || rest[0] == ' ' || rest[0] == '\r' || rest[0] == '\n'
+		}
+	}
+	return false
 }
 
 // frontmatter is a file's frontmatter: its opening and closing fence lines

@@ -1,6 +1,7 @@
 package merge
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 )
@@ -147,5 +148,61 @@ func TestFrontmatterKeepsItsBytesAndFallsBack(t *testing.T) {
 	r, err = Memory([]byte(base), []byte(plain), []byte(base), Labels{}, memoryRules)
 	if err != nil || r.Conflicts != 0 || string(r.Content) != plain {
 		t.Errorf("fallback: got %v %d %q", err, r.Conflicts, r.Content)
+	}
+}
+
+// A frontmatter with a key twice in one mapping, or the markers of a
+// conflict, is merged by lines, which keeps every line. Merged by key, a
+// key said twice was kept once and its other lines lost, with no conflict
+// said. Found by the independent review: two versions with no history in
+// common conflict inside the frontmatter, its fences being lines both share,
+// and the next merge of that file, each side editing the body, lost one
+// side's description and two marker lines, and said no conflict.
+func TestAFrontmatterThatIsNotPlainIsMergedByLines(t *testing.T) {
+	t.Parallel()
+	first, err := Memory(nil, []byte("---\nname: n\ndescription: A\n---\np1\n\np2\n\np3\n"),
+		[]byte("---\nname: n\ndescription: B\n---\np1\n\np2\n\np3\n"), Labels{}, memoryRules)
+	if err != nil || first.Conflicts != 1 || !strings.HasPrefix(string(first.Content), "---\nname: n\n<<<<<<< ours\n") {
+		t.Fatalf("the first merge: %d conflicts, %v:\n%s", first.Conflicts, err, first.Content)
+	}
+	conflicted := string(first.Content)
+	for _, tc := range []struct{ name, base, ours, theirs string }{
+		{"a conflict in the frontmatter", conflicted,
+			strings.Replace(conflicted, "p1", "P1", 1), strings.Replace(conflicted, "p3", "P3", 1)},
+		{"a conflict's markers, no key twice",
+			"---\nname: n\n<<<<<<< ours\nx: 1\n||||||| base\n=======\n>>>>>>> theirs\n---\nbody\n",
+			"---\nname: n\n<<<<<<< ours\nx: 2\n||||||| base\n=======\n>>>>>>> theirs\n---\nbody\n",
+			"---\nname: n\n---\nbody\n"},
+		{"a key twice", "---\nname: a\nname: b\n---\nbody\n",
+			"---\nname: a\nname: b\n---\nbody, edited\n", "---\nname: a\nname: c\n---\nbody\n"},
+		{"a key twice in a nested mapping, both sides editing it", "---\nmetadata:\n  type: a\n  type: b\n  k: 1\n---\nbody\n",
+			"---\nmetadata:\n  type: a\n  type: b\n  k: 2\n---\nbody\n", "---\nmetadata:\n  type: a\n  type: c\n  k: 1\n---\nbody\n"},
+		{"a key twice in the base only, each side keeping one", "---\nname: a\nname: b\n---\nbody\n",
+			"---\nname: a\n---\nbody\n", "---\nname: b\n---\nbody\n"},
+		{"a key twice in theirs only", "---\nname: a\n---\nbody\n",
+			"---\nname: a\n---\nbody, edited\n", "---\nname: a\nname: b\n---\nbody\n"},
+		{"a key twice in ours only", "---\nname: a\n---\nbody\n",
+			"---\nname: a\nname: b\n---\nbody\n", "---\nname: a\n---\nbody, edited\n"},
+	} {
+		r, err := Memory([]byte(tc.base), []byte(tc.ours), []byte(tc.theirs), Labels{}, memoryRules)
+		if err != nil {
+			t.Fatal(err)
+		}
+		byLines, _ := Merge([]byte(tc.base), []byte(tc.ours), []byte(tc.theirs), Labels{})
+		if !bytes.Equal(r.Content, byLines.Content) || r.Conflicts != byLines.Conflicts {
+			t.Errorf("%s: merged\n%s\n(%d conflicts), want it merged by lines:\n%s\n(%d conflicts)", tc.name, r.Content, r.Conflicts, byLines.Content, byLines.Conflicts)
+		}
+	}
+}
+
+func TestMarkerLines(t *testing.T) {
+	t.Parallel()
+	for line, want := range map[string]bool{
+		"<<<<<<< ours\n": true, "||||||| base\r\n": true, "=======\n": true, "=======\r\n": true, ">>>>>>> theirs": true, "=======": true,
+		"========\n": false, "<<<<<<<x\n": false, "<<<<<< ours\n": false, "name: =======\n": false, " =======\n": false,
+	} {
+		if got := markerLine([]byte(line)); got != want {
+			t.Errorf("markerLine(%q) = %v, want %v", line, got, want)
+		}
 	}
 }

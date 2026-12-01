@@ -46,7 +46,8 @@ type Result struct {
 // keeps, unchanged, in both versions (see essential). Between two anchors each
 // version either left the base's lines exactly as they were or changed them:
 // a change on one side only is taken, the same change on both sides is taken
-// once, and anything else is a conflict.
+// once, and anything else is a conflict. A conflict over lines the base does
+// not have is cut finer, at the lines both sides share (see refine).
 //
 // Only such lines anchor because only their place is beyond doubt. Two
 // versions often line up with the base in more than one equally good way,
@@ -152,16 +153,64 @@ func (w *writer) resolve(base, ours, theirs [][]byte) {
 		w.lines(theirs)
 	case same(theirs, base), same(ours, theirs):
 		w.lines(ours)
+	case len(base) == 0:
+		w.refine(ours, theirs)
 	default:
-		w.conflicts++
-		w.marker("<<<<<<< " + w.labels.Ours)
-		w.block(ours)
-		w.marker("||||||| " + w.labels.Base)
-		w.block(base)
-		w.marker("=======")
-		w.block(theirs)
-		w.marker(">>>>>>> " + w.labels.Theirs)
+		w.conflict(base, ours, theirs)
 	}
+}
+
+// refine writes a conflict over a stretch the base holds nothing of: both
+// sides wrote lines where there were none, as two versions with no history
+// in common do over the whole file. The lines both sides hold at places
+// every minimal diff of the two matches are written once, as they are, and
+// each stretch between them where the sides differ is a conflict of its own,
+// with nothing in its base. Choosing one side in every conflict gives back
+// that side's text whole, but that a last line with no terminator, ending a
+// conflict, gains one, as in any conflict here and in git's.
+//
+// Without this, two versions of a memory file with no history in common,
+// met when a machine moved to a new remote, conflicted over the whole file
+// though they differed in a few lines. Measured with git 2.45: showing the
+// base, as here (--diff3), git marks the whole stretch; with --zdiff3 it
+// takes out only the lines the sides share at its start and at its end.
+// The fences of a frontmatter being lines both share, its markers can now
+// fall inside it; such a file is merged by lines from then on (see plain).
+func (w *writer) refine(ours, theirs [][]byte) {
+	in := &interned{ids: map[string]int{}}
+	toTheirs := essential(in.of(ours), in.of(theirs))
+	o, t := 0, 0
+	for i, j := range toTheirs {
+		if j < 0 {
+			continue
+		}
+		w.pair(ours[o:i], theirs[t:j])
+		w.lines(ours[i : i+1])
+		o, t = i+1, j+1
+	}
+	w.pair(ours[o:], theirs[t:])
+}
+
+// pair writes a stretch of two sides with no base: as it is where they
+// agree, a conflict where they do not.
+func (w *writer) pair(ours, theirs [][]byte) {
+	if same(ours, theirs) {
+		w.lines(ours)
+		return
+	}
+	w.conflict(nil, ours, theirs)
+}
+
+// conflict writes the three versions of a stretch between markers.
+func (w *writer) conflict(base, ours, theirs [][]byte) {
+	w.conflicts++
+	w.marker("<<<<<<< " + w.labels.Ours)
+	w.block(ours)
+	w.marker("||||||| " + w.labels.Base)
+	w.block(base)
+	w.marker("=======")
+	w.block(theirs)
+	w.marker(">>>>>>> " + w.labels.Theirs)
 }
 
 // block writes the lines of one side of a conflict, ending the last with a

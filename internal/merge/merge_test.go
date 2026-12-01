@@ -102,6 +102,95 @@ func TestAConflictKeepsAllThreeVersions(t *testing.T) {
 	}
 }
 
+// Two versions with no history in common conflict only where they differ:
+// the lines both hold stay out of the markers, once.
+func TestVersionsWithNoBaseConflictOnlyWhereTheyDiffer(t *testing.T) {
+	t.Parallel()
+	ours := "title\nline one\nline two\nedited by ours\nline four\nline five\n"
+	theirs := "title\nline one\nline two\nedited by theirs\nline four\nline five\nadded by theirs\n"
+	want := "title\nline one\nline two\n" +
+		"<<<<<<< ours\nedited by ours\n||||||| base\n=======\nedited by theirs\n>>>>>>> theirs\n" +
+		"line four\nline five\n" +
+		"<<<<<<< ours\n||||||| base\n=======\nadded by theirs\n>>>>>>> theirs\n"
+	if r := mustMerge(t, "", ours, theirs); r.Conflicts != 2 || string(r.Content) != want {
+		t.Errorf("got %d conflicts:\n%s\nwant 2:\n%s", r.Conflicts, r.Content, want)
+	}
+}
+
+// Two sides inserting at one place conflict only over what they inserted
+// differently.
+func TestInsertsAtOnePlaceConflictOnlyWhereTheyDiffer(t *testing.T) {
+	t.Parallel()
+	r := mustMerge(t, "a\nz\n", "a\nb\nc\nz\n", "a\nb\nd\nz\n")
+	want := "a\nb\n<<<<<<< ours\nc\n||||||| base\n=======\nd\n>>>>>>> theirs\nz\n"
+	if r.Conflicts != 1 || string(r.Content) != want {
+		t.Errorf("got %d conflicts:\n%s\nwant 1:\n%s", r.Conflicts, r.Content, want)
+	}
+}
+
+// choose resolves every conflict of a merge made with the default labels by
+// keeping one side.
+func choose(t *testing.T, merged []byte, side string) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	in := ""
+	for _, l := range splitLines(merged) {
+		switch marker := strings.TrimRight(string(l), "\r\n"); {
+		case marker == "<<<<<<< ours":
+			in = "ours"
+		case marker == "||||||| base" && in == "ours":
+			in = "base"
+		case marker == "=======" && in == "base":
+			in = "theirs"
+		case marker == ">>>>>>> theirs" && in == "theirs":
+			in = ""
+		case in == "" || in == side:
+			out.Write(l)
+		}
+	}
+	if in != "" {
+		t.Fatalf("a conflict is not closed:\n%s", merged)
+	}
+	return out.Bytes()
+}
+
+// Choosing one side in every conflict of a merge with no base gives that
+// side back, byte for byte: nothing either side holds is lost or doubled,
+// but that a last line with no terminator, ending a conflict, gains the
+// markers' one. (Where one side is empty, as the base is, the other side is
+// taken whole, with no conflict.) Each side has either line ending, and a
+// final newline or not.
+func TestChoosingOneSideOfEveryConflictGivesItBack(t *testing.T) {
+	t.Parallel()
+	rng := rand.New(rand.NewPCG(7, 11))
+	conflicted := 0
+	for round := range 3000 {
+		eol := func() string { return []string{"\n", "\r\n"}[rng.IntN(2)] }
+		final := func() bool { return rng.IntN(4) > 0 }
+		lines := randomText(rng)
+		ours, theirs := render(edit(rng, lines), eol(), final()), render(edit(rng, lines), eol(), final())
+		r, err := Merge(nil, ours, theirs, Labels{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Conflicts == 0 {
+			continue
+		}
+		conflicted++
+		markers := markerEOL(splitLines(ours), splitLines(theirs))
+		for side, want := range map[string][]byte{"ours": ours, "theirs": theirs} {
+			got := choose(t, r.Content, side)
+			cut := len(want) > 0 && !bytes.HasSuffix(want, []byte("\n"))
+			if !bytes.Equal(got, want) && (!cut || !bytes.Equal(got, append(bytes.Clone(want), markers...))) {
+				t.Fatalf("round %d: keeping %s gives %q, want %q\nmerged %q", round, side, got, want, r.Content)
+			}
+		}
+	}
+	if conflicted < 2000 {
+		t.Errorf("only %d rounds of 3000 conflicted", conflicted)
+	}
+}
+
 func TestBinaryInputIsRefused(t *testing.T) {
 	t.Parallel()
 	for i := range 3 {

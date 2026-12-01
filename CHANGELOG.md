@@ -66,6 +66,13 @@ All notable changes to this project are recorded here. The format follows
 - `sync --log` says, when a note or an error is no longer said, how many
   cycles in a row said it, from when to when: written once, an error said
   for hours read the same as one said by a single cycle.
+- Two versions of a memory file with no history in common, as a machine
+  moving to a new remote can meet, conflict only where they differ: the
+  lines both hold stay out of the markers, where the whole file was one
+  conflict. A frontmatter with a key twice in one mapping, or a conflict's
+  markers, is merged by lines, which keeps every line: merged by key, a
+  key said twice kept one of its lines and lost the others, with no
+  conflict said.
 
 - `migrate plan`, `apply`, `sweep`, `undo` and `unbridge`: move a workspace
   folder and rewrite every reference to it, with a journal that undoes the
