@@ -52,10 +52,28 @@ auto memory, kept the same on two machines.
 
 ## 2. Anywhere (next)
 
-- An S3-compatible remote (Cloudflare R2 first).
-- A server mode of the same binary, so a home machine can be the remote.
+- [x] An S3-compatible remote (Cloudflare R2 first): every promise a remote
+  makes, kept on a real R2 bucket as on a fake one; each machine's access
+  key its own, its secret sealed on the machine.
+- [ ] Taking a machine away: its access key deleted, and a new key for what
+  is written after.
+- [ ] Moving to another remote, each machine in its own time, with nothing
+  lost.
+- [ ] The two real machines on R2, one of them away from home.
+- [ ] A server mode of the same binary, so a home machine can be the remote,
+  reached over a private network.
 
-## 3. Configuration, skills and plugins
+## 3. Work that is not in git
+
+Workspace folders also hold work no repository keeps: analysis folders,
+exports, notes; several gigabytes on a real machine.
+
+- Every file of a workspace that is not inside a git repository, kept the
+  same on every machine.
+- Text merged three ways, as memory is; large or binary files replaced
+  whole, both versions kept when two machines changed them.
+
+## 4. Configuration, skills and plugins
 
 - Settings rendered per machine from a template, with the home folder and
   project paths as tokens; merged three ways by key.
@@ -63,13 +81,13 @@ auto memory, kept the same on two machines.
 - Profiles defined once and enabled per machine; junctions and launchers
   generated.
 
-## 4. Sessions
+## 5. Sessions
 
 - Transcripts shipped as appends from the last synced offset.
 - One writer per session and machine; when two machines extend the same
   session, it forks instead of mixing.
 
-## 5. A new machine in one command
+## 6. A new machine in one command
 
 - `init` on a new machine: profiles, projects, memory, configuration and
   sessions, with one login per profile as the only manual step.
