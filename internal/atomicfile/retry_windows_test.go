@@ -67,7 +67,7 @@ func TestOpenNowTriesOnce(t *testing.T) {
 		_ = f.Close()
 		t.Error("a file held without sharing was opened")
 	}
-	if took := time.Since(began); took > patience/4 {
+	if took := time.Since(began); retried(took) {
 		t.Errorf("refusing a held file took %v: OpenNow waited", took)
 	}
 	f, err := OpenNow(shared)

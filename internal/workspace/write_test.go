@@ -677,10 +677,14 @@ func TestRemoveTellsGoneAfresh(t *testing.T) {
 	if err := os.Rename(filepath.Join(root, "Docs"), filepath.Join(root, "docs")); err != nil {
 		t.Fatal(err)
 	}
-	// Windows takes the old name for the new; the name the writer gives
-	// back is one by its fold, and the next cycle's listing has the new.
+	// A file system that folds case (Windows, macOS by default) takes the
+	// old name for the new; the name the writer gives back is one by its
+	// fold, and the next cycle's listing has the new. (Found by CI on
+	// macOS: it was allowed on Windows only.)
+	_, serr := os.Stat(filepath.Join(root, "DOCS"))
+	folds := serr == nil
 	if got, err := w.Write(Put{Path: "docs/y.md", Data: data("y\n")}); err != nil || Fold(got) != Fold("docs/y.md") ||
-		runtime.GOOS != "windows" && got != "docs/y.md" {
+		!folds && got != "docs/y.md" {
 		t.Errorf("Write into the renamed folder = %q, %v", got, err)
 	}
 	if err := w.Remove("docs/y.md", sum("y\n")); err != nil {

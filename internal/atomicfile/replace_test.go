@@ -164,7 +164,7 @@ func TestAFileBeingReadCanBeReplaced(t *testing.T) {
 	if err := Replace(path, []byte("new")); err != nil {
 		t.Fatalf("Replace while the file was open here = %v", err)
 	}
-	if took := time.Since(began); took > patience/2 {
+	if took := time.Since(began); retried(took) {
 		t.Errorf("Replace waited %v for a file open here", took)
 	}
 	if got, err := io.ReadAll(f); err != nil || string(got) != "old" {
@@ -187,7 +187,7 @@ func TestReplacingAFolderIsRefusedAtOnce(t *testing.T) {
 	if err := Replace(path, []byte("x")); err == nil {
 		t.Fatal("Replace took the place of a folder")
 	}
-	if took := time.Since(began); took > patience/2 {
+	if took := time.Since(began); retried(took) {
 		t.Errorf("Replace over a folder took %v: it was tried again", took)
 	}
 	if info, err := os.Stat(path); err != nil || !info.IsDir() {

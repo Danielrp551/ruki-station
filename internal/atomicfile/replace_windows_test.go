@@ -44,7 +44,7 @@ func TestAFileHeldForDeleteIsReadAtOnce(t *testing.T) {
 		if got, err := read(path); err != nil || string(got) != "held" {
 			t.Errorf("%s of a file held for delete = %q, %v", name, got, err)
 		}
-		if took := time.Since(began); took > patience/2 {
+		if took := time.Since(began); retried(took) {
 			t.Errorf("%s of a file held for delete took %v", name, took)
 		}
 	}

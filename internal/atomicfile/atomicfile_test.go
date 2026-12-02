@@ -152,7 +152,7 @@ func TestAFileIsNeverReplaced(t *testing.T) {
 	if err := CreateNew(folder, []byte("x")); !errors.Is(err, fs.ErrExist) {
 		t.Errorf("create over a folder = %v, want an error matching fs.ErrExist", err)
 	}
-	if took := time.Since(began); took > patience/2 {
+	if took := time.Since(began); retried(took) {
 		t.Errorf("create over a folder took %v: it was retried", took)
 	}
 	if left := leftovers(t, dir); len(left) > 0 {
@@ -179,7 +179,7 @@ func TestReadingAMissingFileDoesNotWait(t *testing.T) {
 	if _, err := ReadFile(filepath.Join(t.TempDir(), "missing")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("read of a missing file = %v", err)
 	}
-	if took := time.Since(began); took > patience/2 {
+	if took := time.Since(began); retried(took) {
 		t.Errorf("read of a missing file took %v", took)
 	}
 }
@@ -212,7 +212,7 @@ func TestReadHead(t *testing.T) {
 	if _, _, err := ReadHead(dir, 10); err == nil {
 		t.Error("ReadHead of a folder read something")
 	}
-	if took := time.Since(began); took > patience/2 {
+	if took := time.Since(began); retried(took) {
 		t.Errorf("ReadHead of a missing file and a folder took %v", took)
 	}
 	if _, _, err := ReadHead(path, -1); err == nil {
@@ -233,7 +233,7 @@ func TestReadingAFolderIsRefusedAtOnce(t *testing.T) {
 		if got, err := read(dir); err == nil {
 			t.Errorf("%s of a folder = %q", name, got)
 		}
-		if took := time.Since(began); took > patience/2 {
+		if took := time.Since(began); retried(took) {
 			t.Errorf("%s of a folder took %v: it was tried again", name, took)
 		}
 	}
@@ -265,3 +265,10 @@ func TestLongPathsWork(t *testing.T) {
 		t.Errorf("read on a long path = %q, %v", got, err)
 	}
 }
+
+// retried tells whether an operation that took took was retried: a retry
+// goes on to the end of patience (TestRetryWaitsForAllOfItsPatience measures it).
+// A bound of half of it took one slow call for a retry: on Linux, where
+// nothing is retried, a single call took up to 1.33 s under the gate's load
+// (2026-12-02).
+func retried(took time.Duration) bool { return took >= patience }

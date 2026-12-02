@@ -197,7 +197,9 @@ func TestAnObjectIsNeverReplaced(t *testing.T) {
 	if err := f.Put(ctx, "logs", []byte("x")); !errors.Is(err, fs.ErrExist) {
 		t.Errorf("put over a folder = %v, want an error matching fs.ErrExist", err)
 	}
-	if took := time.Since(began); took > time.Second {
+	// A retry would go on for atomicfile's patience, 2 s; one put alone
+	// took 1.0028 s under the gate's load (2026-12-02), past a bound of 1 s.
+	if took := time.Since(began); took >= 2*time.Second {
 		t.Errorf("put over a folder took %v: it was retried", took)
 	}
 }
