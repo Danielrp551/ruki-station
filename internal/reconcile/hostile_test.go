@@ -54,10 +54,27 @@ func TestADamagedOwnBlobIsPassedBy(t *testing.T) {
 		laptop.write(t, notesPath, first)
 		laptop.write(t, laterPath, "- an unrelated note\n")
 		if stop {
-			// Stopped once the first blob, the put back notes', is stored.
+			// Stopped once both blobs are stored, the put back notes' at its
+			// second name among them, and before the record naming them.
+			// Found by the independent review: stopped at the first blob
+			// stored, with blobs stored several at once, the second name was
+			// never stored by then, and its being found again went untested.
 			var steps []string
-			if _, err := cycle(ctx, laptop.Machine, laptop.tree, policy(), crashAt(1, &steps)); !errors.Is(err, errCrash) || !slices.Equal(steps, []string{"blob"}) {
+			if _, err := cycle(ctx, laptop.Machine, laptop.tree, policy(), crashAt(2, &steps)); !errors.Is(err, errCrash) || !slices.Equal(steps, []string{"blob", "blob"}) {
 				t.Fatalf("the stopped cycle = %v after %v", err, steps)
+			}
+			names, err := os.ReadDir(filepath.Join(root, "blobs", laptop.Identity.Machine))
+			if err != nil {
+				t.Fatal(err)
+			}
+			second := 0
+			for _, n := range names {
+				if strings.HasSuffix(n.Name(), ".1") {
+					second++
+				}
+			}
+			if second != 1 {
+				t.Fatalf("the stopped cycle stored %d blobs at a second name, want 1", second)
 			}
 		}
 		r, err := Cycle(ctx, laptop.Machine, laptop.tree, policy())

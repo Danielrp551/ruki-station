@@ -75,6 +75,8 @@ type Policy struct {
 	ChangedFloor int
 	// BlobLimit is the most bytes a blob's content may expand to.
 	BlobLimit int64
+	// aheadBytes, when not 0, stands for aheadBytes: for the tests.
+	aheadBytes int64
 }
 
 func (p Policy) check() error {
@@ -161,8 +163,10 @@ type run struct {
 	unknown []string
 	// mine is, for each path edited or deleted here this cycle, the version
 	// that change made.
-	mine   map[string]string
-	cache  map[string][]byte
+	mine  map[string]string
+	cache map[string][]byte
+	// ahead is what was read of the remote ahead of writing, by blob name.
+	ahead  map[string]read
 	frozen map[string]bool
 	made   []Version
 	// held is what this machine held after the cycle before: the version of
@@ -282,11 +286,15 @@ func runCycle(ctx context.Context, m Machine, tree Tree, p Policy, crash func(st
 	if err := c.publish(ctx); err != nil {
 		return c.r, err
 	}
-	for _, path := range plan {
-		if err := c.write(ctx, path); err != nil {
-			return c.r, err
+	for window := range slices.Chunk(plan, readAhead) {
+		c.readAheadOf(ctx, window)
+		for _, path := range window {
+			if err := c.write(ctx, path); err != nil {
+				return c.r, err
+			}
 		}
 	}
+	c.ahead = nil
 	if err := c.crash("save"); err != nil {
 		return c.r, err
 	}
@@ -558,12 +566,16 @@ func (c *run) checkChanges(plan []string) error {
 }
 
 // publish stores the content of every version this cycle made, then the one
-// record that names them.
+// record that names them. The contents are stored several at once: a crash
+// meanwhile leaves any of them stored, which the next cycle stores again or
+// finds stored.
 func (c *run) publish(ctx context.Context) error {
 	s := c.s
 	if len(c.made) == 0 {
 		return nil
 	}
+	var stored []int
+	var contents [][]byte
 	for i, v := range c.made {
 		if v.Content == "" {
 			continue
@@ -572,18 +584,28 @@ func (c *run) publish(ctx context.Context) error {
 		if err := s.objects().put(content); err != nil {
 			return err
 		}
-		blob, err := c.storeBlob(ctx, content)
+		stored = append(stored, i)
+		contents = append(contents, content)
+	}
+	blobs := make([]string, len(stored))
+	done := &steps{crash: c.crash}
+	err := each(ctx, len(stored), parallelism, func(ctx context.Context, k int) error {
+		blob, err := c.storeBlob(ctx, contents[k])
 		if err != nil {
 			return err
 		}
-		if blob != v.Blob {
+		blobs[k] = blob
+		return done.step("blob")
+	})
+	if err != nil {
+		return err
+	}
+	for k, i := range stored {
+		if blobs[k] != c.made[i].Blob {
 			// The record names where the content is: its blob's own name
 			// was taken by other content.
-			c.made[i].Blob = blob
-			s.graph.setBlob(v.ID(), blob)
-		}
-		if err := c.crash("blob"); err != nil {
-			return err
+			c.made[i].Blob = blobs[k]
+			s.graph.setBlob(c.made[i].ID(), blobs[k])
 		}
 	}
 	body, err := json.Marshal(changeBody{Versions: c.made})
@@ -609,7 +631,10 @@ func (c *run) publish(ctx context.Context) error {
 func (c *run) rehearse(ctx context.Context, plan []string) (Report, error) {
 	c.r.Preview = true
 	c.r.Published = len(c.made)
-	for _, path := range plan {
+	for i, path := range plan {
+		if i%readAhead == 0 {
+			c.readAheadOf(ctx, plan[i:min(i+readAhead, len(plan))])
+		}
 		if _, err := c.tree.Locate(path); err != nil {
 			c.note(path, "would not be written: "+err.Error())
 			continue
@@ -641,6 +666,9 @@ func (c *run) rehearse(ctx context.Context, plan []string) (Report, error) {
 func (c *run) storeBlob(ctx context.Context, content []byte) (string, error) {
 	s := c.s
 	for try := range ledger.BlobTries + 1 {
+		if err := ctx.Err(); err != nil {
+			return "", err // sealing up to BlobLimit bytes is not done for nothing
+		}
 		name := ledger.BlobNameAfterTries(s.m.Identity.Machine, s.key, content)
 		if try < ledger.BlobTries {
 			name = ledger.BlobNameTry(s.m.Identity.Machine, s.key, content, try)
@@ -811,7 +839,7 @@ func (c *run) content(ctx context.Context, id string) ([]byte, bool, error) {
 		c.cache[id] = data
 		return data, false, nil
 	}
-	sealed, err := s.m.Remote.Get(ctx, v.Blob, ledger.SealedLimit(c.p.BlobLimit))
+	sealed, err := c.get(ctx, v.Blob)
 	// Anything else that keeps a blob from being read, as a folder or a link
 	// planted where it belongs, stops its path only: found by the second
 	// independent review, a blob replaced by a folder stopped every cycle.

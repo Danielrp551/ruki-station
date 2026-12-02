@@ -82,6 +82,13 @@ All notable changes to this project are recorded here. The format follows
   `scripts/schedule-serve.ps1` keeps it running on Windows. A folder remote
   no longer lists through a link at the folder listed, and a name is at
   most 1024 bytes on every remote, as in S3 and R2.
+- A cycle stores the contents it publishes, and reads the contents it
+  writes, eight at once, reading no more than 64 files and 32 MiB ahead of
+  what it writes. Over the internet each waits a round trip: one after
+  another, a first publish of 1,386 files to R2 took about 15 minutes. With
+  30 ms a round trip, 200 files are published in 3.4 to 4 s instead of
+  13.9 s, and received in 3.6 to 4.1 s instead of 12.4 s, with no more
+  requests than before.
 
 - `migrate plan`, `apply`, `sweep`, `undo` and `unbridge`: move a workspace
   folder and rewrite every reference to it, with a journal that undoes the
