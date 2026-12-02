@@ -165,6 +165,16 @@ func ReadFile(path string) ([]byte, error) {
 	return ReadFileLimit(path, math.MaxInt64)
 }
 
+// OpenNow opens path to read it as it goes, as os.Open does, but sharing
+// delete on Windows as ReadFile does (see open), so that reading it never
+// keeps it from being replaced. It tries once: a scan, which tries again at
+// its next cycle, does not wait two seconds for each file another program
+// holds, or that it may never read (found by the independent review: 32
+// such files cost 8 s every scan).
+func OpenNow(path string) (*os.File, error) {
+	return open(path)
+}
+
 // ReadHead reads at most n bytes from the start of path and returns them
 // with the file's size, opening it and trying again as ReadFile does: a
 // server answering a read of the start of an object needs no more of it,

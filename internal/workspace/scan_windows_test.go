@@ -1,0 +1,203 @@
+package workspace
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/windows"
+)
+
+// A junction is reported by Go as irregular, not as a link: it is not
+// followed either.
+func TestScanNeverFollowsAJunction(t *testing.T) {
+	t.Parallel()
+	root, outside := t.TempDir(), t.TempDir()
+	put(t, outside, "elsewhere.md", "outside\n")
+	put(t, root, "acme/notes.md", "notes\n")
+	junction := filepath.Join(root, "acme", "junction")
+	if out, err := exec.CommandContext(t.Context(), "cmd", "/c", "mklink", "/J", junction, outside).CombinedOutput(); err != nil {
+		t.Skipf("no junction made: %v %s", err, out)
+	}
+	s, err := Scanner{Root: root, MaxSize: 1 << 20}.Scan(ctx, Scan{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(paths(s.Files), []string{"acme/notes.md"}) {
+		t.Errorf("files = %v: the junction was followed", paths(s.Files))
+	}
+	if p := problem(s, "acme/junction"); !strings.Contains(p, "never followed") {
+		t.Errorf("the junction: %q", p)
+	}
+}
+
+// A file another program holds without sharing cannot be read: it stands as
+// it was, and is said.
+func TestScanSaysAFileHeldElsewhereAsUnknown(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	put(t, root, "ok.md", "ok\n")
+	put(t, root, "zzz.bin", strings.Repeat("x", 2<<20))
+	full := put(t, root, "held.md", "held\n")
+	p, err := syscall.UTF16PtrFromString(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := windows.CreateFile(p, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	s, err := Scanner{Root: root, MaxSize: 1 << 20}.Scan(ctx, Scan{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(paths(s.Files), []string{"ok.md"}) || !slices.Equal(s.Unknown, []string{"held.md"}) {
+		t.Errorf("files %v, unknown %v, problems %v", paths(s.Files), s.Unknown, s.Problems)
+	}
+	// held.md is said after the walk, zzz.bin during it: still in order.
+	if len(s.Problems) != 2 || s.Problems[0].Path != "held.md" || s.Problems[1].Path != "zzz.bin" {
+		t.Errorf("problems %v", s.Problems)
+	}
+	if _, err := os.Stat(full); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func hold(t *testing.T, path string) {
+	t.Helper()
+	p, err := syscall.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := windows.CreateFile(p, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = windows.CloseHandle(h) })
+}
+
+// Found by the independent review: NTFS lists a file another program has
+// open for writing with the size and time it had, until it is closed. A scan
+// keeps its last hash meanwhile, never one of what it did not read; once the
+// writer closes it, the listing catches up and a scan reads it; a deep scan
+// reads it at once.
+func TestScanSeesAFileStillBeingWritten(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	full := put(t, root, "results.csv", "a,b\n")
+	age(t, root)
+	sc := Scanner{Root: root, MaxSize: 1 << 20}
+	first, err := sc.Scan(ctx, Scan{})
+	if err != nil || len(first.Files) != 1 {
+		t.Fatalf("first: %v, %v", first.Files, err)
+	}
+	f, err := os.OpenFile(full, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("1,2\n"); err != nil {
+		t.Fatal(err)
+	}
+	shallow, err := sc.Scan(ctx, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(shallow.Read) != 0 || shallow.Files[0].Hash != sum("a,b\n") {
+		t.Errorf("a file open for writing, by its listing: read %v, files %+v; want its last hash kept", shallow.Read, shallow.Files)
+	}
+	deep, err := Scanner{Root: root, MaxSize: 1 << 20, Deep: true}.Scan(ctx, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(deep.Read, []string{"results.csv"}) || deep.Files[0].Hash != sum("a,b\n1,2\n") {
+		t.Errorf("a file open for writing, deep: read %v, files %+v", deep.Read, deep.Files)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	closed, err := sc.Scan(ctx, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(closed.Read, []string{"results.csv"}) || closed.Files[0].Hash != sum("a,b\n1,2\n") {
+		t.Errorf("the same file closed: read %v, files %+v", closed.Read, closed.Files)
+	}
+}
+
+// Found by the independent review: a change made through one hard link
+// leaves the other's listing as it was: a deep scan sees it.
+func TestScanSeesAChangeThroughAnotherHardLink(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	a := put(t, root, "a.md", "one\n")
+	if err := os.Link(a, filepath.Join(root, "b.md")); err != nil {
+		t.Skipf("no hard links here: %v", err)
+	}
+	age(t, root)
+	sc := Scanner{Root: root, MaxSize: 1 << 20}
+	first, err := sc.Scan(ctx, Scan{})
+	if err != nil || len(first.Files) != 2 {
+		t.Fatalf("first: %v, %v", first.Files, err)
+	}
+	if err := os.WriteFile(a, []byte("one, then two\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sc.Deep = true
+	second, err := sc.Scan(ctx, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(second.Files) != 2 || second.Files[1].Path != "b.md" || second.Files[1].Hash != sum("one, then two\n") {
+		t.Errorf("b.md after a change through a.md, deep: %+v", second.Files)
+	}
+}
+
+// Found by the independent review: a marker that could not be read made its
+// folder kept, and what it held was published, then taken for gone.
+func TestScanTakesAFolderWhoseMarkerCannotBeReadAsUnknown(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	marker := put(t, root, "acme/scratch/.gitignore", "*\n")
+	put(t, root, "acme/scratch/state.json", "{}\n")
+	put(t, root, "acme/keep.md", "k\n")
+	hold(t, marker)
+	began := time.Now()
+	s, err := Scanner{Root: root, MaxSize: 1 << 20}.Scan(ctx, Scan{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(paths(s.Files), []string{"acme/keep.md"}) || !slices.Equal(s.Unknown, []string{"acme/scratch/"}) {
+		t.Errorf("files %v, unknown %v, problems %v", paths(s.Files), s.Unknown, s.Problems)
+	}
+	if took := time.Since(began); took > time.Second {
+		t.Errorf("the scan took %v: it waited for a file another program holds", took)
+	}
+}
+
+// A folder reached as a plain folder must still be one when listed: a
+// junction where a folder was is unknown, never entered.
+func TestScanEntersNoFolderThatBecameAJunction(t *testing.T) {
+	t.Parallel()
+	root, outside := t.TempDir(), t.TempDir()
+	put(t, outside, "elsewhere.md", "outside\n")
+	junction := filepath.Join(root, "sub")
+	if out, err := exec.CommandContext(t.Context(), "cmd", "/c", "mklink", "/J", junction, outside).CombinedOutput(); err != nil {
+		t.Skipf("no junction made: %v %s", err, out)
+	}
+	w := walk{s: Scanner{Root: root, MaxSize: 1 << 20}, ctx: ctx}
+	if err := w.folder("sub"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.readPending(); err != nil {
+		t.Fatal(err)
+	}
+	if len(w.out.Files) != 0 || !slices.Equal(w.out.Unknown, []string{"sub/"}) {
+		t.Errorf("files %v, unknown %v", w.out.Files, w.out.Unknown)
+	}
+}
