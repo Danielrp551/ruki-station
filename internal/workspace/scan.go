@@ -27,6 +27,10 @@ type File struct {
 	ModTime int64 `json:"mtime"`
 	// Hash is the SHA-256 of the content, in hex.
 	Hash string `json:"hash"`
+	// Zone is the Mark of the Web the file had when read, 0 for none
+	// (zone.go). A mark added or taken away later, the content the same,
+	// is seen when the file is next read.
+	Zone int `json:"zone,omitempty"`
 }
 
 // Note is a path a scan says something of: why it is left out, or why it
@@ -154,6 +158,9 @@ type walk struct {
 	trustBefore int64
 	out         Scan
 	pending     []pending
+	// listing, when set, runs between a folder's first look and its
+	// listing: a test's way to swap it meanwhile.
+	listing func(dir string)
 }
 
 func (w *walk) disk(path string) string {
@@ -201,6 +208,14 @@ func (w *walk) folder(dir string) error {
 			w.unknownFolder(dir, "is no longer a plain folder")
 			return nil //nolint:nilerr // a folder that is no longer one is unknown: the scan goes on
 		}
+		// On Windows os.Lstat leaves a file's identity to be read by its
+		// path when first compared: before and after were then both read
+		// after the listing, and always agreed (found by the second review
+		// of the writer). It is read now.
+		os.SameFile(before, before)
+	}
+	if w.listing != nil {
+		w.listing(dir)
 	}
 	des, err := os.ReadDir(full)
 	if err != nil {
@@ -330,7 +345,8 @@ func (w *walk) file(path string, d fs.DirEntry) {
 	}
 	f := File{Path: path, Size: info.Size(), ModTime: info.ModTime().UnixNano()}
 	if k, ok := w.known[path]; ok && k.Size == f.Size && k.ModTime == f.ModTime && f.ModTime < w.trustBefore {
-		f.Hash = k.Hash
+		// Found by the review of the writer: the zone was dropped here.
+		f.Hash, f.Zone = k.Hash, k.Zone
 		w.out.Files = append(w.out.Files, f)
 		return
 	}
@@ -354,9 +370,8 @@ const readers = 8
 // once, and takes in what each held.
 func (w *walk) readPending() error {
 	type result struct {
-		hash   string
-		secret bool
-		err    error
+		read
+		err error
 	}
 	results := make([]result, len(w.pending))
 	slots := make(chan struct{}, readers)
@@ -369,8 +384,8 @@ func (w *walk) readPending() error {
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()
-			hash, secret, err := w.hash(p.f.Path, p.info)
-			results[i] = result{hash, secret, err}
+			r, err := w.hash(p.f.Path, p.info)
+			results[i] = result{r, err}
 		})
 	}
 	wg.Wait()
@@ -382,7 +397,7 @@ func (w *walk) readPending() error {
 		case r.secret:
 			w.out.Held = append(w.out.Held, Note{Path: p.f.Path, Why: Secret})
 		default:
-			p.f.Hash = r.hash
+			p.f.Hash, p.f.Zone = r.hash, r.zone
 			w.out.Files = append(w.out.Files, p.f)
 			w.out.Read = append(w.out.Read, p.f.Path)
 		}
@@ -390,37 +405,48 @@ func (w *walk) readPending() error {
 	return nil
 }
 
-// hash reads the file at path, which was as before says, and returns its
-// SHA-256 and whether its start shows a credential. A file that is not what
-// before says when read, or after, is changing: an error, and the next scan
-// reads it again.
-func (w *walk) hash(path string, before fs.FileInfo) (string, bool, error) {
+// read is what reading a file tells: its SHA-256, whether its start shows a
+// credential, and its zone.
+type read struct {
+	hash   string
+	secret bool
+	zone   int
+}
+
+// hash reads the file at path, which was as before says. A file that is not
+// what before says when read, or after, is changing: an error, and the next
+// scan reads it again.
+func (w *walk) hash(path string, before fs.FileInfo) (read, error) {
 	full := w.disk(path)
 	f, err := atomicfile.OpenNow(full)
 	if err != nil {
-		return "", false, fmt.Errorf("could not be read: %w", err)
+		return read{}, fmt.Errorf("could not be read: %w", err)
 	}
 	defer func() { _ = f.Close() }()
 	h := sha256.New()
 	head := make([]byte, sniffSize)
 	n, err := io.ReadFull(f, head)
 	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
-		return "", false, fmt.Errorf("could not be read: %w", err)
+		return read{}, fmt.Errorf("could not be read: %w", err)
 	}
 	head = head[:n]
 	h.Write(head)
-	read, err := io.Copy(h, f)
+	copied, err := io.Copy(h, f)
 	if err != nil {
-		return "", false, fmt.Errorf("could not be read: %w", err)
+		return read{}, fmt.Errorf("could not be read: %w", err)
+	}
+	zone, err := zoneOf(f)
+	if err != nil {
+		return read{}, err
 	}
 	after, err := os.Lstat(full)
 	switch {
 	case err != nil:
-		return "", false, fmt.Errorf("could not be read: %w", err)
-	case int64(n)+read != before.Size() || after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()):
-		return "", false, errors.New("changed while it was read: the next scan reads it again")
+		return read{}, fmt.Errorf("could not be read: %w", err)
+	case int64(n)+copied != before.Size() || after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()):
+		return read{}, errors.New("changed while it was read: the next scan reads it again")
 	}
-	return hex.EncodeToString(h.Sum(nil)), Sniff(head), nil
+	return read{hex.EncodeToString(h.Sum(nil)), Sniff(head), zone}, nil
 }
 
 // confirmGone tells, of every file last kept that this scan did not account

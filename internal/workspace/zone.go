@@ -1,0 +1,52 @@
+package workspace
+
+import (
+	"strconv"
+	"strings"
+)
+
+// The Mark of the Web: Windows keeps, beside a file that came from another
+// zone than this machine (a download, a mail's attachment), a stream named
+// Zone.Identifier saying which, and asks before running or opening such a
+// file with all its powers. A scan reads the zone of each file it reads; a
+// writer puts it back, so a downloaded program or document stays marked on
+// every machine. Only the zone travels: the stream may also hold the
+// address the file came from, which stays on the machine that has it.
+//
+// macOS keeps its own mark (com.apple.quarantine): not read or written yet.
+
+// Zones as Windows numbers them. Zone 0, this machine, is no mark: Windows
+// trusts such a file as one never marked.
+const (
+	zoneNone       = 0
+	zoneInternet   = 3
+	zoneRestricted = 4
+)
+
+// parseZone returns the zone a Zone.Identifier stream holding data says;
+// one that says none Windows knows is the Internet's: a mark is kept, never
+// dropped for not being understood.
+func parseZone(data []byte) int {
+	text, err := decode(data)
+	if err != nil {
+		return zoneInternet
+	}
+	for line := range strings.Lines(text) {
+		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok || !strings.EqualFold(strings.TrimSpace(key), "ZoneId") {
+			continue
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || n < zoneNone || n > zoneRestricted {
+			return zoneInternet
+		}
+		return n
+	}
+	return zoneInternet
+}
+
+// zoneStream returns what a writer puts in the Zone.Identifier stream of a
+// file marked with zone: the zone alone, as Windows writes it.
+func zoneStream(zone int) []byte {
+	return []byte("[ZoneTransfer]\r\nZoneId=" + strconv.Itoa(zone) + "\r\n")
+}

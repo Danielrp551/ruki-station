@@ -296,13 +296,13 @@ func TestScanTakesNoFileChangingWhileRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := walk{s: Scanner{Root: root, MaxSize: 1 << 20}, ctx: ctx}
-	if _, _, err := w.hash("a.md", sized{info, 3}); err == nil || !strings.Contains(err.Error(), "changed while it was read") {
+	if _, err := w.hash("a.md", sized{info, 3}); err == nil || !strings.Contains(err.Error(), "changed while it was read") {
 		t.Errorf("a file read shorter than it was: %v", err)
 	}
-	if _, _, err := w.hash("a.md", sized{info, 4}); err != nil {
+	if _, err := w.hash("a.md", sized{info, 4}); err != nil {
 		t.Errorf("a file as it was: %v", err)
 	}
-	if _, _, err := w.hash("a.md", timed{info, info.ModTime().Add(-time.Second)}); err == nil || !strings.Contains(err.Error(), "changed while it was read") {
+	if _, err := w.hash("a.md", timed{info, info.ModTime().Add(-time.Second)}); err == nil || !strings.Contains(err.Error(), "changed while it was read") {
 		t.Errorf("a file whose time moved while read: %v", err)
 	}
 }
@@ -594,5 +594,34 @@ func TestScanSortsWhatItSays(t *testing.T) {
 	s, err = sc.Scan(ctx, last)
 	if err != nil || !slices.Equal(s.Gone, []string{"a.x", "a/x.md", "m.md", "z.md"}) {
 		t.Errorf("gone %v, %v", s.Gone, err)
+	}
+}
+
+// A folder replaced by another between its first look and its listing is
+// unknown: its identity is taken at the first look. (Found by the second
+// review of the writer: on Windows os.Lstat took it when compared, by its
+// path, after the listing, and the two always agreed.)
+func TestScanSaysAFolderReplacedWhileListed(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	put(t, root, "sub/in.md", "in\n")
+	w := walk{s: Scanner{Root: root, MaxSize: 1 << 20}, ctx: ctx}
+	w.listing = func(dir string) {
+		if dir != "sub" {
+			return
+		}
+		if err := os.Rename(filepath.Join(root, "sub"), filepath.Join(root, "moved")); err != nil {
+			t.Fatal(err)
+		}
+		put(t, root, "sub/other.md", "other\n")
+	}
+	if err := w.folder("sub"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.readPending(); err != nil {
+		t.Fatal(err)
+	}
+	if len(w.out.Files) != 0 || !slices.Equal(w.out.Unknown, []string{"sub/"}) {
+		t.Errorf("files %v, unknown %v", paths(w.out.Files), w.out.Unknown)
 	}
 }

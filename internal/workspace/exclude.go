@@ -119,19 +119,32 @@ func folderName(name string) Reason {
 // read returns the first bytes of a file of that folder, for a marker that
 // says what it is by its content.
 func (r Rules) Folder(dir string, entries []Entry, read func(name string) ([]byte, error)) Reason {
+	has := make(map[string]Entry, len(entries))
+	for _, e := range entries {
+		has[Fold(e.Name)] = e
+	}
+	return r.folder(dir, func(name string) (Entry, bool) {
+		e, ok := has[Fold(name)]
+		return e, ok
+	}, read)
+}
+
+// folder is Folder for a folder whose entries lookup finds by name, as their
+// fold: a writer judges a folder of thousands of names it keeps listed
+// without going through them all (write.go).
+func (r Rules) folder(dir string, lookup func(name string) (Entry, bool), read func(name string) ([]byte, error)) Reason {
 	// The root's own name is ".", which no rule names.
 	if why := folderName(path.Base(dir)); why != Kept {
 		return why
 	}
-	has := map[string]Entry{}
-	for _, e := range entries {
-		has[Fold(e.Name)] = e
-	}
 	file := func(name string) (Entry, bool) {
-		e, ok := has[Fold(name)]
+		e, ok := lookup(name)
 		return e, ok && !e.Dir
 	}
-	folder := func(name string) bool { return has[Fold(name)].Dir }
+	folder := func(name string) bool {
+		e, ok := lookup(name)
+		return ok && e.Dir
+	}
 	content := func(name string) []byte {
 		e, ok := file(name)
 		if !ok || read == nil {
@@ -144,7 +157,7 @@ func (r Rules) Folder(dir string, entries []Entry, read func(name string) ([]byt
 		return data
 	}
 	for key := range repositoryFolders {
-		if _, ok := has[key]; ok {
+		if _, ok := lookup(key); ok {
 			return Repository // a .git folder, or a file pointing to one
 		}
 	}

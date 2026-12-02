@@ -201,3 +201,25 @@ func TestScanEntersNoFolderThatBecameAJunction(t *testing.T) {
 		t.Errorf("files %v, unknown %v", w.out.Files, w.out.Unknown)
 	}
 }
+
+// Found by the review of the writer: a scan that took a file's last hash
+// after asking the file itself (a deep scan) dropped its zone.
+func TestScanKeepsTheZoneOfWhatItDoesNotRead(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	full := put(t, root, "setup.exe", "MZ")
+	if err := os.WriteFile(full+":"+zoneStreamName, []byte("[ZoneTransfer]\r\nZoneId=3\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	age(t, root)
+	first, err := Scanner{Root: root, MaxSize: 1 << 20}.Scan(ctx, Scan{})
+	if err != nil || len(first.Files) != 1 || first.Files[0].Zone != 3 {
+		t.Fatalf("first scan %+v, %v", first.Files, err)
+	}
+	for _, deep := range []bool{false, true} {
+		s, err := Scanner{Root: root, MaxSize: 1 << 20, Deep: deep}.Scan(ctx, first)
+		if err != nil || len(s.Read) != 0 || len(s.Files) != 1 || s.Files[0].Zone != 3 {
+			t.Errorf("deep %v: %+v, read %v, %v", deep, s.Files, s.Read, err)
+		}
+	}
+}
