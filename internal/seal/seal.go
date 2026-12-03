@@ -116,6 +116,17 @@ func additional(context []string) []byte {
 	return append([]byte{version}, bind(parts...)...)
 }
 
+// NameOf returns a name for parts, taken as what use says they are, that is
+// the same for the same parts under the same epoch key and reveals nothing
+// of them to whoever lacks the key: HMAC-SHA256 under a key derived for use,
+// of the parts length-prefixed, in lower-case hex. Names for one use are
+// never names for another, nor Name's.
+func NameOf(key EpochKey, use string, parts ...[]byte) string {
+	mac := hmac.New(sha256.New, key.derive("name/"+use))
+	mac.Write(bind(parts...))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
 // Name returns a name for content that is the same for the same content
 // under the same epoch key and reveals nothing of it to whoever lacks the
 // key: HMAC-SHA256 under a key of its own, in lower-case hex.

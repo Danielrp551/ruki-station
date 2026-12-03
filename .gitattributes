@@ -18,3 +18,7 @@ Makefile    text eol=lf
 *.jpg       binary
 *.gif       binary
 *.ico       binary
+
+# Sealed blobs kept as test vectors: an age header of text, then ciphertext.
+# Taken for text, a line ending turned on checkout would make them unopenable.
+*.age       binary
