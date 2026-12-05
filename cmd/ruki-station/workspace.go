@@ -1,0 +1,334 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/Danielrp551/ruki-station/internal/reconcile"
+	"github.com/Danielrp551/ruki-station/internal/station"
+)
+
+// workspaceUsage is the help for the workspace group (design, step 8).
+const workspaceUsage = `
+The workspace group will keep the files under a root folder, outside git,
+the same on every machine, in a group of its own beside memory's, through a
+remote of its own: another folder, or another prefix of the bucket. Its
+commands are memory's, after "workspace", and a root is named where the
+remote is:
+
+  ruki-station workspace init    --remote <remote> --root <folder>   on the first machine
+  ruki-station workspace request --remote <remote> --root <folder>   on each other machine
+  ruki-station workspace enroll  [<machine> --fingerprint <fingerprint>]
+  ruki-station workspace join    --fingerprint <fingerprint> --group <group code>
+  ruki-station workspace status
+  ruki-station workspace leave   [--remove <machine>]... [--note <text>] [--offline]
+
+Nothing is synchronized yet: synchronizing a workspace comes with a preview
+of what a first synchronization would send, to approve before anything goes.
+The group's formats are not final either: set it up only on a remote that
+can be thrown away, never on a bucket that keeps everything.
+
+A root is a plain folder, in no repository, holding neither this program's
+folder, nor Claude Code's, nor a remote. join takes, beside the fingerprint
+of the machine that enrolled this one, the group code that machine shows:
+the same machines may have other groups, as a test one. A request stays on
+the remote: enroll only the machines you mean to.
+`
+
+func workspaceRun(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 {
+		switch args[0] {
+		case "init":
+			return workspaceInit(args[1:], stdout, stderr)
+		case "request":
+			return workspaceRequest(args[1:], stdout, stderr)
+		case "enroll":
+			return workspaceEnroll(args[1:], stdout, stderr)
+		case "join":
+			return workspaceJoin(args[1:], stdout, stderr)
+		case "status":
+			return workspaceStatus(args[1:], stdout, stderr)
+		case "leave":
+			return workspaceLeave(args[1:], stdout, stderr)
+		}
+	}
+	fmt.Fprint(stderr, workspaceUsage)
+	return 2
+}
+
+// workspaceFail reports err, in the workspace group's words where the error
+// is one the groups share: found by the independent review of step 8b, a
+// workspace command told the person to run memory's leave, init or join.
+func workspaceFail(stderr io.Writer, err error) int {
+	switch {
+	case errors.Is(err, station.ErrNotSetUp):
+		fmt.Fprintln(stderr, "ruki-station: this machine is not in a workspace group: run workspace init on the first machine, workspace request on any other")
+	case errors.Is(err, station.ErrLeaving):
+		fmt.Fprintln(stderr, "ruki-station: a workspace leave stopped midway; run ruki-station workspace leave again to finish it")
+	case errors.Is(err, reconcile.ErrNoState):
+		fmt.Fprintln(stderr, "ruki-station: this machine has not joined its workspace group: ruki-station workspace status says what it waits for")
+	case errors.Is(err, reconcile.ErrNotARemote):
+		fmt.Fprintf(stderr, "ruki-station: %v\n(for the workspace group: ruki-station workspace init there on the first machine)\n", err)
+	default:
+		return fail(stderr, err)
+	}
+	return 1
+}
+
+func workspaceInit(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("workspace init", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	ra := addRemoteFlags(fs)
+	root := fs.String("root", "", "the workspace root, a folder whose files are synchronized")
+	if err := fs.Parse(args); err != nil || *ra.remote == "" || *root == "" || fs.NArg() != 0 {
+		fmt.Fprint(stderr, "usage: ruki-station workspace init "+remoteUsage+" --root <folder>\n")
+		return 2
+	}
+	w, err := ra.where(stderr)
+	if err != nil {
+		return usageFail(stderr, err)
+	}
+	st, err := newStation()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	fp, err := st.InitWorkspace(context.Background(), w, *root)
+	if err != nil {
+		return workspaceFail(stderr, err)
+	}
+	s, err := st.WorkspaceStatus()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	fmt.Fprintf(stdout, "This machine is the first member of the workspace group at %s, for the files under %s.\n", w, s.Root)
+	fmt.Fprintf(stdout, "Fingerprint: %s\nGroup code:  %s\n\n", fp, s.Group)
+	fmt.Fprintf(stdout, "To let another machine in, run on it:\n  ruki-station workspace request %s --root <its workspace root>\n\n", requestArgs(w))
+	fmt.Fprintln(stdout, "Nothing is synchronized yet: that comes with a preview to approve first.")
+	return 0
+}
+
+func workspaceRequest(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("workspace request", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	ra := addRemoteFlags(fs)
+	root := fs.String("root", "", "this machine's workspace root")
+	if err := fs.Parse(args); err != nil || *ra.remote == "" || *root == "" || fs.NArg() != 0 {
+		fmt.Fprint(stderr, "usage: ruki-station workspace request "+remoteUsage+" --root <folder>\n")
+		return 2
+	}
+	w, err := ra.where(stderr)
+	if err != nil {
+		return usageFail(stderr, err)
+	}
+	st, err := newStation()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	id, fp, err := st.RequestWorkspace(context.Background(), w, *root)
+	if err != nil {
+		return workspaceFail(stderr, err)
+	}
+	fmt.Fprintf(stdout, "This machine asks to join the workspace group at %s, for the files under %s.\n", w, *root)
+	fmt.Fprintf(stdout, "Machine:     %s\nFingerprint: %s\n\n", id, fp)
+	fmt.Fprintf(stdout, "On a machine already in, type the fingerprint read on this screen:\n  ruki-station workspace enroll %s --fingerprint %s\n", id, fp)
+	return 0
+}
+
+func workspaceEnroll(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("workspace enroll", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fingerprint := fs.String("fingerprint", "", "the fingerprint shown on the machine asking to join")
+	machine := ""
+	if len(args) > 0 && args[0] != "" && args[0][0] != '-' {
+		machine, args = args[0], args[1:]
+	}
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || (machine == "") != (*fingerprint == "") {
+		fmt.Fprint(stderr, "usage: ruki-station workspace enroll [<machine> --fingerprint <fingerprint>]\n")
+		return 2
+	}
+	st, err := newStation()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	ws := st.Workspace()
+	ctx := context.Background()
+	if machine == "" {
+		asking, err := ws.Requests(ctx)
+		if err != nil {
+			return workspaceFail(stderr, err)
+		}
+		if len(asking) == 0 {
+			fmt.Fprintln(stdout, "No machine is asking to join the workspace group.")
+			return 0
+		}
+		fmt.Fprintln(stdout, "Machines asking to join the workspace group:")
+		for _, id := range asking {
+			fmt.Fprintf(stdout, "  %s\n", id)
+		}
+		fmt.Fprintln(stdout, "\nEnroll one with the fingerprint shown on its own screen, never one read from here:\n  ruki-station workspace enroll <machine> --fingerprint <fingerprint>")
+		fmt.Fprintln(stdout, "A request stays on the remote: one never enrolled is listed here for good.")
+		return 0
+	}
+	fp, err := ws.Enroll(ctx, machine, *fingerprint)
+	if errors.Is(err, reconcile.ErrFingerprint) {
+		fmt.Fprintf(stderr, "ruki-station: %v\n%s", err, fingerprintHint("machine "+machine, "the keys the remote holds for it are"))
+		return 1
+	}
+	if err != nil {
+		return workspaceFail(stderr, err)
+	}
+	s, err := st.WorkspaceStatus()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	fmt.Fprintf(stdout, "Machine %s is enrolled in the workspace group.\n", machine)
+	fmt.Fprintf(stdout, "  Fingerprint of this machine: %s\n  Group code:                  %s\n\n", fp, s.Group)
+	fmt.Fprintf(stdout, "On machine %s, type both as read on this screen, each after its own flag:\n  ruki-station workspace join --fingerprint %s --group %s\n", machine, fp, s.Group)
+	return 0
+}
+
+func workspaceJoin(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("workspace join", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fingerprint := fs.String("fingerprint", "", "the fingerprint shown on the machine that enrolled this one")
+	group := fs.String("group", "", "the group code shown on the machine that enrolled this one")
+	if err := fs.Parse(args); err != nil || *fingerprint == "" || *group == "" || fs.NArg() != 0 {
+		fmt.Fprint(stderr, "usage: ruki-station workspace join --fingerprint <fingerprint> --group <group code>\n")
+		return 2
+	}
+	st, err := newStation()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	err = st.JoinWorkspace(context.Background(), *fingerprint, *group)
+	switch {
+	case errors.Is(err, reconcile.ErrFingerprint):
+		fmt.Fprintf(stderr, "ruki-station: %v\n%s", err, fingerprintHint("the machine that enrolled this one", "the enrollment the remote holds is"))
+		return 1
+	case errors.Is(err, reconcile.ErrGroup):
+		fmt.Fprintf(stderr, "ruki-station: %v\n"+
+			"Read the group code again on the screen of the machine that enrolled this one, and type it as shown there.\n"+
+			"If it was typed as shown, the remote holds that machine's enrollment of this one in another group, as a test one: check the remote named at request.\n", err)
+		return 1
+	case err != nil:
+		return workspaceFail(stderr, err)
+	}
+	fmt.Fprintln(stdout, "This machine has joined the workspace group.\nNothing is synchronized yet: that comes with a preview to approve first.\nSee what this machine knows of the group:\n  ruki-station workspace status")
+	return 0
+}
+
+func workspaceStatus(args []string, stdout, stderr io.Writer) int {
+	if len(args) != 0 {
+		fmt.Fprint(stderr, "usage: ruki-station workspace status\n")
+		return 2
+	}
+	st, err := newStation()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	s, err := st.WorkspaceStatus()
+	if err != nil {
+		return workspaceFail(stderr, err)
+	}
+	fmt.Fprintf(stdout, "Machine:     %s\nFingerprint: %s\nRemote:      %s\nRoot:        %s\n", s.Machine, s.Fingerprint, s.Remote, s.Root)
+	if s.Asked {
+		fmt.Fprintln(stdout, "\nThis machine has asked to join the workspace group: a member enrolls it, then it joins here with what that member shows.")
+		return 0
+	}
+	fmt.Fprintf(stdout, "Group code:  %s\nEpoch:       %d\n", s.Group, s.Epoch)
+	fmt.Fprintln(stdout, "Members:")
+	for _, m := range s.Members {
+		fmt.Fprintln(stdout, memberLine(m))
+	}
+	fmt.Fprintf(stdout, "Files: %d. Versions: %d, %d waiting for a parent.\n", s.Files, s.Versions, s.Waiting)
+	if len(s.Unmerged) > 0 {
+		fmt.Fprintf(stdout, "Changed apart on two machines (%d):\n", len(s.Unmerged))
+		for _, p := range s.Unmerged {
+			fmt.Fprintf(stdout, "  %s\n", p)
+		}
+	}
+	if s.Unread > 0 {
+		fmt.Fprintf(stdout, "The last %d bytes of this machine's state could not be read: a cycle was writing them, or they are damaged. Run status again.\n", s.Unread)
+	}
+	return 0
+}
+
+func workspaceLeave(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("workspace leave", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var removed machinesFlag
+	fs.Var(&removed, "remove", "a machine to take away, by its id (once for each)")
+	note := fs.String("note", "", "one line for the machines that stay, as why")
+	offline := fs.Bool("offline", false, "leave a remote out of reach for good, telling nobody")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
+		fmt.Fprint(stderr, "usage: ruki-station workspace leave [--remove <machine>]... [--note <text>] [--offline]\n")
+		return 2
+	}
+	st, err := newStation()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	ws := st.Workspace()
+	name := ws.RemoteName()
+	taken, kept, err := ws.Leave(context.Background(), removed, *note, *offline)
+	if err != nil {
+		return workspaceFail(stderr, err)
+	}
+	if name == "" {
+		name = "it was set up for"
+	}
+	fmt.Fprintf(stdout, "This machine left the workspace group at %s: it reads and writes nothing more there.\n", name)
+	fmt.Fprintf(stdout, "The group's record, this machine's state for it and its root are kept in %s; the workspace's files are left as they are.\n", kept)
+	fmt.Fprint(stdout, takenAway(removed, taken))
+	fmt.Fprint(stdout, alsoIn(st, "memory", "ruki-station leave", taken))
+	fmt.Fprint(stdout, "\nStart a new workspace group here:\n  ruki-station workspace init --remote <new remote> --root <folder>\nor join one another machine started:\n  ruki-station workspace request --remote <that remote> --root <folder>\n")
+	switch {
+	case len(taken) > 0:
+		fmt.Fprint(stdout, "Each machine that stays stops synchronizing where this one left, and says why; on each: ruki-station workspace leave, then request the new remote.\n")
+	case !*offline:
+		fmt.Fprint(stdout, "The other machines go on there with each other, told this one left; the last of them stops. Move each when it suits you: ruki-station workspace leave, then request the new remote.\n")
+	}
+	return 0
+}
+
+// alsoIn says, of the machines a leave took away from one group, which the
+// other group, other (memory's station or the workspace's), still lists,
+// and how to take them away there too: both groups share each machine's
+// identity (design, step 8, revision item 8).
+//
+// One leave takes them all away: found by the independent review of step
+// 8b, a line for each left the group at the first, and the second was
+// refused. A group whose state cannot be read now is said so, not taken for
+// one without them.
+func alsoIn(other station.Station, name, leave string, taken []string) string {
+	var still, unknown []string
+	var why error
+	for _, m := range taken {
+		switch has, err := other.Lists(m); {
+		case err != nil:
+			unknown, why = append(unknown, m), err
+		case has:
+			still = append(still, m)
+		}
+	}
+	var b strings.Builder
+	if len(still) > 0 {
+		fmt.Fprintf(&b, "The %s group still has %s as a member: take it away there too, from a machine that stays:\n ", name, strings.Join(still, ", "))
+		b.WriteString(" " + leave)
+		for _, m := range still {
+			b.WriteString(" --remove " + m)
+		}
+		b.WriteString("\n")
+	}
+	if len(unknown) > 0 {
+		fmt.Fprintf(&b, "Whether the %s group still has %s could not be told now (%v): its status says.\n", name, strings.Join(unknown, ", "), why)
+	}
+	if b.Len() > 0 {
+		b.WriteString("Deleting a machine's access key on the bucket cuts it from both groups at once.\n")
+	}
+	return b.String()
+}

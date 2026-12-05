@@ -123,10 +123,10 @@ func (s Scanner) Scan(ctx context.Context, last Scan) (Scan, error) {
 	if s.MaxSize <= 0 {
 		return Scan{}, errors.New("workspace: no largest file size to keep")
 	}
-	if info, err := os.Lstat(s.Root); err != nil {
-		return Scan{}, fmt.Errorf("workspace: %w", err)
-	} else if !info.IsDir() {
-		return Scan{}, fmt.Errorf("workspace: the root %s is not a folder", s.Root)
+	// The root and every folder above it, each scan: a folder above it may
+	// have become a repository since the last (design, step 8, revision 3).
+	if err := CheckRoot(s.Root); err != nil {
+		return Scan{}, err
 	}
 	known := make(map[string]File, len(last.Files))
 	for _, f := range last.Files {

@@ -37,6 +37,9 @@ const (
 	MachineOwn
 	// Ignored is left out by a rule of the ignore file.
 	Ignored
+	// Remote is a remote's folder, which a folder remote, or a server's,
+	// keeps: its objects are encrypted, and synchronized already.
+	Remote
 )
 
 func (r Reason) String() string {
@@ -55,6 +58,8 @@ func (r Reason) String() string {
 		return "this machine's own"
 	case Ignored:
 		return "ignored by " + IgnoreFile
+	case Remote:
+		return "a remote's folder, which synchronization keeps"
 	}
 	return fmt.Sprintf("Reason(%d)", int(r))
 }
@@ -91,7 +96,11 @@ var secretFolders = names("secret", "secrets", ".secrets", "secreto", "secretos"
 // machineFolders hold a machine's own state: .claude is Claude Code's, with
 // settings, locks and scheduled tasks of this machine; the others are
 // editors' and tools' state of this machine.
-var machineFolders = names(".claude", ".vs", ".idea", ".history", ".rproj.user", ".databricks", ".playwright-mcp")
+var machineFolders = names(".claude", ".vs", ".idea", ".history", ".rproj.user", ".databricks", ".playwright-mcp",
+	// The system's own, at a volume's root or a mount's: a recycle bin and
+	// trashes, with what the person deleted, and the volume's indexes.
+	// Found by the independent review of step 8b.
+	"$recycle.bin", "system volume information", ".trashes", ".trash", ".fseventsd", ".spotlight-v100")
 
 // cacheDirTag is how a CACHEDIR.TAG file starts, by its specification
 // (https://bford.info/cachedir/): the cache it marks may be thrown away.
@@ -108,7 +117,7 @@ func folderName(name string) Reason {
 		return Derived
 	case secretFolders[key]:
 		return Secret
-	case machineFolders[key]:
+	case machineFolders[key], strings.HasPrefix(key, Fold(".Trash-")):
 		return MachineOwn
 	}
 	return Kept
@@ -163,6 +172,12 @@ func (r Rules) folder(dir string, lookup func(name string) (Entry, bool), read f
 	}
 	if _, ok := file("HEAD"); ok && folder("objects") && folder("refs") {
 		return Repository // a bare repository
+	}
+	// A remote: its format mark beside its logs. Found by the independent
+	// review of step 8's design: a root holding the folder a server keeps
+	// would publish the remote's objects as files.
+	if folder("logs") && bytes.HasPrefix(content("format"), []byte(`{"format":`)) {
+		return Remote
 	}
 	switch {
 	case func() bool { _, ok := file("pyvenv.cfg"); return ok }(), folder("conda-meta"):

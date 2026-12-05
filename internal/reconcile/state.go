@@ -109,7 +109,11 @@ const (
 var machineName = regexp.MustCompile(machineForm)
 
 // errNoState reports a state folder no machine has set up for a remote.
-var errNoState = errors.New("reconcile: this machine has not joined the remote: run init or join first")
+var errNoState = ErrNoState
+
+// ErrNoState reports a machine that has no state for its remote: it has
+// not made it nor joined it.
+var ErrNoState = errors.New("reconcile: this machine has not joined the remote: run init or join first")
 
 func loadState(dir, machine string) (*state, error) {
 	data, err := atomicfile.ReadFile(filepath.Join(dir, stateFile))

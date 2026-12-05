@@ -55,7 +55,7 @@ func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprint(stderr, usage+syncUsage+serveUsage)
+		fmt.Fprint(stderr, usage+syncUsage+workspaceUsage+serveUsage)
 		return 2
 	}
 	switch args[0] {
@@ -78,6 +78,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return syncStatus(args[1:], stdout, stderr)
 	case "serve":
 		return serveRun(args[1:], stdout, stderr)
+	case "workspace":
+		return workspaceRun(args[1:], stdout, stderr)
 	case "migrate":
 		if len(args) > 1 {
 			switch args[1] {
@@ -94,7 +96,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			}
 		}
 	}
-	fmt.Fprint(stderr, usage+syncUsage+serveUsage)
+	fmt.Fprint(stderr, usage+syncUsage+workspaceUsage+serveUsage)
 	return 2
 }
 

@@ -69,10 +69,10 @@ func (s Station) Leave(ctx context.Context, removed []string, note string, offli
 	case !offline && joined:
 		m, err := s.machine(id)
 		if err != nil {
-			return nil, "", leaveFailed(err)
+			return nil, "", s.leaveFailed(err)
 		}
 		if taken, err = leavePatiently(ctx, m, removed, note); err != nil {
-			return nil, "", leaveFailed(err)
+			return nil, "", s.leaveFailed(err)
 		}
 	case len(removed) > 0:
 		return nil, "", errors.New("station: this machine never joined its remote, so it takes no machine away there")
@@ -112,11 +112,24 @@ func leavePatiently(ctx context.Context, m reconcile.Machine, removed []string, 
 // review: every failure was told to leave offline, a leave refused for a
 // name typed wrong or a cycle running meanwhile too, and leaving offline
 // tells the machines that stay nothing.
-func leaveFailed(err error) error {
+//
+// The command named is the group's own: found by the independent review of
+// step 8b, a workspace leave told the person to run memory's, which left
+// memory's group.
+func (s Station) leaveFailed(err error) error {
 	if errors.Is(err, reconcile.ErrBadLeave) || errors.Is(err, reconcile.ErrLeft) || errors.Is(err, lockfile.ErrHeld) {
 		return err
 	}
-	return fmt.Errorf("%w (when the remote is out of reach for good, leave --offline, which tells nobody)", err)
+	return fmt.Errorf("%w (when the remote is out of reach for good, %s --offline, which tells nobody)", err, s.command("leave"))
+}
+
+// command names a command of this station's group as a person types it:
+// ruki-station leave, or ruki-station workspace leave.
+func (s Station) command(v string) string {
+	if s.group == workspaceGroup {
+		return "ruki-station workspace " + v
+	}
+	return "ruki-station " + v
 }
 
 // RemoteName names the remote this machine synchronizes through, or is ""
@@ -172,9 +185,14 @@ func (s Station) newLeaving(taken []string) (leaving, error) {
 	return mark, nil
 }
 
-// leftParts are what a leave moves aside, the state first.
+// leftParts are what a leave moves aside, the state first; for the
+// workspace group, its root too.
 func (s Station) leftParts() []string {
-	return []string{s.stateDir(), s.configPath(), s.secretPath()}
+	parts := []string{s.stateDir(), s.configPath(), s.secretPath()}
+	if s.group == workspaceGroup {
+		parts = append(parts, s.rootPath())
+	}
+	return parts
 }
 
 // moveAside moves what is left of the record of the remote, its secret and
@@ -192,7 +210,7 @@ func (s Station) moveAside(mark leaving) (string, error) {
 			return mark.Dir, fmt.Errorf("station: both %s and %s are there; look at them before leaving again", p, to)
 		}
 		if err := renamePatiently(p, to); err != nil {
-			return mark.Dir, fmt.Errorf("station: moving %s aside: %w; run leave again", p, err)
+			return mark.Dir, fmt.Errorf("station: moving %s aside: %w; run %s again", p, err, s.command("leave"))
 		}
 	}
 	if err := os.Remove(s.leavingPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {

@@ -8,6 +8,12 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- The workspace group, set up beside memory's: `workspace init`, `request`,
+  `enroll`, `join` (with the group's code), `status` (read without the lock)
+  and `leave`, each with its own remote, state, lock and root; nothing in it
+  is synchronised yet. Its remote is marked so that no older version takes it
+  for memory's, its membership records name their group, and a root is judged
+  with every folder above it.
 - Synchronisation of Claude Code's auto memory between machines through a
   folder remote: `init`, `request`, `enroll`, `join`, `sync` (with
   `--dry-run` and `--every`) and `status`. Content and records are encrypted

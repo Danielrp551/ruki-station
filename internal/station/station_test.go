@@ -220,7 +220,7 @@ func TestTheRemoteIsRecordedBeforeTheCommandRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	recorded := ""
-	err = s.useRemote(ctx, id, Folder(folder), nil, func(reconcile.Machine) error {
+	err = s.useRemote(ctx, id, Folder(folder), "", nil, func(reconcile.Machine) error {
 		c, _ := s.recorded()
 		recorded = c.Folder
 		return nil
@@ -705,7 +705,7 @@ func TestAStateIsUsedOnlyWithItsRemote(t *testing.T) {
 		t.Fatal(err)
 	}
 	failed := errors.New("failed")
-	if err := laptop.useRemote(ctx, id, Folder(remote), nil, func(reconcile.Machine) error { return failed }); !errors.Is(err, failed) {
+	if err := laptop.useRemote(ctx, id, Folder(remote), "", nil, func(reconcile.Machine) error { return failed }); !errors.Is(err, failed) {
 		t.Fatalf("useRemote = %v", err)
 	}
 	if got, err := laptop.recorded(); err != nil || got.Folder != filepath.Clean(remote) {

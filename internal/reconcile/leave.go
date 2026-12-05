@@ -130,7 +130,7 @@ func (s *session) takenBy(machine string) []string {
 func (s *session) abandoned() error {
 	me := s.m.Identity.Machine
 	if _, ok := s.state.Left[me]; ok {
-		return fmt.Errorf("%w: this machine left it; run leave again to finish leaving, then init a new remote or request one", ErrLeft)
+		return fmt.Errorf("%w: this machine left it; run %s again to finish leaving, then %s a new remote or %s one", ErrLeft, verb(s.m.Class, "leave"), verb(s.m.Class, "init"), verb(s.m.Class, "request"))
 	}
 	if by := s.takenBy(me); len(by) > 0 {
 		return fmt.Errorf("%w: machine %s left it and took this machine away", ErrLeft, strings.Join(by, ", "))
@@ -142,10 +142,10 @@ func (s *session) abandoned() error {
 		}
 	}
 	if len(taking) > 0 {
-		return fmt.Errorf("%w: %s; a machine taken away may still write here, so this machine synchronizes no more through it: move it too (ruki-station leave, then request the remote the machines you trust use now)", ErrLeft, strings.Join(taking, "; "))
+		return fmt.Errorf("%w: %s; a machine taken away may still write here, so this machine synchronizes no more through it: move it too (ruki-station %s, then %s the remote the machines you trust use now)", ErrLeft, strings.Join(taking, "; "), verb(s.m.Class, "leave"), verb(s.m.Class, "request"))
 	}
 	if s.othersLeft() {
-		return fmt.Errorf("%w: every other machine left it, so nobody reads what this one publishes: move it too (ruki-station leave, then request the remote they use now)", ErrLeft)
+		return fmt.Errorf("%w: every other machine left it, so nobody reads what this one publishes: move it too (ruki-station %s, then %s the remote they use now)", ErrLeft, verb(s.m.Class, "leave"), verb(s.m.Class, "request"))
 	}
 	return nil
 }
@@ -183,13 +183,24 @@ func (s *session) othersLeft() bool {
 	return others > 0 && gone == others
 }
 
+// verb names a command of class c's group as a person types it after
+// ruki-station: memory's as they always were, the workspace's after
+// "workspace". Found by the independent review of step 8b: a workspace
+// machine was told to run memory's leave, which left memory's group.
+func verb(c ledger.Class, v string) string {
+	if c == ledger.Workspace {
+		return "workspace " + v
+	}
+	return v
+}
+
 // departures returns a note for each member that left taking nobody away,
 // while the others still synchronize here.
 func (s *session) departures() []string {
 	var out []string
 	for _, machine := range slices.Sorted(maps.Keys(s.state.Left)) {
 		if d := s.state.Left[machine]; len(d.Removed) == 0 && machine != s.m.Identity.Machine {
-			out = append(out, "machine "+machine+" left this remote for another"+d.noted()+"; move this machine too when it suits you: ruki-station leave, then request that remote")
+			out = append(out, "machine "+machine+" left this remote for another"+d.noted()+"; move this machine too when it suits you: ruki-station "+verb(s.m.Class, "leave")+", then "+verb(s.m.Class, "request")+" that remote")
 		}
 	}
 	return out

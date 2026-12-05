@@ -14,7 +14,6 @@ import (
 
 	"github.com/Danielrp551/ruki-station/internal/atomicfile"
 	"github.com/Danielrp551/ruki-station/internal/identity"
-	"github.com/Danielrp551/ruki-station/internal/ledger"
 	"github.com/Danielrp551/ruki-station/internal/memory"
 	"github.com/Danielrp551/ruki-station/internal/reconcile"
 	"github.com/Danielrp551/ruki-station/internal/remote"
@@ -26,13 +25,21 @@ type Station struct {
 	Home string
 	// UserHome is the folder Claude Code's profiles are in.
 	UserHome string
+	// group is the group of files this station is for: memory, the zero
+	// value, or the workspace (Workspace).
+	group group
 }
 
 func (s Station) identityPath() string { return filepath.Join(s.Home, "identity.json") }
-func (s Station) syncDir() string      { return filepath.Join(s.Home, "sync") }
-func (s Station) configPath() string   { return filepath.Join(s.syncDir(), "remote.json") }
-func (s Station) secretPath() string   { return filepath.Join(s.syncDir(), "remote-secret.json") }
-func (s Station) stateDir() string     { return filepath.Join(s.syncDir(), "state") }
+func (s Station) syncDir() string {
+	if s.group == workspaceGroup {
+		return filepath.Join(s.Home, "workspace")
+	}
+	return filepath.Join(s.Home, "sync")
+}
+func (s Station) configPath() string { return filepath.Join(s.syncDir(), "remote.json") }
+func (s Station) secretPath() string { return filepath.Join(s.syncDir(), "remote-secret.json") }
+func (s Station) stateDir() string   { return filepath.Join(s.syncDir(), "state") }
 
 // The versions of remote.json: a folder is written as it always was, so a
 // machine can go back to a version that knows folders only; a bucket is
@@ -179,7 +186,10 @@ func (s Station) open(c config, secret string) (remote.Remote, error) {
 // not this machine's remote before is not kept. It is recorded before do
 // runs, so a command stopped midway is finished by running it again. A
 // bucket's secret, given again, replaces the one kept.
-func (s Station) useRemote(ctx context.Context, id *identity.Identity, w Where, check func(context.Context, remote.Remote) error, do func(reconcile.Machine) error) error {
+//
+// root is the workspace root, for the workspace group alone: kept beside the
+// record of the remote, and taken back with it.
+func (s Station) useRemote(ctx context.Context, id *identity.Identity, w Where, root string, check func(context.Context, remote.Remote) error, do func(reconcile.Machine) error) error {
 	want, err := w.config()
 	if err != nil {
 		return err
@@ -189,9 +199,37 @@ func (s Station) useRemote(ctx context.Context, id *identity.Identity, w Where, 
 	case err == nil && current.same(want):
 		kept = true
 	case err == nil:
-		return fmt.Errorf("station: this machine already synchronizes through %s", current.where())
+		return fmt.Errorf("station: this machine already synchronizes its %s through %s", s.groupName(), current.where())
 	case !errors.Is(err, ErrNotSetUp):
 		return err
+	}
+	// Two groups never share a remote (design, step 8, item 4): the other
+	// group's records would be read as this one's, or a request left where
+	// nobody reads it, in a bucket that never deletes.
+	// The class in the remote's mark is what refuses another group's remote
+	// wherever it is reached from; this catches a remote named twice by
+	// mistake before anything is asked of it (revision item 6).
+	switch other, err := s.other().recorded(); {
+	case err == nil && want.sharesRemote(other):
+		return fmt.Errorf("station: %s and the %s group's remote %s are one, or one holds the other: each group needs a remote of its own", w, s.other().groupName(), other.where())
+	case errors.Is(err, ErrLeaving):
+		return fmt.Errorf("station: the %s group's leave stopped midway; run it again to finish it first", s.other().groupName())
+	case err != nil && !errors.Is(err, ErrNotSetUp):
+		return err
+	}
+	if want.Folder != "" {
+		if recorded, err := s.Root(); err == nil && s.group == memoryGroup && overlaps(want.Folder, recorded) {
+			return fmt.Errorf("station: %s and the workspace root %s hold one another: a remote is never in the files synchronized", w, recorded)
+		}
+	}
+	if s.group == workspaceGroup {
+		// The root may be named anew until this machine has a state for
+		// the group; then it is the group's (revision item 5).
+		if recorded, err := s.Root(); err == nil && recorded != root && reconcile.Joined(s.stateDir()) {
+			return fmt.Errorf("station: this machine's workspace root is %s, not %s; to change it, leave the workspace group and set it up again", recorded, root)
+		}
+	} else if root != "" {
+		return errors.New("station: only the workspace group has a root")
 	}
 	secret := w.secretGiven()
 	if want.S3 != nil && secret == "" && !kept {
@@ -206,7 +244,7 @@ func (s Station) useRemote(ctx context.Context, id *identity.Identity, w Where, 
 			return err
 		}
 	}
-	m := reconcile.Machine{Remote: r, Identity: id, State: s.stateDir()}
+	m := reconcile.Machine{Remote: r, Identity: id, State: s.stateDir(), Class: s.class()}
 	// Suspected by the second independent review: with the record of the
 	// remote lost and the state kept, another remote would be recorded, and
 	// one remote's state used with another. Only the remote the state is of
@@ -219,6 +257,31 @@ func (s Station) useRemote(ctx context.Context, id *identity.Identity, w Where, 
 	if err := os.MkdirAll(s.syncDir(), 0o700); err != nil {
 		return fmt.Errorf("station: %w", err)
 	}
+	err = s.record(want, secret, root, kept)
+	if err == nil {
+		err = do(m)
+	}
+	// What was recorded of a remote not this machine's before is taken
+	// back whatever failed after the first of it was written: found by the
+	// independent review of step 8b, a root that could not be written left
+	// the remote recorded, and every other remote refused. A state made
+	// meanwhile, as by another init through the same remote that won the
+	// race, keeps the record: the machine is set up.
+	if err != nil && !kept && !reconcile.Joined(s.stateDir()) {
+		undo := []error{err}
+		for _, path := range []string{s.configPath(), s.secretPath(), s.rootPath()} {
+			if rmErr := os.Remove(path); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {
+				undo = append(undo, fmt.Errorf("station: %s was not taken back: %w", path, rmErr))
+			}
+		}
+		return errors.Join(undo...)
+	}
+	return err
+}
+
+// record keeps a bucket's secret when given, the record of the remote when
+// it was not this machine's, and the workspace's root.
+func (s Station) record(want config, secret, root string, kept bool) error {
 	if want.S3 != nil && secret != "" {
 		if err := identity.SaveSecret(s.secretPath(), secretPurpose, []byte(secret)); err != nil {
 			return err
@@ -233,19 +296,16 @@ func (s Station) useRemote(ctx context.Context, id *identity.Identity, w Where, 
 			return err
 		}
 	}
-	err = do(m)
-	// A state made meanwhile, as by another init through the same remote
-	// that won the race, keeps the record: the machine is set up.
-	if err != nil && !kept && !reconcile.Joined(s.stateDir()) {
-		undo := []error{err}
-		for _, path := range []string{s.configPath(), s.secretPath()} {
-			if rmErr := os.Remove(path); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {
-				undo = append(undo, fmt.Errorf("station: %s was not taken back: %w", path, rmErr))
-			}
+	if s.group == workspaceGroup {
+		data, err := json.MarshalIndent(rootRecord{Format: rootFormat, Root: root}, "", "  ")
+		if err != nil {
+			return fmt.Errorf("station: %w", err)
 		}
-		return errors.Join(undo...)
+		if err := atomicfile.Replace(s.rootPath(), append(data, '\n')); err != nil {
+			return err
+		}
 	}
-	return err
+	return nil
 }
 
 // machine returns this machine as reconcile sees it.
@@ -258,17 +318,24 @@ func (s Station) machine(id *identity.Identity) (reconcile.Machine, error) {
 	if err != nil {
 		return reconcile.Machine{}, err
 	}
-	return reconcile.Machine{Remote: r, Identity: id, State: s.stateDir()}, nil
+	return reconcile.Machine{Remote: r, Identity: id, State: s.stateDir(), Class: s.class()}, nil
 }
 
 // Init makes w a remote, with this machine as its first member, and
 // returns this machine's fingerprint.
 func (s Station) Init(ctx context.Context, w Where) (string, error) {
+	return s.initGroup(ctx, w, "")
+}
+
+func (s Station) initGroup(ctx context.Context, w Where, root string) (string, error) {
+	if (s.group == workspaceGroup) != (root != "") {
+		return "", errors.New("station: a workspace group is set up with its root, and only it")
+	}
 	id, err := s.identity(true)
 	if err != nil {
 		return "", err
 	}
-	if err := s.useRemote(ctx, id, w, nil, func(m reconcile.Machine) error { return reconcile.Init(ctx, m) }); err != nil {
+	if err := s.useRemote(ctx, id, w, root, nil, func(m reconcile.Machine) error { return reconcile.Init(ctx, m) }); err != nil {
 		return "", err
 	}
 	return id.Public().Fingerprint(), nil
@@ -277,13 +344,20 @@ func (s Station) Init(ctx context.Context, w Where) (string, error) {
 // Request asks to let this machine into the remote w, and returns its id
 // and fingerprint, for the person to read here and type on a member.
 func (s Station) Request(ctx context.Context, w Where) (machine, fingerprint string, err error) {
+	return s.requestGroup(ctx, w, "")
+}
+
+func (s Station) requestGroup(ctx context.Context, w Where, root string) (machine, fingerprint string, err error) {
+	if (s.group == workspaceGroup) != (root != "") {
+		return "", "", errors.New("station: a workspace group is joined with its root, and only it")
+	}
 	id, err := s.identity(true)
 	if err != nil {
 		return "", "", err
 	}
 	var fp string
-	check := func(ctx context.Context, r remote.Remote) error { return reconcile.CheckMade(ctx, r, ledger.Memory) }
-	err = s.useRemote(ctx, id, w, check, func(m reconcile.Machine) error {
+	check := func(ctx context.Context, r remote.Remote) error { return reconcile.CheckMade(ctx, r, s.class()) }
+	err = s.useRemote(ctx, id, w, root, check, func(m reconcile.Machine) error {
 		fp, err = reconcile.Request(ctx, m)
 		return err
 	})
@@ -319,6 +393,9 @@ func (s Station) Enroll(ctx context.Context, machine, fingerprint string) (strin
 // Join finishes letting this machine in, once enrolled by the machine whose
 // fingerprint is given.
 func (s Station) Join(ctx context.Context, fingerprint string) error {
+	if s.group == workspaceGroup {
+		return errors.New("station: a workspace group is joined with its group code")
+	}
 	id, err := s.identity(false)
 	if err != nil {
 		return err
@@ -341,6 +418,9 @@ func (s Station) member() (reconcile.Machine, error) {
 
 // Sync runs one cycle over Claude Code's memory, or only previews it.
 func (s Station) Sync(ctx context.Context, p Policy, preview bool) (reconcile.Report, error) {
+	if s.group != memoryGroup {
+		return reconcile.Report{}, errors.New("station: this synchronizes memory, not the workspace")
+	}
 	m, err := s.member()
 	if err != nil {
 		return reconcile.Report{}, err

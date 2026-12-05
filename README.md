@@ -259,6 +259,32 @@ deleted meanwhile comes back: nothing is lost. An older version of this
 program stops at a leave record, saying it was written by a newer version:
 update every machine before one leaves.
 
+### The workspace group (being built)
+
+The files under a root folder, outside git repositories, are to be kept the
+same in a second group beside memory's, with a remote of its own: another
+folder, or another prefix of the bucket. Its group can be set up already,
+with memory's verbs after `workspace` and the root named with the remote:
+
+```
+ruki-station workspace init    --remote <remote> --root <folder>
+ruki-station workspace request --remote <remote> --root <folder>
+ruki-station workspace enroll  [<machine> --fingerprint <fingerprint>]
+ruki-station workspace join    --fingerprint <fingerprint> --group <group code>
+ruki-station workspace status
+ruki-station workspace leave   [--remove <machine>]... [--note <text>] [--offline]
+```
+
+Nothing in it is synchronised yet: that comes with a preview of what a first
+synchronisation would send, to approve before anything goes. Its formats are
+not final either, so set it up only on a remote that can be thrown away. A
+root is a plain folder in no repository, holding neither this program's
+folder, nor Claude Code's, nor a remote. `join` takes the group code the
+enrolling machine shows beside its fingerprint: the same machines may have
+other groups, such as a test one, and the code tells them apart. Each group
+has its own lock, so memory's cycle never waits for the workspace's; a leave
+that takes a machine away from one group says whether the other still has it.
+
 ## Install
 
 With Go 1.26 or later:
