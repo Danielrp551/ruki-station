@@ -189,7 +189,7 @@ func (s *S3) Get(ctx context.Context, name string, limit int64) ([]byte, error) 
 	}
 	var data []byte
 	err := s.do(ctx, "get", http.MethodGet, s.prefix+name, nil,
-		[]header{{"range", "bytes=0-" + strconv.FormatInt(limit, 10)}}, nil,
+		[]header{{"range", "bytes=0-" + strconv.FormatInt(limit, 10)}}, payload{},
 		func(r *http.Response) error {
 			var err error
 			data, err = readObject(r, name, limit)
@@ -203,43 +203,56 @@ func (s *S3) Get(ctx context.Context, name string, limit int64) ([]byte, error) 
 // found by the independent review, a body cut short with neither was taken
 // for the whole object.
 func readObject(r *http.Response, name string, limit int64) ([]byte, error) {
+	want, err := objectLength(r, name, limit)
+	switch {
+	case err != nil:
+		return nil, err
+	case r.StatusCode == http.StatusRequestedRangeNotSatisfiable:
+		return []byte{}, nil
+	}
+	return readBody(r, name, limit, want)
+}
+
+// objectLength checks the answer to a ranged get of at most limit+1 bytes
+// and returns how many bytes of the object its body holds, all of them.
+func objectLength(r *http.Response, name string, limit int64) (int64, error) {
 	switch r.StatusCode {
 	case http.StatusPartialContent:
 		end, total, ok := contentRange(r.Header.Get("Content-Range"))
 		switch {
 		case !ok || end < 0:
-			return nil, fmt.Errorf("remote: get %s: a part sent with no range it is of (%q)", name, r.Header.Get("Content-Range"))
+			return 0, fmt.Errorf("remote: get %s: a part sent with no range it is of (%q)", name, r.Header.Get("Content-Range"))
 		case total > limit:
-			return nil, fmt.Errorf("%w: %s holds %d bytes, more than %d", ErrTooLarge, name, total, limit)
+			return 0, fmt.Errorf("%w: %s holds %d bytes, more than %d", ErrTooLarge, name, total, limit)
 		case total >= 0 && end != total-1:
 			// All of it was asked for, and it fits: a part that ends before
 			// the object does is not it.
-			return nil, retry(fmt.Errorf("remote: get %s: bytes 0-%d sent of an object of %d", name, end, total))
+			return 0, retry(fmt.Errorf("remote: get %s: bytes 0-%d sent of an object of %d", name, end, total))
 		}
-		return readBody(r, name, limit, end+1)
+		return end + 1, nil
 	case http.StatusOK:
 		// A service that ignores the range sends the whole object.
 		switch {
 		case r.ContentLength < 0:
-			return nil, fmt.Errorf("remote: get %s: the object was sent with no length, so a part of it could not be told from all of it", name)
+			return 0, fmt.Errorf("remote: get %s: the object was sent with no length, so a part of it could not be told from all of it", name)
 		case r.ContentLength > limit:
-			return nil, fmt.Errorf("%w: %s holds %d bytes, more than %d", ErrTooLarge, name, r.ContentLength, limit)
+			return 0, fmt.Errorf("%w: %s holds %d bytes, more than %d", ErrTooLarge, name, r.ContentLength, limit)
 		}
-		return readBody(r, name, limit, r.ContentLength)
+		return r.ContentLength, nil
 	case http.StatusRequestedRangeNotSatisfiable:
 		// Not even byte 0 is there: the object is, and it is empty. A range
 		// from 0 is unsatisfiable for an empty object only (RFC 9110, 15.5.17).
 		if _, total, ok := contentRange(r.Header.Get("Content-Range")); !ok || total == 0 {
-			return []byte{}, nil
+			return 0, nil
 		}
 	}
-	return nil, answerError("get", name, r)
+	return 0, answerError("get", name, r)
 }
 
 // readBody reads all of a body, which must hold no more than limit bytes
 // and exactly want.
 func readBody(r *http.Response, name string, limit, want int64) ([]byte, error) {
-	data, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+	data, err := io.ReadAll(io.LimitReader(r.Body, past(limit)))
 	switch {
 	case err != nil:
 		return nil, retry(fmt.Errorf("remote: reading %s: %w", name, err))
@@ -294,8 +307,13 @@ func (s *S3) Put(ctx context.Context, name string, data []byte) error {
 	if err := CheckName(name); err != nil {
 		return err
 	}
+	return s.put(ctx, name, bytesPayload(data))
+}
+
+// put stores body under name if no object has the name yet.
+func (s *S3) put(ctx context.Context, name string, body payload) error {
 	return s.do(ctx, "put", http.MethodPut, s.prefix+name, nil,
-		[]header{{"if-none-match", "*"}}, data,
+		[]header{{"if-none-match", "*"}}, body,
 		func(r *http.Response) error {
 			switch r.StatusCode {
 			case http.StatusOK:
@@ -305,8 +323,11 @@ func (s *S3) Put(ctx context.Context, name string, data []byte) error {
 			}
 			err := answerError("put", name, r)
 			var a *answer
-			if errors.As(err, &a) && a.status == http.StatusConflict && a.code == "ObjectLockedByBucketPolicy" {
+			switch {
+			case errors.As(err, &a) && a.status == http.StatusConflict && a.code == "ObjectLockedByBucketPolicy":
 				return fmt.Errorf("remote: storing %s: it is taken and locked: %w", name, fs.ErrExist)
+			case errors.As(err, &a) && a.code == "XAmzContentSHA256Mismatch":
+				return fmt.Errorf("%w: %w", ErrSum, err)
 			}
 			return err
 		})
@@ -419,7 +440,7 @@ func (s *S3) pages(ctx context.Context, prefix, delimiter string, take func(list
 			params = append(params, param{"continuation-token", token})
 		}
 		var page listPage
-		err := s.do(ctx, "list", http.MethodGet, "", params, nil, nil, func(r *http.Response) error {
+		err := s.do(ctx, "list", http.MethodGet, "", params, nil, payload{}, func(r *http.Response) error {
 			if r.StatusCode != http.StatusOK {
 				return answerError("list", prefix, r)
 			}
@@ -467,12 +488,32 @@ func (r retryable) Unwrap() error { return r.err }
 
 func retry(err error) error { return retryable{err} }
 
+// payload is a request's body: the n bytes r holds from its start, whose
+// SHA-256 is hash, in hex. Read again for every try, never held.
+type payload struct {
+	r    io.ReaderAt
+	n    int64
+	hash string
+}
+
+// emptyHash is the SHA-256 of no bytes, in hex: a request without a body
+// signs it.
+var emptyHash = func() string {
+	sum := sha256.Sum256(nil)
+	return hex.EncodeToString(sum[:])
+}()
+
+func bytesPayload(b []byte) payload {
+	sum := sha256.Sum256(b)
+	return payload{r: bytes.NewReader(b), n: int64(len(b)), hash: hex.EncodeToString(sum[:])}
+}
+
 // errStalled reports an attempt cut because no byte moved for too long.
 var errStalled = errors.New("remote: the connection moved no byte for too long")
 
 // do sends a signed request, up to attempts times while it fails in a way
 // a later try may not, and hands the answer to handle, which reads it.
-func (s *S3) do(ctx context.Context, op, method, key string, params []param, extra []header, body []byte, handle func(*http.Response) error) error {
+func (s *S3) do(ctx context.Context, op, method, key string, params []param, extra []header, body payload, handle func(*http.Response) error) error {
 	var last error
 	for try := range attempts {
 		if try > 0 {
@@ -516,7 +557,7 @@ type progressBody struct {
 }
 
 // once sends the request one time.
-func (s *S3) once(ctx context.Context, method, key string, params []param, extra []header, body []byte, handle func(*http.Response) error) error {
+func (s *S3) once(ctx context.Context, method, key string, params []param, extra []header, body payload, handle func(*http.Response) error) error {
 	path := "/" + s.bucket
 	if key != "" {
 		path += "/" + key
@@ -535,25 +576,32 @@ func (s *S3) once(ctx context.Context, method, key string, params []param, extra
 	if err != nil {
 		return err
 	}
-	if len(body) > 0 {
-		req.Body = io.NopCloser(progress{bytes.NewReader(body), kick})
-		req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(progress{bytes.NewReader(body), kick}), nil }
-		req.ContentLength = int64(len(body))
+	if body.n > 0 {
+		req.Body = io.NopCloser(progress{contextReader{attempt, io.NewSectionReader(body.r, 0, body.n)}, kick})
+		req.GetBody = func() (io.ReadCloser, error) {
+			return io.NopCloser(progress{contextReader{attempt, io.NewSectionReader(body.r, 0, body.n)}, kick}), nil
+		}
+		req.ContentLength = body.n
 	} else if method == http.MethodPut {
 		req.Body = http.NoBody
 	}
-	sum := sha256.Sum256(body)
-	payload := hex.EncodeToString(sum[:])
+	// The hash the caller gave is signed, even of no bytes: found by the
+	// review of the streaming remote, a put of 0 bytes signed the hash of
+	// nothing in place of the one given, and stored them.
+	payloadHash := body.hash
+	if payloadHash == "" {
+		payloadHash = emptyHash
+	}
 	at := s.now().UTC()
 	signed := append([]header{
 		{"host", u.Host},
-		{"x-amz-content-sha256", payload},
+		{"x-amz-content-sha256", payloadHash},
 		{"x-amz-date", at.Format(amzDateLayout)},
 	}, extra...)
 	for _, h := range signed[1:] {
 		req.Header.Set(h.name, h.value)
 	}
-	req.Header.Set("Authorization", authorization(s.key.id, s.key.secret, s.region, "s3", at, method, path, params, signed, payload))
+	req.Header.Set("Authorization", authorization(s.key.id, s.key.secret, s.region, "s3", at, method, path, params, signed, payloadHash))
 	// No compression, so that a ranged body is the object's own bytes.
 	req.Header.Set("Accept-Encoding", "identity")
 	r, err := s.client.Do(req)

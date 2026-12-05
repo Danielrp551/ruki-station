@@ -96,20 +96,6 @@ func (f *Folder) there() error {
 	return nil
 }
 
-// head returns at most n bytes from the start of the object called name,
-// and its size: a server answering a ranged read needs no more of it.
-func (f *Folder) head(ctx context.Context, name string, n int64) ([]byte, int64, error) {
-	path, err := f.object(ctx, name)
-	if err != nil {
-		return nil, 0, err
-	}
-	data, size, err := atomicfile.ReadHead(path, n)
-	if err != nil {
-		return nil, 0, fmt.Errorf("remote: %w", err)
-	}
-	return data, size, nil
-}
-
 // level returns, sorted, the objects and the folders directly below dir,
 // or below the root when dir is "", both as full names; none when dir is
 // not there.

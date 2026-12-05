@@ -45,8 +45,14 @@ var keyShownOnTerminal = func() bool {
 }
 
 // defaultMaxObject is the most an object written by this program holds: a
-// log record, or a file of the largest size synchronized once sealed.
-var defaultMaxObject = max(ledger.MaxRecord, ledger.SealedLimit(station.DefaultPolicy().BlobLimit))
+// log record, or a file of the largest size synchronized once sealed, as
+// memory seals it or as the workspace class does. Found by the review of the
+// workspace engine: a file of nearly 64 MiB that does not compress, padded,
+// is past what memory's blobs need, and a server refusing it would leave it
+// unsynchronized for good.
+var defaultMaxObject = max(ledger.MaxRecord, ledger.SealedLimit(blobLimit), ledger.SealedLimitV2(blobLimit))
+
+var blobLimit = station.DefaultPolicy().BlobLimit
 
 func keysOf() (*serve.Keys, error) {
 	st, err := newStation()

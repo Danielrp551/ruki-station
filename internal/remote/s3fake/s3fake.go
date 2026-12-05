@@ -145,6 +145,8 @@ func (s *Server) Serve(w http.ResponseWriter, r *http.Request, body []byte) {
 		s.put(w, r, key, body)
 	case r.Method == http.MethodGet && key != "":
 		s.get(w, r, key)
+	case r.Method == http.MethodHead && key != "":
+		s.head(w, key)
 	case r.Method == http.MethodGet && r.URL.Query().Get("list-type") == "2":
 		s.list(w, r)
 	default:
@@ -169,8 +171,29 @@ func (s *Server) put(w http.ResponseWriter, r *http.Request, key string, body []
 		return
 	}
 	s.objects[key] = body
+	w.Header().Set("ETag", etag(body))
+	w.WriteHeader(http.StatusOK)
+}
+
+// etag stands for the ETag a service gives an object: it changes with the
+// bytes.
+func etag(body []byte) string {
 	sum := sha256.Sum256(body)
-	w.Header().Set("ETag", `"`+hex.EncodeToString(sum[:16])+`"`)
+	return `"` + hex.EncodeToString(sum[:16]) + `"`
+}
+
+// head answers a HEAD as S3 does: the size and the ETag, no body, and a 404
+// with no body for an object not there.
+func (s *Server) head(w http.ResponseWriter, key string) {
+	s.mu.Lock()
+	obj, ok := s.objects[key]
+	s.mu.Unlock()
+	if !ok {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(obj)))
+	w.Header().Set("ETag", etag(obj))
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -184,6 +207,7 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request, key string) {
 		WriteError(w, http.StatusNotFound, "NoSuchKey")
 		return
 	}
+	w.Header().Set("ETag", etag(obj))
 	if rng == "" || s.IgnoreRange {
 		w.Header().Set("Content-Length", strconv.Itoa(len(obj)))
 		w.WriteHeader(http.StatusOK)

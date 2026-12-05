@@ -56,6 +56,11 @@ func Run(t *testing.T, backend Backend) {
 		{"BadNamesTouchNothing", badNamesTouchNothing},
 		{"ACancelledCallDoesNothing", aCancelledCallDoesNothing},
 		{"WhatIsNotAnObjectIsNeverSeen", whatIsNotAnObjectIsNeverSeen},
+		{"StatTellsSizeAndTag", statTellsSizeAndTag},
+		{"PutFileStoresOnlyWhatItsSumNames", putFileStoresOnlyWhatItsSumNames},
+		{"GetToFillsTheSinkWithTheObject", getToFillsTheSinkWithTheObject},
+		{"StreamerCallsRefuseAndStop", streamerCallsRefuseAndStop},
+		{"ACallStoppedMidwayStops", aCallStoppedMidwayStops},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

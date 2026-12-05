@@ -2,6 +2,7 @@ package remote
 
 import (
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -30,8 +32,9 @@ type ServerConfig struct {
 	Secret func(id string) (string, bool)
 	// MaxObject is the most bytes an object may hold.
 	MaxObject int64
-	// Room, when set, is asked before an object of size bytes is stored, and
-	// refuses it when the disk has not room enough for it.
+	// Room, when set, is asked before an object is stored, with its size and
+	// the sizes of the puts still arriving, and refuses it when the disk has
+	// not room enough for them all.
 	Room func(size int64) error
 	// PageSize is the most entries a page of a listing holds; 1000, as S3's,
 	// when 0.
@@ -51,6 +54,11 @@ type server struct {
 	f *Folder
 	c ServerConfig
 	v verifier
+	// arriving counts the bytes the puts whose bodies are arriving said
+	// they hold: room for them is held while they stream in. Found by the
+	// review of the streaming server: puts asked one at a time each found
+	// room, and together stored more than there was.
+	arriving atomic.Int64
 }
 
 // NewServer returns the handler of a remote kept in f, answering signed
@@ -89,6 +97,7 @@ var (
 	errIncompleteBody   = &s3Error{http.StatusBadRequest, "IncompleteBody"}
 	errInvalidRange     = &s3Error{http.StatusBadRequest, "InvalidRange"}
 	errMissingCondition = &s3Error{http.StatusBadRequest, "InvalidArgument"}
+	errMissingLength    = &s3Error{http.StatusLengthRequired, "MissingContentLength"}
 	errNotPlainServed   = &s3Error{http.StatusConflict, "NotAPlainFolder"}
 	errNoRoom           = &s3Error{http.StatusConflict, "NotEnoughRoom"}
 	errTooLargeToServe  = &s3Error{http.StatusConflict, "TooLargeToServe"}
@@ -109,7 +118,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	bucket, key, slash := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 	if !strings.HasPrefix(r.URL.Path, "/") || bucket != s.c.Bucket {
-		writeError(w, errNoBucket, "")
+		s.noBucket(w, r, "")
 		return
 	}
 	// The server's folder gone, as a disk unplugged, is said as a bucket
@@ -119,7 +128,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if s.c.Logf != nil {
 			s.c.Logf("the folder is not there: %v", err)
 		}
-		writeError(w, errNoBucket, "the server's folder is not there")
+		s.noBucket(w, r, "the server's folder is not there")
 		return
 	}
 	// An object's requests carry no query: one that does is refused, not
@@ -130,6 +139,20 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.ContentLength > s.c.MaxObject {
 		writeError(w, errTooLargeObject, fmt.Sprintf("an object holds %d bytes at most", s.c.MaxObject))
+		return
+	}
+	// A put's body goes to a file as it arrives, hashed on the way: found by
+	// the review of the workspace engine, sixteen puts of 80 MiB at once
+	// held 1.3 GB read whole.
+	if r.Method == http.MethodPut && slash && key != "" {
+		s.put(w, r, key, payloadHash)
+		return
+	}
+	// No other request carries a body, and none is read: found by the
+	// review of the streaming server, a get sent with 48 MiB had them all
+	// read into memory.
+	if r.ContentLength != 0 {
+		writeError(w, errInvalidArgument, "only a put of an object carries a body")
 		return
 	}
 	body, err := readRequestBody(r.Body, r.ContentLength, s.c.MaxObject)
@@ -146,10 +169,10 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
-	case r.Method == http.MethodPut && slash && key != "":
-		s.put(w, r, key, body)
 	case r.Method == http.MethodGet && slash && key != "":
 		s.get(w, r, key)
+	case r.Method == http.MethodHead && slash && key != "":
+		s.stat(w, r, key)
 	case r.Method == http.MethodGet && !slash:
 		s.list(w, r)
 	default:
@@ -180,7 +203,7 @@ func readRequestBody(r io.Reader, length, most int64) ([]byte, error) {
 	return body, nil
 }
 
-func (s *server) put(w http.ResponseWriter, r *http.Request, key string, body []byte) {
+func (s *server) put(w http.ResponseWriter, r *http.Request, key, payloadHash string) {
 	// Every put is create-only here; one that does not say so is refused,
 	// not taken to mean what it would mean to a service that replaces.
 	if v := r.Header.Values("If-None-Match"); len(v) != 1 || v[0] != "*" {
@@ -191,16 +214,51 @@ func (s *server) put(w http.ResponseWriter, r *http.Request, key string, body []
 		s.fail(w, r, err)
 		return
 	}
+	// The length is said before the body, so that the room for it is known
+	// before a byte is written, and a body cut short is told from a whole.
+	if r.ContentLength < 0 {
+		writeError(w, errMissingLength, "a put must say its length")
+		return
+	}
 	if s.c.Room != nil {
-		if err := s.c.Room(int64(len(body))); err != nil {
+		pending := s.arriving.Add(r.ContentLength)
+		defer s.arriving.Add(-r.ContentLength)
+		if err := s.c.Room(pending); err != nil {
 			writeError(w, errNoRoom, err.Error())
 			return
 		}
 	}
-	if err := s.f.Put(r.Context(), key, body); err != nil {
+	err := s.f.putFrom(r.Context(), key, r.Body, r.ContentLength, func(sum [32]byte) error {
+		if hex.EncodeToString(sum[:]) != payloadHash {
+			return errPayloadHashMismatch
+		}
+		return nil
+	})
+	switch {
+	case errors.Is(err, errBodyCut):
+		// The client's doing, as one that hung up: said to it, not logged
+		// as the server's failure.
+		writeError(w, errIncompleteBody, "")
+		return
+	case err != nil:
 		s.fail(w, r, err)
 		return
 	}
+	// Answered once the object is flushed and has its name: a client told
+	// 200 may count it stored.
+	w.WriteHeader(http.StatusOK)
+}
+
+// stat answers a HEAD of an object: its size and a tag, no bytes.
+func (s *server) stat(w http.ResponseWriter, r *http.Request, key string) {
+	info, err := s.f.Stat(r.Context(), key)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.Header().Set("Content-Length", strconv.FormatInt(info.Size, 10))
+	w.Header().Set("ETag", `"`+info.Tag+`"`)
+	w.Header().Set("Content-Type", "application/octet-stream")
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -219,11 +277,13 @@ func (s *server) get(w http.ResponseWriter, r *http.Request, key string) {
 		writeError(w, errInvalidRange, "a get must ask for bytes=0-N")
 		return
 	}
-	data, size, err := s.f.head(r.Context(), key, min(end, s.c.MaxObject)+1)
+	file, info, err := s.f.open(r.Context(), key)
 	if err != nil {
 		s.fail(w, r, err)
 		return
 	}
+	defer func() { _ = file.Close() }()
+	size := info.Size()
 	// An object larger than this server serves, put in its folder some other
 	// way, that the client would take whole: the part it would get is not
 	// the whole, which the client tries again for. Found by the independent
@@ -233,17 +293,28 @@ func (s *server) get(w http.ResponseWriter, r *http.Request, key string) {
 		writeError(w, errTooLargeToServe, fmt.Sprintf("the object holds %d bytes, more than the %d this server serves", size, s.c.MaxObject))
 		return
 	}
+	// The tag goes with every answer that tells of the object, the empty
+	// one's too, so that it is the tag a HEAD gives.
+	w.Header().Set("ETag", `"`+folderTag(info)+`"`)
 	if size == 0 {
 		w.Header().Set("Content-Range", "bytes */0")
 		writeError(w, &s3Error{http.StatusRequestedRangeNotSatisfiable, "InvalidRange"}, "")
 		return
 	}
-	w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", len(data)-1, size))
-	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	// The bytes go from the file as they are read, never held: an answer of
+	// 80 MiB costs the server a buffer, not its size. Never more than an
+	// object holds and one, of a file larger than that: enough for the
+	// client to see it is too large.
+	n := min(end, s.c.MaxObject) + 1
+	n = min(n, size)
+	w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", n-1, size))
+	w.Header().Set("Content-Length", strconv.FormatInt(n, 10))
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusPartialContent)
-	_, _ = w.Write(data) //nolint:gosec // G705: an object's sealed bytes, sent as octets to the S3 client, never rendered
+	// A copy cut short leaves the answer shorter than it said, which the
+	// client takes for a failed try.
+	_, _ = io.CopyN(w, file, n)
 }
 
 // list answers a ListObjectsV2 of a prefix, ending in "/" or empty, with or
@@ -372,12 +443,29 @@ func (s *server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, errNotPlainServed, "the server's folder holds something other than a plain folder on the way to this name")
 	case errors.Is(err, ErrName):
 		writeError(w, errInvalidArgument, "not a name in the remote's grammar")
+	case diskFull(err):
+		// Said as Room says it, which the client does not send again: found
+		// by the review of the streaming server, a disk filled while a body
+		// streamed in was a 500, and 80 MiB were sent again four times.
+		writeError(w, errNoRoom, "the server's disk is full")
 	default:
 		if s.c.Logf != nil {
 			s.c.Logf("%s %s: %v", r.Method, r.URL.Path, err)
 		}
 		writeError(w, errInternal, "")
 	}
+}
+
+// noBucket answers a request of a bucket that is not there, or whose
+// folder is gone. A HEAD's answer carries no body, so a 404 would say only
+// "no such object", which a client takes for the object gone: a HEAD is
+// answered 409 instead, a status no client takes for that.
+func (s *server) noBucket(w http.ResponseWriter, r *http.Request, message string) {
+	if r.Method == http.MethodHead {
+		writeError(w, &s3Error{http.StatusConflict, errNoBucket.code}, message)
+		return
+	}
+	writeError(w, errNoBucket, message)
 }
 
 // writeError answers e as S3 does: its status, and its code in XML.

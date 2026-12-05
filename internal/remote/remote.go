@@ -13,7 +13,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"math"
 	"regexp"
 	"strings"
 )
@@ -40,6 +42,73 @@ type Remote interface {
 	// that needs only the first level, as of the machines with a log, is not
 	// made to walk, or hold, all a remote holds below it.
 	Dirs(ctx context.Context, dir string, limit int) ([]string, error)
+}
+
+// Streamer is a remote that also tells of an object without reading it, and
+// moves objects through files rather than memory: the workspace class's
+// blobs run to 80 MiB sealed, and its logs' last records are checked every
+// cycle. It is a second interface, found by type assertion, so that a
+// remote, or a test's stand-in, made before it keeps working unchanged.
+type Streamer interface {
+	Remote
+	// Stat returns what the remote tells of the object called name, or an
+	// error matching fs.ErrNotExist when nothing is there. A remote that
+	// cannot tell, as an older server, answers an error matching
+	// errors.ErrUnsupported, and the caller reads whole. A HEAD's answer has
+	// no body to say why an object is not there, so over S3 a bucket that is
+	// not there, or misnamed, reads as an object that is not: a caller that
+	// takes a missing object for a remote rolled back checks the remote
+	// first, as it does after a Get (reconcile's CheckRemote).
+	Stat(ctx context.Context, name string) (Info, error)
+	// PutFile stores the size bytes body holds from its start under name,
+	// if the name is free, as Put does. sum is their SHA-256, which a
+	// signed request carries before the bytes: they are read once for it
+	// before the call, and again, as many times as the request is tried,
+	// to send them. Bytes that do not match sum are never stored.
+	PutFile(ctx context.Context, name string, body io.ReaderAt, size int64, sum [32]byte) error
+	// GetTo writes the object called name, of at most limit bytes, to
+	// sink, and returns what the remote told of the bytes it delivered.
+	// The sink is reset before every try, so it holds exactly the object
+	// once GetTo returns no error, and nothing to rely on otherwise.
+	GetTo(ctx context.Context, name string, limit int64, sink Sink) (Info, error)
+}
+
+// The remotes of this package are streamers.
+var (
+	_ Streamer = (*Folder)(nil)
+	_ Streamer = (*S3)(nil)
+)
+
+// Info is what a remote tells of an object.
+type Info struct {
+	// Size is how many bytes the object holds.
+	Size int64
+	// Tag changes when the object's bytes do: a change detector, never a
+	// check of the bytes. "" when the remote gave none to rely on; the
+	// caller then reads whole. Over S3 it is the ETag; on a folder, and the
+	// server over one, the file's size and time of change, which a rewrite
+	// keeping both, as a copy that keeps times makes, leaves as it was: on a
+	// remote where an object is never replaced, only someone writing behind
+	// its back does that.
+	Tag string
+}
+
+// past returns n+1, the bytes to read to see that more than n are there,
+// or n itself for math.MaxInt64, no limit, which has nothing past it. Found
+// by the review of the streaming remote: n+1 overflowed, and a read with
+// no limit read nothing.
+func past(n int64) int64 {
+	if n == math.MaxInt64 {
+		return n
+	}
+	return n + 1
+}
+
+// Sink receives an object's bytes. Reset empties it, for a try that starts
+// over.
+type Sink interface {
+	io.Writer
+	Reset() error
 }
 
 // ErrConflict reports a name that already holds other bytes.

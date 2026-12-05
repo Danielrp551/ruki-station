@@ -10,9 +10,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/Danielrp551/ruki-station/internal/link"
@@ -291,8 +293,11 @@ func TestServerSaysItsFolderIsGone(t *testing.T) {
 }
 
 // A body is refused when it is said to be larger than an object may hold,
-// before it is read; and when it turns out larger with no length said, as a
-// body sent in chunks.
+// before it is read; and a body with no length said, as one sent in chunks,
+// is refused before it is read: found by the review of the workspace engine,
+// a put is written to a file as it arrives, and the room for it is known
+// only from its length. R2 refuses such a put too, and the client always
+// says the length.
 func TestServerRefusesABodyTooLarge(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 1, 15, 0, 0, 0, time.UTC)
@@ -312,13 +317,81 @@ func TestServerRefusesABodyTooLarge(t *testing.T) {
 	r.ContentLength = -1
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, r)
-	if w.Code != http.StatusRequestEntityTooLarge {
-		t.Errorf("a body of 65 bytes with no length said = %d", w.Code)
+	if w.Code != http.StatusLengthRequired || !strings.Contains(w.Body.String(), "MissingContentLength") {
+		t.Errorf("a body of 65 bytes with no length said = %d %s", w.Code, w.Body.String())
 	}
 	for _, name := range []string{"said", "chunked"} {
 		if _, err := f.Get(context.Background(), name, 1000); err == nil {
 			t.Errorf("%s was stored", name)
 		}
+	}
+}
+
+// A put is streamed to a file and given its name only when it is whole and
+// the bytes its signature promised: a body cut short is refused as
+// incomplete, one altered on its way as not matching its hash, and neither
+// leaves anything behind, not even a temporary file.
+func TestServerStoresAPutOnlyWhole(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 1, 15, 0, 0, 0, time.UTC)
+	h, f, _ := testServer(t, now, func(c *ServerConfig) { c.Logf = nil })
+	body := []byte("forty bytes of an object, sent in full.!")
+	r := signedTestRequest(http.MethodPut, "/ruki/cut", testHost, now, testKeyID, testSecret, body, header{"If-None-Match", "*"})
+	r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(body[:25]), iotest.ErrReader(io.ErrUnexpectedEOF)))
+	r.ContentLength = int64(len(body))
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "IncompleteBody") {
+		t.Errorf("a body cut short = %d %s", w.Code, w.Body.String())
+	}
+	short := signedTestRequest(http.MethodPut, "/ruki/short", testHost, now, testKeyID, testSecret, body, header{"If-None-Match", "*"})
+	short.Body = io.NopCloser(bytes.NewReader(body[:25]))
+	short.ContentLength = int64(len(body))
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, short)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "IncompleteBody") {
+		t.Errorf("a body that ends before its length = %d %s", w.Code, w.Body.String())
+	}
+	altered := bytes.Clone(body)
+	altered[3] ^= 1
+	if a := ask(h, signedTestRequest(http.MethodPut, "/ruki/altered", testHost, now, testKeyID, testSecret, body, header{"If-None-Match", "*"}), altered); a.status != http.StatusBadRequest || a.code != "XAmzContentSHA256Mismatch" {
+		t.Errorf("a body altered on its way = %d %s", a.status, a.code)
+	}
+	if a := ask(h, signedTestRequest(http.MethodPut, "/ruki/whole", testHost, now, testKeyID, testSecret, body, header{"If-None-Match", "*"}), body); a.status != http.StatusOK {
+		t.Errorf("a whole body = %d %s", a.status, a.code)
+	}
+	entries, err := os.ReadDir(f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if !slices.Equal(names, []string{"whole"}) {
+		t.Errorf("the folder holds %v, want only the whole object", names)
+	}
+}
+
+// A HEAD is answered with the object's size and a tag, the tag a get gives
+// too, and no body; one of an object not there, with 404.
+func TestServerAnswersAHead(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 1, 15, 0, 0, 0, time.UTC)
+	h, f, _ := testServer(t, now, nil)
+	if err := f.Put(context.Background(), "logs/m1/1", []byte("a record")); err != nil {
+		t.Fatal(err)
+	}
+	head := ask(h, signedTestRequest(http.MethodHead, "/ruki/logs/m1/1", testHost, now, testKeyID, testSecret, nil), nil)
+	if head.status != http.StatusOK || head.header.Get("Content-Length") != "8" || head.header.Get("ETag") == "" || head.body != "" {
+		t.Errorf("a HEAD = %d, length %q, tag %q, body %q", head.status, head.header.Get("Content-Length"), head.header.Get("ETag"), head.body)
+	}
+	get := ask(h, signedTestRequest(http.MethodGet, "/ruki/logs/m1/1", testHost, now, testKeyID, testSecret, nil, header{"Range", "bytes=0-99"}), nil)
+	if get.status != http.StatusPartialContent || get.body != "a record" || get.header.Get("ETag") != head.header.Get("ETag") {
+		t.Errorf("a get = %d %q, tag %q; the HEAD's %q", get.status, get.body, get.header.Get("ETag"), head.header.Get("ETag"))
+	}
+	if missing := ask(h, signedTestRequest(http.MethodHead, "/ruki/logs/m1/2", testHost, now, testKeyID, testSecret, nil), nil); missing.status != http.StatusNotFound {
+		t.Errorf("a HEAD of nothing = %d", missing.status)
 	}
 }
 

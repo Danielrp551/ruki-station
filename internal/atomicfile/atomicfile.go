@@ -33,10 +33,29 @@ const patience = 2 * time.Second
 // exactly one wins; the others get an error matching fs.ErrExist and the file
 // stays as the winner wrote it.
 func CreateNew(path string, data []byte) error {
-	return createNew(path, data, publish)
+	return createNew(path, func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	}, publish)
 }
 
-func createNew(path string, data []byte, publish func(temp, path string) error) error {
+// CreateNewFrom is CreateNew for bytes read from r to its end: what a file
+// too large to hold in memory needs. check runs once they are all written,
+// before the name is given; an error from it publishes nothing and is
+// returned.
+func CreateNewFrom(path string, r io.Reader, check func() error) error {
+	return createNew(path, func(w io.Writer) error {
+		if _, err := io.Copy(w, r); err != nil {
+			return err
+		}
+		if check != nil {
+			return check()
+		}
+		return nil
+	}, publish)
+}
+
+func createNew(path string, write func(io.Writer) error, publish func(temp, path string) error) error {
 	dir := filepath.Dir(path)
 	temp, err := os.CreateTemp(dir, TempPrefix+"*")
 	if err != nil {
@@ -45,7 +64,7 @@ func createNew(path string, data []byte, publish func(temp, path string) error) 
 	// Once published the temporary name is gone, or, after a hard link, is a
 	// second name for the file; either way it goes.
 	defer os.Remove(temp.Name())
-	if _, err := temp.Write(data); err != nil {
+	if err := write(temp); err != nil {
 		_ = temp.Close()
 		return err
 	}
@@ -175,44 +194,17 @@ func OpenNow(path string) (*os.File, error) {
 	return open(path)
 }
 
-// ReadHead reads at most n bytes from the start of path and returns them
-// with the file's size, opening it and trying again as ReadFile does: a
-// server answering a read of the start of an object needs no more of it,
-// however large the file is. A file that ends before its size said is an
-// error, not a shorter file.
-func ReadHead(path string, n int64) ([]byte, int64, error) {
-	if n < 0 {
-		return nil, 0, fmt.Errorf("atomicfile: reading %d bytes of %s", n, path)
-	}
-	var data []byte
-	var size int64
+// Open is OpenNow tried again for a moment, as ReadFile is, when the system
+// refuses for a reason that passes: for a reader that must have the file, as
+// a remote serving it.
+func Open(path string) (*os.File, error) {
+	var f *os.File
 	err := retry(func() error {
-		f, err := open(path)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = f.Close() }()
-		info, err := f.Stat()
-		if err != nil {
-			return err
-		}
-		// A folder is refused; a file Windows reports as irregular, as a
-		// cloud-sync client's on-demand file is, is read as any file, as
-		// ReadFile reads it (found by the independent review).
-		if info.IsDir() {
-			return fmt.Errorf("atomicfile: %s is a folder, not a file", path)
-		}
-		size = info.Size()
-		data = make([]byte, min(n, size))
-		if _, err := io.ReadFull(f, data); err != nil {
-			return fmt.Errorf("atomicfile: %s holds fewer bytes than its size says: %w", path, err)
-		}
-		return nil
+		var err error
+		f, err = open(path)
+		return err
 	})
-	if err != nil {
-		return nil, 0, err
-	}
-	return data, size, nil
+	return f, err
 }
 
 // ErrTooLarge reports a file holding more bytes than the reader allows.
