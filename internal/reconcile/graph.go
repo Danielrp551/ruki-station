@@ -10,6 +10,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/Danielrp551/ruki-station/internal/ledger"
 	"github.com/Danielrp551/ruki-station/internal/seal"
 )
 
@@ -27,17 +28,34 @@ type Version struct {
 	// It is not part of the id: two machines that make the same version
 	// store its content under their own names, and either serves.
 	Blob string `json:"blob,omitempty"`
+	// Size, Zone and Time are the workspace class's: the content's size, the
+	// zone its file was marked with (internal/workspace), and its time of
+	// last change, in nanoseconds since 1970, which the machine that writes
+	// it gives its file. None is part of the id: a zone or a time changed
+	// alone is not a new version. Memory leaves them unset, and its records
+	// and state are as they were.
+	Size int64 `json:"size,omitempty"`
+	Zone int   `json:"zone,omitempty"`
+	Time int64 `json:"time,omitempty"`
 }
 
-// ID returns the version's id: a digest of its path, parents and content.
-// The same merge of the same parents made on two machines is therefore the
-// same version, and the machines agree without trading it back and forth.
-func (v Version) ID() string {
+// ID returns the version's id as memory makes it: a digest of its path,
+// parents and content. The same merge of the same parents made on two
+// machines is therefore the same version, and the machines agree without
+// trading it back and forth.
+func (v Version) ID() string { return v.idFor("version") }
+
+// workspaceID is the id the workspace class gives a version: as memory's,
+// under a purpose of its own, so no version of one class has an id of the
+// other's.
+func workspaceID(v Version) string { return v.idFor(ledger.Workspace.Purpose("version")) }
+
+func (v Version) idFor(purpose string) string {
 	parts := [][]byte{[]byte(v.Path), []byte(v.Content)}
 	for _, p := range v.Parents {
 		parts = append(parts, []byte(p))
 	}
-	d := seal.Digest("version", parts...)
+	d := seal.Digest(purpose, parts...)
 	return hex.EncodeToString(d[:])
 }
 
@@ -71,15 +89,33 @@ type Graph struct {
 	// steps counts the versions settling and searching have visited, so a
 	// test can hold the work to the length of the history without a clock.
 	steps int
+	// id is how the graph's class names a version.
+	id func(Version) string
 }
 
-// NewGraph returns an empty graph.
-func NewGraph() *Graph {
+// NewGraph returns an empty graph of memory's versions.
+func NewGraph() *Graph { return newGraph(ledger.Memory) }
+
+// newGraph returns an empty graph of class c's versions, a class every
+// operation checks is valid before it comes here.
+func newGraph(c ledger.Class) *Graph {
+	var id func(Version) string
+	switch c {
+	case ledger.Memory:
+		id = Version.ID
+	case ledger.Workspace:
+		id = workspaceID
+	default:
+		panic(fmt.Sprintf("reconcile: a graph of class %q, which this program does not know", c))
+	}
 	return &Graph{
 		versions: map[string]Version{}, waiting: map[string]Version{}, children: map[string][]string{},
-		blocked: map[string][]string{}, byPath: map[string][]string{},
+		blocked: map[string][]string{}, byPath: map[string][]string{}, id: id,
 	}
 }
+
+// ID returns v's id as the graph's class makes it.
+func (g *Graph) ID(v Version) string { return g.id(v) }
 
 // Add adds v, which may already be known, and returns its id.
 //
@@ -92,11 +128,13 @@ func (g *Graph) Add(v Version) (string, error) {
 	if err := v.check(); err != nil {
 		return "", err
 	}
-	id := v.ID()
-	if _, ok := g.versions[id]; ok {
+	id := g.id(v)
+	if known, ok := g.versions[id]; ok {
+		g.versions[id] = converge(known, v)
 		return id, nil
 	}
-	if _, ok := g.waiting[id]; ok {
+	if known, ok := g.waiting[id]; ok {
+		g.waiting[id] = converge(known, v)
 		return id, nil
 	}
 	g.waiting[id] = v
@@ -104,6 +142,21 @@ func (g *Graph) Add(v Version) (string, error) {
 		return "", err
 	}
 	return id, nil
+}
+
+// converge returns the version known with the workspace's fields of v
+// taken in, so that every machine holds the same ones whatever order the
+// records come in: the highest of each. Found by the review of the class
+// binding: two machines that published one version, one with its file
+// marked as downloaded and one not, each kept their own for good, and the
+// remote chose, by the order it served them in, what a third machine kept.
+// The highest zone keeps a mark rather than drop it. Memory's versions have
+// none of these fields, and are kept as known.
+func converge(known, v Version) Version {
+	known.Size = max(known.Size, v.Size)
+	known.Zone = max(known.Zone, v.Zone)
+	known.Time = max(known.Time, v.Time)
+	return known
 }
 
 // settle moves the waiting version start into the graph if its parents are

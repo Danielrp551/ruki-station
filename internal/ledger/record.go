@@ -77,6 +77,38 @@ type Record struct {
 // signPurpose is what a record's signature is made for.
 const signPurpose = "log record"
 
+// Class is the class of files a log is for. Each class's records are signed,
+// and their bodies sealed, under purposes of its own: one machine signs the
+// records of every class with one key, and a record of one class never
+// verifies as another's. Found by the review of the workspace engine's
+// design: a remote serving one group's log where the other's belongs had
+// it taken in, enrollments and all. Memory, the first class, signs under
+// the purposes it always did, so a machine on an older version reads it.
+type Class string
+
+// The classes.
+const (
+	// Memory is Claude Code's memory, the first class, the zero value.
+	Memory Class = ""
+	// Workspace is the work outside git under a root such as C:\src.
+	Workspace Class = "w1"
+)
+
+// Valid tells whether c is a class this program knows. Found by the review
+// of the class binding: an unknown class, as a typo, signed its records
+// under a purpose of its own and named its versions as memory does.
+func (c Class) Valid() bool { return c == Memory || c == Workspace }
+
+// Purpose returns base for memory, and base marked with the class for any
+// other: what a class signs, seals or digests under, so that nothing of one
+// class is taken for another's.
+func (c Class) Purpose(base string) string {
+	if c == Memory {
+		return base
+	}
+	return base + "/" + string(c)
+}
+
 // machineName is the form of a machine id, as internal/identity makes it.
 var machineName = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
@@ -121,6 +153,11 @@ type inner struct {
 // the writer's key. The signature covers the exact bytes of the record, so
 // nothing depends on how JSON is written.
 func Sign(r Record, key ed25519.PrivateKey) ([]byte, error) {
+	return Memory.Sign(r, key)
+}
+
+// Sign is Sign for a record of class c.
+func (c Class) Sign(r Record, key ed25519.PrivateKey) ([]byte, error) {
 	if err := r.check(); err != nil {
 		return nil, err
 	}
@@ -138,7 +175,7 @@ func Sign(r Record, key ed25519.PrivateKey) ([]byte, error) {
 	}
 	out, err := json.Marshal(outer{
 		Record:    base64.StdEncoding.EncodeToString(in),
-		Signature: base64.StdEncoding.EncodeToString(seal.Sign(key, signPurpose, in)),
+		Signature: base64.StdEncoding.EncodeToString(seal.Sign(key, c.Purpose(signPurpose), in)),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("ledger: %w", err)
@@ -153,11 +190,17 @@ var ErrSignature = errors.New("ledger: the record's signature is not its writer'
 // Open checks that object is the record stored at Name(machine, seq), signed
 // by key, and returns it.
 func Open(object []byte, machine string, seq uint64, key ed25519.PublicKey) (Record, error) {
+	return Memory.Open(object, machine, seq, key)
+}
+
+// Open is Open for a record of class c: one of another class is not
+// signed for it.
+func (c Class) Open(object []byte, machine string, seq uint64, key ed25519.PublicKey) (Record, error) {
 	in, sig, err := split(object)
 	if err != nil {
 		return Record{}, err
 	}
-	if !seal.Verify(key, signPurpose, in, sig) {
+	if !seal.Verify(key, c.Purpose(signPurpose), in, sig) {
 		return Record{}, fmt.Errorf("%w: %s", ErrSignature, Name(machine, seq))
 	}
 	r, err := parse(in)
@@ -252,16 +295,26 @@ func (r Record) check() error {
 
 // SealBody seals a Change record's body, bound to the record it belongs to.
 func SealBody(key seal.EpochKey, r Record, body []byte) []byte {
-	return seal.Seal(key, body, bodyContext(r)...)
+	return Memory.SealBody(key, r, body)
 }
 
 // OpenBody opens the body of a Change record.
 func OpenBody(key seal.EpochKey, r Record) ([]byte, error) {
-	return seal.Open(key, r.Body, bodyContext(r)...)
+	return Memory.OpenBody(key, r)
 }
 
-func bodyContext(r Record) []string {
-	return []string{"record body", strconv.FormatUint(r.Epoch, 10), r.Machine, strconv.FormatUint(r.Seq, 10), string(r.Kind)}
+// SealBody is SealBody for a record of class c, bound to the class too.
+func (c Class) SealBody(key seal.EpochKey, r Record, body []byte) []byte {
+	return seal.Seal(key, body, c.bodyContext(r)...)
+}
+
+// OpenBody is OpenBody for a record of class c.
+func (c Class) OpenBody(key seal.EpochKey, r Record) ([]byte, error) {
+	return seal.Open(key, r.Body, c.bodyContext(r)...)
+}
+
+func (c Class) bodyContext(r Record) []string {
+	return []string{c.Purpose("record body"), strconv.FormatUint(r.Epoch, 10), r.Machine, strconv.FormatUint(r.Seq, 10), string(r.Kind)}
 }
 
 // strict decodes JSON that holds exactly the fields of v and nothing after.

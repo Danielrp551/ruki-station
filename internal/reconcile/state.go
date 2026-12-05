@@ -12,6 +12,7 @@ import (
 	"regexp"
 
 	"github.com/Danielrp551/ruki-station/internal/atomicfile"
+	"github.com/Danielrp551/ruki-station/internal/ledger"
 )
 
 // stateFormat is the version of the local state file. A state that records
@@ -45,6 +46,14 @@ type state struct {
 	// Left are the members that left the remote for another, as their leave
 	// records say.
 	Left map[string]departure `json:"left,omitempty"`
+	// Class is the class of files the remote is for, unset for memory, so
+	// that memory's state is as it was. Found by the review of the class
+	// binding: a machine given another class than its state's wrote a
+	// record of that class into its group's log, where it stays, and every
+	// other member stopped at it for good. A state of another class is
+	// refused on loading; an older version refuses a workspace state, as a
+	// field it does not know.
+	Class ledger.Class `json:"class,omitempty"`
 }
 
 // departure is what a member's leave record says: where in its log, the

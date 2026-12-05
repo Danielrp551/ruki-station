@@ -45,8 +45,14 @@ type MemberStatus struct {
 // the share out of reach, as on a laptop away from home, it failed instead
 // of saying what the machine knows. Inspect is given no remote at all: one
 // that refuses every use.
+//
+// The class is the state's own: found by the review of the class binding,
+// a workspace machine's status was counted with memory's ids.
 func Inspect(id *identity.Identity, state string) (Status, error) {
 	m := Machine{Remote: noRemote{}, Identity: id, State: state}
+	if st, err := loadState(state, id.Machine); err == nil {
+		m.Class = st.Class
+	}
 	s, err := open(m)
 	if err != nil {
 		return Status{}, err

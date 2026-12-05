@@ -188,6 +188,11 @@ func runCycle(ctx context.Context, m Machine, tree Tree, p Policy, crash func(st
 	if err := p.check(); err != nil {
 		return Report{}, err
 	}
+	// This cycle holds whole contents and names them as memory does; the
+	// workspace class has a cycle of its own.
+	if m.Class != ledger.Memory {
+		return Report{}, fmt.Errorf("reconcile: this cycle synchronizes memory, not the %q class", m.Class)
+	}
 	s, err := open(m)
 	if err != nil {
 		return Report{}, err

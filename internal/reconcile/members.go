@@ -31,6 +31,10 @@ type Machine struct {
 	// State is the machine's folder for this remote, made if missing. One
 	// operation at a time holds its lock.
 	State string
+	// Class is the class of files the remote is for: memory, the zero
+	// value, or the workspace. Its records are signed for it, and a
+	// remote's log of another class is not taken in.
+	Class ledger.Class
 }
 
 // formatObject marks a folder as a remote and says its format.
@@ -180,6 +184,9 @@ func lockState(m Machine) (*lockfile.Lock, error) {
 	if m.Remote == nil || m.Identity == nil || !filepath.IsAbs(m.State) {
 		return nil, errors.New("reconcile: a machine needs a remote, an identity and an absolute state folder")
 	}
+	if !m.Class.Valid() {
+		return nil, fmt.Errorf("reconcile: %q is not a class of files this program knows", m.Class)
+	}
 	if err := os.MkdirAll(m.State, 0o700); err != nil {
 		return nil, fmt.Errorf("reconcile: %w", err)
 	}
@@ -208,11 +215,14 @@ func (s *session) load() error {
 	if err != nil {
 		return err
 	}
+	if st.Class != s.m.Class {
+		return fmt.Errorf("reconcile: the state in %s is of the %s, not of the %s this operation was given", s.m.State, className(st.Class), className(s.m.Class))
+	}
 	key, err := seal.Unwrap(st.Wrap, s.m.Identity.Age)
 	if err != nil {
 		return fmt.Errorf("reconcile: the epoch key in this machine's state does not open with its identity: %w", err)
 	}
-	g := NewGraph()
+	g := newGraph(s.m.Class)
 	for _, v := range st.Versions {
 		if _, err := g.Add(v); err != nil {
 			return fmt.Errorf("reconcile: the state holds a version that does not fit: %w", err)
@@ -262,12 +272,12 @@ func Init(ctx context.Context, m Machine) error {
 	}
 
 	st := &state{Format: stateFormat, Machine: me, Epoch: 1, Members: map[string]memberKeys{me: keysOf(m.Identity)},
-		Logs: map[string]position{}, Local: map[string]string{}}
+		Logs: map[string]position{}, Local: map[string]string{}, Class: m.Class}
 	object, err := m.Remote.Get(ctx, genesisName, ledger.MaxRecord)
 	switch {
 	case err == nil:
 		// A genesis this machine published before it stopped.
-		r, err := ledger.Open(object, me, 1, m.Identity.Signing.Public().(ed25519.PublicKey))
+		r, err := m.Class.Open(object, me, 1, m.Identity.Signing.Public().(ed25519.PublicKey))
 		if err != nil || r.Kind != ledger.Genesis {
 			return fmt.Errorf("reconcile: %s is not this machine's genesis: %w", genesisName, err)
 		}
@@ -286,7 +296,7 @@ func Init(ctx context.Context, m Machine) error {
 		if err != nil {
 			return fmt.Errorf("reconcile: %w", err)
 		}
-		object, err = ledger.Sign(ledger.Record{Machine: me, Seq: 1, Epoch: 1, Kind: ledger.Genesis, Body: body}, m.Identity.Signing)
+		object, err = m.Class.Sign(ledger.Record{Machine: me, Seq: 1, Epoch: 1, Kind: ledger.Genesis, Body: body}, m.Identity.Signing)
 		if err != nil {
 			return err
 		}
@@ -304,7 +314,18 @@ func Init(ctx context.Context, m Machine) error {
 	return st.save(m.State)
 }
 
-// requestPurpose is what a request's signature is made for.
+// className says a class to a person.
+func className(c ledger.Class) string {
+	if c == ledger.Memory {
+		return "memory class"
+	}
+	return fmt.Sprintf("%q class", c)
+}
+
+// requestPurpose is what a request's signature is made for, marked with
+// the class for any but memory: found by the review of the class binding,
+// a request one group's remote held, copied into the other's, enrolled its
+// machine there.
 const requestPurpose = "enrollment request"
 
 type request struct {
@@ -326,7 +347,7 @@ func Request(ctx context.Context, m Machine) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("reconcile: %w", err)
 	}
-	object, err := json.Marshal(request{Keys: keys, Signature: seal.Sign(m.Identity.Signing, requestPurpose, keys)})
+	object, err := json.Marshal(request{Keys: keys, Signature: seal.Sign(m.Identity.Signing, m.Class.Purpose(requestPurpose), keys)})
 	if err != nil {
 		return "", fmt.Errorf("reconcile: %w", err)
 	}
@@ -414,7 +435,7 @@ func Enroll(ctx context.Context, m Machine, machine, fingerprint string) error {
 	if err := json.Unmarshal(req.Keys, &keys); err != nil || keys.Machine != machine {
 		return fmt.Errorf("reconcile: the request of %s does not hold its keys", machine)
 	}
-	if !seal.Verify(keys.Signing, requestPurpose, req.Keys, req.Signature) {
+	if !seal.Verify(keys.Signing, m.Class.Purpose(requestPurpose), req.Keys, req.Signature) {
 		return fmt.Errorf("reconcile: the request of %s is not signed by its own key", machine)
 	}
 	got, err := keys.fingerprint()
@@ -525,7 +546,7 @@ func (c candidate) check(ctx context.Context, m Machine, typed string) (*state, 
 		if err != nil {
 			return nil, err
 		}
-		rec, err := ledger.Open(object, c.machine, seq, enroller.Signing)
+		rec, err := m.Class.Open(object, c.machine, seq, enroller.Signing)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrTampered, err)
 		}
@@ -546,7 +567,7 @@ func (c candidate) check(ctx context.Context, m Machine, typed string) (*state, 
 		return nil, fmt.Errorf("reconcile: the enrollment's wrap does not open with this machine's identity: %w", err)
 	}
 	return &state{Format: stateFormat, Machine: me, Epoch: c.record.Epoch, Wrap: c.body.Wrap, Members: c.body.Members,
-		Logs: map[string]position{}, Local: map[string]string{}}, nil
+		Logs: map[string]position{}, Local: map[string]string{}, Class: m.Class}, nil
 }
 
 // eachEnrollment calls try with each enroll record for machine on the remote

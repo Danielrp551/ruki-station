@@ -169,7 +169,7 @@ func (s *session) fetchLog(ctx context.Context, machine string, keys memberKeys)
 		if err != nil {
 			return out, err
 		}
-		r, err := ledger.Open(object, machine, seq, keys.Signing)
+		r, err := s.m.Class.Open(object, machine, seq, keys.Signing)
 		if err != nil {
 			return out, fmt.Errorf("%w: %w", ErrTampered, err)
 		}
@@ -215,7 +215,7 @@ func (s *session) apply(r ledger.Record) error {
 	case ledger.Leave:
 		return s.depart(r)
 	case ledger.Change:
-		plain, err := ledger.OpenBody(s.key, r)
+		plain, err := s.m.Class.OpenBody(s.key, r)
 		if err != nil {
 			return fmt.Errorf("%w: the body of record %d of %s does not open: %w", ErrTampered, r.Seq, r.Machine, err)
 		}
@@ -224,6 +224,13 @@ func (s *session) apply(r ledger.Record) error {
 			return fmt.Errorf("%w: the body of record %d of %s does not read", ErrTampered, r.Seq, r.Machine)
 		}
 		for _, v := range body.Versions {
+			if s.m.Class == ledger.Memory {
+				// Memory has none of the workspace's fields; a member's
+				// record carrying them, as a newer version's might, is taken
+				// without them, so that the state stays one an older version
+				// reads. Found by the review of the class binding.
+				v.Size, v.Zone, v.Time = 0, 0, 0
+			}
 			if _, err := s.graph.Add(v); err != nil {
 				return fmt.Errorf("%w: record %d of %s: %w", ErrTampered, r.Seq, r.Machine, err)
 			}
@@ -246,9 +253,9 @@ func (s *session) append(ctx context.Context, kind ledger.Kind, body []byte) err
 	pos := s.state.Logs[me]
 	r := ledger.Record{Machine: me, Seq: pos.Seq + 1, Prev: pos.digest(), Epoch: s.state.Epoch, Kind: kind, Body: body}
 	if kind == ledger.Change {
-		r.Body = ledger.SealBody(s.key, r, body)
+		r.Body = s.m.Class.SealBody(s.key, r, body)
 	}
-	object, err := ledger.Sign(r, s.m.Identity.Signing)
+	object, err := s.m.Class.Sign(r, s.m.Identity.Signing)
 	if err != nil {
 		return err
 	}
