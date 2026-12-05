@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -17,6 +18,7 @@ import (
 
 	"filippo.io/age"
 
+	"github.com/Danielrp551/ruki-station/internal/atomicfile"
 	"github.com/Danielrp551/ruki-station/internal/identity"
 	"github.com/Danielrp551/ruki-station/internal/ledger"
 	"github.com/Danielrp551/ruki-station/internal/lockfile"
@@ -45,16 +47,41 @@ const formatObject = "format"
 // remote of another.
 const remoteFormat = 1
 
+// workspaceFormat is the format of a workspace group's remote: one the
+// binaries from before the workspace class refuse ("the remote is of format
+// 2"), so that none of them takes it for memory's. Found by the independent
+// review of step 8's design: with the class beside format 1, the installed
+// binary took a workspace remote for memory's, and its request there kept
+// the machine's own from ever being stored, in a bucket that never deletes.
+const workspaceFormat = 2
+
 type formatMark struct {
 	Format int `json:"format"`
+	// Class names the class of files the remote is for; memory's names
+	// none, as it always wrote.
+	Class ledger.Class `json:"class,omitempty"`
+}
+
+// markOf returns the format mark of a remote for class c.
+func markOf(c ledger.Class) formatMark {
+	if c == ledger.Workspace {
+		return formatMark{Format: workspaceFormat, Class: c}
+	}
+	return formatMark{Format: remoteFormat}
 }
 
 // ErrNotARemote reports a folder that Init has not made a remote.
 var ErrNotARemote = errors.New("reconcile: the folder is not a remote: run init there on the first machine, or check the path")
 
-// CheckRemote tells whether r is a remote Init made, of the format this
-// program knows: a request sent to any other folder would never be seen.
-func CheckRemote(ctx context.Context, r remote.Remote) error {
+// ErrOtherClass reports a remote of another class of files than the one
+// asked for: memory's for the workspace, or the reverse.
+var ErrOtherClass = errors.New("reconcile: the remote is another group's")
+
+// CheckRemote tells whether r is a remote Init made for class c, of a
+// format this program knows: a request sent to any other folder would never
+// be seen, and one sent to another class's remote would be litter there for
+// good.
+func CheckRemote(ctx context.Context, r remote.Remote, c ledger.Class) error {
 	data, err := r.Get(ctx, formatObject, maxFormat)
 	if errors.Is(err, fs.ErrNotExist) {
 		return ErrNotARemote
@@ -62,22 +89,51 @@ func CheckRemote(ctx context.Context, r remote.Remote) error {
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrNotARemote, err)
 	}
+	return checkMark(data, c)
+}
+
+// checkMark tells whether data is the format mark of a remote for class c,
+// read strictly.
+func checkMark(data []byte, c ledger.Class) error {
 	var mark formatMark
-	if err := json.Unmarshal(data, &mark); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&mark); err != nil {
 		return fmt.Errorf("%w: its format mark does not read", ErrNotARemote)
 	}
-	if mark.Format != remoteFormat {
-		return fmt.Errorf("reconcile: the remote is of format %d, and this program knows only %d", mark.Format, remoteFormat)
+	// Nothing after it: More stops at a closing bracket (found by the
+	// independent review of step 8a).
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("%w: its format mark does not read", ErrNotARemote)
+	}
+	known := (mark.Format == remoteFormat && mark.Class == ledger.Memory) || (mark.Format == workspaceFormat && mark.Class == ledger.Workspace)
+	switch {
+	case !known && mark.Format > workspaceFormat:
+		return fmt.Errorf("reconcile: the remote is of format %d, and this program knows only %d and %d", mark.Format, remoteFormat, workspaceFormat)
+	case !known && mark.Format == workspaceFormat && mark.Class != ledger.Memory:
+		return fmt.Errorf("reconcile: the remote is of a class of files this program does not know, %q: a newer version made it", mark.Class)
+	case !known:
+		return fmt.Errorf("%w: its format mark is not one this program writes", ErrNotARemote)
+	case mark.Class != c:
+		return fmt.Errorf("%w: it is the %s group's remote, not the %s's", ErrOtherClass, groupName(mark.Class), groupName(c))
 	}
 	return nil
 }
 
-// CheckMade tells whether r is a remote Init finished: its format mark, and a
-// genesis. Found by the second independent review: Init stores the mark
-// before the genesis, so a request sent between the two, to an Init stopped
-// there, was taken, and kept that Init from ever finishing.
-func CheckMade(ctx context.Context, r remote.Remote) error {
-	if err := CheckRemote(ctx, r); err != nil {
+// groupName names a class's group for a person.
+func groupName(c ledger.Class) string {
+	if c == ledger.Workspace {
+		return "workspace"
+	}
+	return "memory"
+}
+
+// CheckMade tells whether r is a remote Init finished for class c: its
+// format mark, and a genesis. Found by the second independent review: Init
+// stores the mark before the genesis, so a request sent between the two, to
+// an Init stopped there, was taken, and kept that Init from ever finishing.
+func CheckMade(ctx context.Context, r remote.Remote, c ledger.Class) error {
+	if err := CheckRemote(ctx, r, c); err != nil {
 		return err
 	}
 	machines, err := r.Dirs(ctx, "logs", maxLogs)
@@ -157,6 +213,9 @@ type enrollment struct {
 	Member  memberKeys            `json:"member"`
 	Wrap    []byte                `json:"wrap"`
 	Members map[string]memberKeys `json:"members"`
+	// Group is the digest of the group's epoch key, for the workspace
+	// (group.go); memory's names none.
+	Group string `json:"group,omitempty"`
 }
 
 func keysOf(id *identity.Identity) memberKeys {
@@ -333,6 +392,13 @@ func Init(ctx context.Context, m Machine) error {
 	}
 	me := m.Identity.Machine
 	genesisName := ledger.Name(me, 1)
+	// A remote of the other class is said as such, not as one to join.
+	switch err := CheckRemote(ctx, m.Remote, m.Class); {
+	case errors.Is(err, ErrOtherClass):
+		return err
+	case err != nil && !errors.Is(err, ErrNotARemote):
+		return err
+	}
 	names, err := m.Remote.List(ctx, "")
 	if err != nil {
 		return err
@@ -342,14 +408,25 @@ func Init(ctx context.Context, m Machine) error {
 			return fmt.Errorf("reconcile: the remote already holds %s; join it instead of making it again", n)
 		}
 	}
-	mark, _ := json.Marshal(formatMark{Format: remoteFormat})
+	object, err := m.Remote.Get(ctx, genesisName, ledger.MaxRecord)
+	if err == nil && m.Class == ledger.Workspace {
+		// Found by the independent review of step 8a: a genesis this
+		// machine signed is not this init's for that alone; another
+		// group's, served here, would make this group with that one's key.
+		// A workspace init keeps its genesis before it stores it, and takes
+		// one found only if it is that one, before it writes anything.
+		kept, kerr := atomicfile.ReadFileLimit(filepath.Join(m.State, keptGenesis), ledger.MaxRecord)
+		if kerr != nil || !bytes.Equal(kept, object) {
+			return fmt.Errorf("reconcile: the remote holds a genesis of this machine that this init did not make here, as another group's: make the group at a remote of its own")
+		}
+	}
+	mark, _ := json.Marshal(markOf(m.Class))
 	if err := remote.Store(ctx, m.Remote, formatObject, append(mark, '\n')); err != nil {
 		return err
 	}
 
 	st := &state{Format: stateFormat, Machine: me, Epoch: 1, Members: map[string]memberKeys{me: keysOf(m.Identity)},
 		Logs: map[string]position{}, Local: map[string]string{}, Class: m.Class}
-	object, err := m.Remote.Get(ctx, genesisName, ledger.MaxRecord)
 	switch {
 	case err == nil:
 		// A genesis this machine published before it stopped.
@@ -368,13 +445,22 @@ func Init(ctx context.Context, m Machine) error {
 		if err != nil {
 			return err
 		}
-		body, err := json.Marshal(enrollment{Member: keysOf(m.Identity), Wrap: wrap, Members: st.Members})
+		e := enrollment{Member: keysOf(m.Identity), Wrap: wrap, Members: st.Members}
+		if m.Class == ledger.Workspace {
+			e.Group = groupDigest(key)
+		}
+		body, err := json.Marshal(e)
 		if err != nil {
 			return fmt.Errorf("reconcile: %w", err)
 		}
 		object, err = m.Class.Sign(ledger.Record{Machine: me, Seq: 1, Epoch: 1, Kind: ledger.Genesis, Body: body}, m.Identity.Signing)
 		if err != nil {
 			return err
+		}
+		if m.Class == ledger.Workspace {
+			if err := atomicfile.Replace(filepath.Join(m.State, keptGenesis), object); err != nil {
+				return err
+			}
 		}
 		if err := remote.Store(ctx, m.Remote, genesisName, object); err != nil {
 			return err
@@ -389,6 +475,12 @@ func Init(ctx context.Context, m Machine) error {
 	st.Logs[me] = newPosition(1, ledger.Digest(object))
 	return saveNew(m, st)
 }
+
+// keptGenesis is the file, in a workspace machine's state folder, where its
+// Init keeps the genesis it makes before storing it, and leaves it: an Init
+// stopped after storing it, or run again over a state lost, takes the one
+// on the remote only if it is that one.
+const keptGenesis = "genesis"
 
 // saveNew saves the state of a machine that just made or joined a remote:
 // a workspace machine's as a store.
@@ -428,18 +520,42 @@ const maxRequest = 1 << 20
 // keys, signed with its own key, and returns its fingerprint for the person
 // to read on this screen and type on a machine already in.
 func Request(ctx context.Context, m Machine) (string, error) {
-	keys, err := json.Marshal(keysOf(m.Identity))
-	if err != nil {
-		return "", fmt.Errorf("reconcile: %w", err)
+	// Only at a remote made for this class: a request at another's would be
+	// litter there for good, and keep this machine's own request there from
+	// being stored (found by the independent review of step 8's design).
+	if err := CheckMade(ctx, m.Remote, m.Class); err != nil {
+		return "", err
 	}
-	object, err := json.Marshal(request{Keys: keys, Signature: seal.Sign(m.Identity.Signing, m.Class.Purpose(requestPurpose), keys)})
+	object, err := requestObject(m)
 	if err != nil {
-		return "", fmt.Errorf("reconcile: %w", err)
+		return "", err
 	}
 	if err := remote.Store(ctx, m.Remote, requestName(m.Identity.Machine), object); err != nil {
 		return "", err
 	}
 	return m.Identity.Public().Fingerprint(), nil
+}
+
+// requestObject returns m's request: its public keys, signed for its class.
+func requestObject(m Machine) ([]byte, error) {
+	return requestOf(keysOf(m.Identity), m.Identity.Signing, m.Class)
+}
+
+// requestOf returns the request of the machine whose public keys are keys,
+// signed by signer for class c. A request is stored once, under the
+// machine's name, in a remote that may never delete: its bytes are pinned
+// (wire tests), as a change would keep a machine that asked before from
+// asking again.
+func requestOf(keys memberKeys, signer ed25519.PrivateKey, c ledger.Class) ([]byte, error) {
+	data, err := json.Marshal(keys)
+	if err != nil {
+		return nil, fmt.Errorf("reconcile: %w", err)
+	}
+	object, err := json.Marshal(request{Keys: data, Signature: seal.Sign(signer, c.Purpose(requestPurpose), data)})
+	if err != nil {
+		return nil, fmt.Errorf("reconcile: %w", err)
+	}
+	return object, nil
 }
 
 // Requests returns the machines asking to be let in that are not members.
@@ -542,7 +658,7 @@ func Enroll(ctx context.Context, m Machine, machine, fingerprint string) error {
 	for id, k := range s.state.Members {
 		members[id] = k
 	}
-	body, err := json.Marshal(enrollment{Member: keys, Wrap: wrap, Members: members})
+	body, err := json.Marshal(enrollment{Member: keys, Wrap: wrap, Members: members, Group: s.ownGroup()})
 	if err != nil {
 		return fmt.Errorf("reconcile: %w", err)
 	}
@@ -563,6 +679,28 @@ func Enroll(ctx context.Context, m Machine, machine, fingerprint string) error {
 // taken and its wrap opened. A remote may hold forged enrollments beside the
 // real one; each is tried, and none can stand in for it.
 func Join(ctx context.Context, m Machine, enrollerFingerprint string) error {
+	if m.Class == ledger.Workspace {
+		return errors.New("reconcile: a workspace group is joined with its group code (JoinWorkspace)")
+	}
+	return join(ctx, m, enrollerFingerprint, "")
+}
+
+// JoinWorkspace finishes letting this machine into a workspace group, as
+// Join does, once enrolled by the machine whose fingerprint is given, and
+// only into the group whose code the person read on that machine's screen:
+// the same machines may have enrolled it in another group of the class, as
+// a test bucket's (design, step 8, item 6).
+func JoinWorkspace(ctx context.Context, m Machine, enrollerFingerprint, group string) error {
+	if m.Class != ledger.Workspace {
+		return fmt.Errorf("reconcile: JoinWorkspace joins a workspace group, not the %s's", className(m.Class))
+	}
+	if group == "" {
+		return errors.New("reconcile: a workspace group is joined with its group code, read on the enrolling machine's screen")
+	}
+	return join(ctx, m, enrollerFingerprint, group)
+}
+
+func join(ctx context.Context, m Machine, enrollerFingerprint, group string) error {
 	l, err := lockState(m)
 	if err != nil {
 		return err
@@ -570,6 +708,9 @@ func Join(ctx context.Context, m Machine, enrollerFingerprint string) error {
 	defer func() { _ = l.Release() }()
 	if stateExists(m.State) {
 		return errors.New("reconcile: this machine already has a state for this remote")
+	}
+	if err := CheckRemote(ctx, m.Remote, m.Class); err != nil {
+		return err
 	}
 	// Found by the third independent review: every enrollment found was held
 	// before any was checked, up to a record's size each, so a remote that
@@ -580,7 +721,7 @@ func Join(ctx context.Context, m Machine, enrollerFingerprint string) error {
 	found := false
 	err = eachEnrollment(ctx, m.Remote, me, enrollmentLimit(m.Class), func(c candidate) bool {
 		found = true
-		st, err := c.check(ctx, m, enrollerFingerprint)
+		st, err := c.check(ctx, m, enrollerFingerprint, group)
 		if err != nil {
 			refused = append(refused, err)
 			return true
@@ -613,7 +754,7 @@ type candidate struct {
 
 // check returns the state that joining by c would give, or why c is not to
 // be believed.
-func (c candidate) check(ctx context.Context, m Machine, typed string) (*state, error) {
+func (c candidate) check(ctx context.Context, m Machine, typed, group string) (*state, error) {
 	enroller, ok := c.body.Members[c.machine]
 	if !ok || enroller.Machine != c.machine {
 		return nil, fmt.Errorf("reconcile: an enrollment in the log of %s does not list its own writer", c.machine)
@@ -648,8 +789,19 @@ func (c candidate) check(ctx context.Context, m Machine, typed string) (*state, 
 	if listed := c.body.Members[me]; c.body.Member.Machine != me || listed.Recipient != mine.Recipient || !bytes.Equal(listed.Signing, mine.Signing) {
 		return nil, fmt.Errorf("reconcile: machine %s enrolled other keys under this machine's id", c.machine)
 	}
-	if _, err := seal.Unwrap(c.body.Wrap, m.Identity.Age); err != nil {
+	key, err := seal.Unwrap(c.body.Wrap, m.Identity.Age)
+	if err != nil {
 		return nil, fmt.Errorf("reconcile: the enrollment's wrap does not open with this machine's identity: %w", err)
+	}
+	if m.Class == ledger.Workspace {
+		// The code is the key's, never the body's alone: a body may name
+		// any group.
+		if !sameFingerprint(groupCode(key), group) {
+			return nil, fmt.Errorf("%w: machine %s enrolled this one in another group than the code typed", ErrGroup, c.machine)
+		}
+		if c.body.Group != groupDigest(key) {
+			return nil, fmt.Errorf("%w: the enrollment by %s does not name its own group", ErrTampered, c.machine)
+		}
 	}
 	return &state{Format: stateFormat, Machine: me, Epoch: c.record.Epoch, Wrap: c.body.Wrap, Members: c.body.Members,
 		Logs: map[string]position{}, Local: map[string]string{}, Class: m.Class}, nil

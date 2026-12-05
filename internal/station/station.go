@@ -14,6 +14,7 @@ import (
 
 	"github.com/Danielrp551/ruki-station/internal/atomicfile"
 	"github.com/Danielrp551/ruki-station/internal/identity"
+	"github.com/Danielrp551/ruki-station/internal/ledger"
 	"github.com/Danielrp551/ruki-station/internal/memory"
 	"github.com/Danielrp551/ruki-station/internal/reconcile"
 	"github.com/Danielrp551/ruki-station/internal/remote"
@@ -281,7 +282,8 @@ func (s Station) Request(ctx context.Context, w Where) (machine, fingerprint str
 		return "", "", err
 	}
 	var fp string
-	err = s.useRemote(ctx, id, w, reconcile.CheckMade, func(m reconcile.Machine) error {
+	check := func(ctx context.Context, r remote.Remote) error { return reconcile.CheckMade(ctx, r, ledger.Memory) }
+	err = s.useRemote(ctx, id, w, check, func(m reconcile.Machine) error {
 		fp, err = reconcile.Request(ctx, m)
 		return err
 	})

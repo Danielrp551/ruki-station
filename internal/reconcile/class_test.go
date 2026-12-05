@@ -3,6 +3,7 @@ package reconcile
 import (
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/Danielrp551/ruki-station/internal/ledger"
+	"github.com/Danielrp551/ruki-station/internal/remote"
 )
 
 // workspaceMachine makes a machine of the workspace class on the remote
@@ -68,14 +70,29 @@ func TestAMachineJoinsOnlyAGroupOfItsClass(t *testing.T) {
 			if err := Init(ctx, member); err != nil {
 				t.Fatal(err)
 			}
-			fp, err := Request(ctx, joiner)
+			// Refused at the request: found by the independent review of step
+			// 8's design, a request at another class's remote stayed there for
+			// good, and kept the machine's own request from being stored.
+			if _, err := Request(ctx, joiner); !errors.Is(err, ErrOtherClass) {
+				t.Errorf("a request at a remote of another class: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(root, "requests", joiner.Identity.Machine)); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("a request refused was stored: %v", err)
+			}
+			// One planted there all the same, as a binary from before the
+			// classes' marks would leave it, enrolls nobody.
+			object, err := requestObject(joiner)
 			if err != nil {
 				t.Fatal(err)
 			}
+			if err := remote.Store(ctx, member.Remote, requestName(joiner.Identity.Machine), object); err != nil {
+				t.Fatal(err)
+			}
+			fp := fingerprintOf(joiner)
 			if err := Enroll(ctx, member, joiner.Identity.Machine, fp); err == nil || !strings.Contains(err.Error(), "not signed by its own key") {
 				t.Errorf("a request of another class enrolled: %v", err)
 			}
-			if err := Join(ctx, joiner, fingerprintOf(member)); err == nil {
+			if err := joinFrom(t, joiner, member); err == nil {
 				t.Error("a machine joined a group of another class")
 			}
 			if stateExists(joiner.State) {

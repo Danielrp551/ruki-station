@@ -58,9 +58,30 @@ func enroll(t *testing.T, member, joiner Machine) {
 	if err := Enroll(ctx, member, joiner.Identity.Machine, fp); err != nil {
 		t.Fatal(err)
 	}
-	if err := Join(ctx, joiner, fingerprintOf(member)); err != nil {
+	if err := joinFrom(t, joiner, member); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// joinFrom joins joiner as enrolled by member: a workspace group with the
+// code a person reads on member's screen.
+func joinFrom(t *testing.T, joiner, member Machine) error {
+	t.Helper()
+	if joiner.Class != ledger.Workspace {
+		return Join(ctx, joiner, fingerprintOf(member))
+	}
+	return JoinWorkspace(ctx, joiner, fingerprintOf(member), codeOf(t, member))
+}
+
+// codeOf returns the group code of m's group, as m's status shows it.
+func codeOf(t *testing.T, m Machine) string {
+	t.Helper()
+	s, err := open(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.close()
+	return groupCode(s.key)
 }
 
 func openSession(t *testing.T, m Machine) *session {

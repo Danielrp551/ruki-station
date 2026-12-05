@@ -443,7 +443,7 @@ func TestAHugeObjectIsNeverReadWhole(t *testing.T) {
 		t.Fatal(err)
 	}
 	plant(t, filepath.Join(root2, filepath.FromSlash(ledger.Name(member.Identity.Machine, 1))), ledger.MaxRecord+1)
-	if n := allocated(func() { err = Join(ctx, joiner, fingerprintOf(member)) }); n > 16<<20 || err == nil {
+	if n := allocated(func() { err = joinFrom(t, joiner, member) }); n > 16<<20 || err == nil {
 		t.Errorf("joining past a planted record allocated %d MiB, and = %v", n>>20, err)
 	}
 

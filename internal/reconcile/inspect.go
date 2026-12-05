@@ -3,11 +3,13 @@ package reconcile
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 
 	"github.com/Danielrp551/ruki-station/internal/identity"
 	"github.com/Danielrp551/ruki-station/internal/ledger"
+	"github.com/Danielrp551/ruki-station/internal/seal"
 )
 
 // Status is what a machine knows of its remote, from its own state alone.
@@ -24,6 +26,13 @@ type Status struct {
 	Versions, Waiting int
 	// Unmerged are the paths whose versions made apart are not merged yet.
 	Unmerged []string
+	// Group is the group's code, as a person reads it to join a machine to
+	// a workspace group (group.go).
+	Group string
+	// Unread is, for a workspace state read without the lock, how many of
+	// its bytes past the last whole entry could not be read: a cycle was
+	// writing them, or they are damaged, which the next cycle says.
+	Unread int64
 }
 
 // MemberStatus is one member as this machine knows it.
@@ -49,11 +58,17 @@ type MemberStatus struct {
 //
 // The class is the state's own: found by the review of the class binding,
 // a workspace machine's status was counted with memory's ids.
+//
+// A workspace machine's state is read without the lock (design, step 8,
+// item 7): a workspace cycle holds it for minutes. What a cycle appends is
+// read to its last whole entry.
 func Inspect(id *identity.Identity, state string) (Status, error) {
 	m := Machine{Remote: noRemote{}, Identity: id, State: state}
 	if storeExists(state) {
 		m.Class = ledger.Workspace
-	} else if st, err := loadState(state, id.Machine); err == nil {
+		return inspectStore(m)
+	}
+	if st, err := loadState(state, id.Machine); err == nil {
 		m.Class = st.Class
 	}
 	s, err := open(m)
@@ -61,11 +76,39 @@ func Inspect(id *identity.Identity, state string) (Status, error) {
 		return Status{}, err
 	}
 	defer s.close()
+	return s.status(), nil
+}
+
+// inspectStore returns what a workspace machine knows, read from its store
+// without the lock.
+func inspectStore(m Machine) (Status, error) {
+	store, st, err := readStore(m.State, m.Identity.Machine)
+	if err != nil {
+		return Status{}, err
+	}
+	key, err := seal.Unwrap(st.Wrap, m.Identity.Age)
+	if err != nil {
+		return Status{}, fmt.Errorf("reconcile: the epoch key in this machine's state does not open with its identity: %w", err)
+	}
+	g, err := store.graph()
+	if err != nil {
+		return Status{}, err
+	}
+	s := &session{m: m, state: st, key: key, graph: g}
+	status := s.status()
+	status.Unread = max(store.onDisk-store.size, 0)
+	return status, nil
+}
+
+// status is what the session's state says.
+func (s *session) status() Status {
+	m := s.m
 	st := Status{
 		Machine:     m.Identity.Machine,
 		Fingerprint: m.Identity.Public().Fingerprint(),
 		Epoch:       s.state.Epoch,
 		Waiting:     len(s.graph.Waiting()),
+		Group:       groupCode(s.key),
 	}
 	for _, id := range slices.Sorted(maps.Keys(s.state.Members)) {
 		fp, _ := s.state.Members[id].fingerprint()
@@ -83,7 +126,7 @@ func Inspect(id *identity.Identity, state string) (Status, error) {
 			st.Files++
 		}
 	}
-	return st, nil
+	return st
 }
 
 // errNoRemote reports a use of the remote where none is to be used.

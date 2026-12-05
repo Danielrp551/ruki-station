@@ -107,6 +107,9 @@ type store struct {
 	f *os.File
 	// size is where the next frame goes: the end of the last whole frame.
 	size int64
+	// onDisk is how many bytes the file held when it was read: more than
+	// size when a reader without the lock stopped before its end.
+	onDisk int64
 	// live is about how many bytes the entries standing take, to tell when
 	// the file is worth writing anew; slack is compactSlack but in tests.
 	live, slack int64
@@ -238,6 +241,7 @@ func loadStore(dir, machine string, owner bool) (*store, *state, error) {
 		// are not grown again and again while it is read.
 		hint := int(min(info.Size()/400, 1<<24))
 		s.versions, s.order = make(map[string]Version, hint), make([]string, 0, hint)
+		s.onDisk = info.Size()
 		s.size, err = s.read(f, owner)
 	}
 	_ = f.Close()

@@ -165,7 +165,7 @@ func TestAFolderThatFailsIsNotKept(t *testing.T) {
 	typo := filepath.Join(t.TempDir(), "kuov")
 	empty := t.TempDir()
 	newer := t.TempDir()
-	if err := os.WriteFile(filepath.Join(newer, "format"), []byte(`{"format":2}`+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(newer, "format"), []byte(`{"format":3}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	s := machineAt(t)
@@ -177,7 +177,7 @@ func TestAFolderThatFailsIsNotKept(t *testing.T) {
 		if name == "not a remote" && !errors.Is(err, reconcile.ErrNotARemote) {
 			t.Errorf("a request through an empty folder = %v, want ErrNotARemote", err)
 		}
-		if name == "another format" && !strings.Contains(err.Error(), "format 2") {
+		if name == "another format" && !strings.Contains(err.Error(), "format 3") {
 			t.Errorf("a request through a remote of another format = %v", err)
 		}
 	}

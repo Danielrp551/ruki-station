@@ -147,7 +147,7 @@ func (s *session) fetchLog(ctx context.Context, machine string, keys memberKeys)
 			// that drops mid-cycle would look like a log rolled back. The
 			// remote's format mark, which nothing removes, tells the two
 			// apart. Suspected by the independent review.
-			if err := CheckRemote(ctx, s.m.Remote); err != nil {
+			if err := CheckRemote(ctx, s.m.Remote, s.m.Class); err != nil {
 				return nil, fmt.Errorf("reconcile: the remote cannot be read now; nothing was done: %w", err)
 			}
 			return nil, fmt.Errorf("%w: record %d of %s, read before, is gone", ErrTampered, pos.Seq, machine)
@@ -195,6 +195,9 @@ func (s *session) fetchLog(ctx context.Context, machine string, keys memberKeys)
 
 // apply takes in what one record says.
 func (s *session) apply(r ledger.Record) error {
+	if err := s.inGroup(r); err != nil {
+		return err
+	}
 	switch r.Kind {
 	case ledger.Genesis:
 		if r.Seq != 1 {

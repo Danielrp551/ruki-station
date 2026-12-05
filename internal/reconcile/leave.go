@@ -24,6 +24,9 @@ import (
 type leaveBody struct {
 	Removed []string `json:"removed,omitempty"`
 	Note    string   `json:"note,omitempty"`
+	// Group is the digest of the group's epoch key, for the workspace
+	// (group.go); memory's names none.
+	Group string `json:"group,omitempty"`
 }
 
 // ErrLeft reports a remote this machine synchronizes no more through: it
@@ -76,7 +79,7 @@ func Leave(ctx context.Context, m Machine, removed []string, note string) ([]str
 		seen[machine] = true
 	}
 	taken := slices.Sorted(maps.Keys(seen))
-	body, err := json.Marshal(leaveBody{Removed: taken, Note: note})
+	body, err := json.Marshal(leaveBody{Removed: taken, Note: note, Group: s.ownGroup()})
 	if err != nil {
 		return nil, fmt.Errorf("reconcile: %w", err)
 	}

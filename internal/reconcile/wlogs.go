@@ -348,6 +348,9 @@ func (s *session) spoolLog(ctx context.Context, sp *spool, machine string, keys 
 		if r.Epoch != s.state.Epoch {
 			return out, fmt.Errorf("reconcile: record %d of %s is of epoch %d, and this machine knows only %d", seq, machine, r.Epoch, s.state.Epoch)
 		}
+		if err := s.inGroup(r); err != nil {
+			return out, err
+		}
 		rec := spooled{seq: seq, digest: ledger.Digest(object), size: int64(len(object)), tag: tag}
 		if r.Kind == ledger.Enroll {
 			var e enrollment
@@ -489,7 +492,7 @@ func (s *session) checkLast(ctx context.Context, machine string, pos position) e
 
 // lastGone is the error for machine's record last read, not found.
 func (s *session) lastGone(ctx context.Context, machine string, pos position) error {
-	if err := CheckRemote(ctx, s.m.Remote); err != nil {
+	if err := CheckRemote(ctx, s.m.Remote, s.m.Class); err != nil {
 		return fmt.Errorf("reconcile: the remote cannot be read now; nothing was done: %w", err)
 	}
 	return fmt.Errorf("%w: record %d of %s, read before, is gone", ErrTampered, pos.Seq, machine)
