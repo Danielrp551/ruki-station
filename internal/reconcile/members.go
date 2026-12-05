@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"filippo.io/age"
 
@@ -206,6 +207,9 @@ type session struct {
 	// spooled, when set, runs between the workspace's two passes over the
 	// logs: a test's way to change what was fetched before it is taken in.
 	spooled func(*spool)
+	// storeMu keeps the blob journal one writer's while the workspace's
+	// puts run at once (storeBlob).
+	storeMu sync.Mutex
 }
 
 func lockState(m Machine) (*lockfile.Lock, error) {

@@ -68,6 +68,9 @@ type Scan struct {
 	Unknown []string
 	// Gone are the files of the scan given that are not there now.
 	Gone []string
+	// Cut is set when the scan stopped at its Scanner's Until: what it had
+	// not listed or read by then is Unknown, never Gone.
+	Cut bool
 }
 
 // Scanner scans a workspace root.
@@ -82,6 +85,12 @@ type Scanner struct {
 	// listing: a deep scan from time to time finds what a listing hides (see
 	// walk.file), at some tens of seconds for C:\src.
 	Deep bool
+	// Until, when set, is when the scan stops reading: a folder not yet
+	// listed then, and a file not yet read, is Unknown, and the scan
+	// returns what it has. A cycle that must end before the system stops it
+	// (design, finding 5) keeps what its scan read, and reads the rest
+	// next time. The root is always listed.
+	Until time.Time
 }
 
 // racy is how long before a scan a file's time must be for the scan's hash
@@ -119,7 +128,7 @@ func (s Scanner) Scan(ctx context.Context, last Scan) (Scan, error) {
 		known[f.Path] = f
 	}
 	began := time.Now()
-	w := walk{s: s, ctx: ctx, known: known, trustBefore: last.Started.Add(-racy).UnixNano()}
+	w := walk{s: s, ctx: ctx, known: known, trustBefore: last.Started.Add(-racy).UnixNano(), until: s.Until}
 	if err := w.folder(""); err != nil {
 		return Scan{}, err
 	}
@@ -153,6 +162,7 @@ func startedFor(began, ended time.Time, elapsed time.Duration) time.Time {
 
 type walk struct {
 	s           Scanner
+	until       time.Time
 	ctx         context.Context
 	known       map[string]File
 	trustBefore int64
@@ -193,9 +203,22 @@ func readHead(path string, n int64) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, n))
 }
 
+// late tells whether the scan is past its Until, and notes it cut.
+func (w *walk) late() bool {
+	if w.until.IsZero() || time.Now().Before(w.until) {
+		return false
+	}
+	w.out.Cut = true
+	return true
+}
+
 func (w *walk) folder(dir string) error {
 	if err := w.ctx.Err(); err != nil {
 		return err
+	}
+	if dir != "" && w.late() {
+		w.out.Unknown = append(w.out.Unknown, dir+"/")
+		return nil
 	}
 	full := w.disk(dir)
 	var before fs.FileInfo
@@ -362,6 +385,9 @@ type pending struct {
 	info fs.FileInfo
 }
 
+// errLate is a file not read before the scan's Until.
+var errLate = errors.New("not read before the scan's time ran out")
+
 // readers is how many files a scan reads at once. Opening a file costs more
 // than reading it on Windows, where Defender looks at each opened: a first
 // scan of the laptop's C:\src, reading 70,676 files one after another, took
@@ -384,6 +410,10 @@ func (w *walk) readPending() error {
 			wg.Wait()
 			return err
 		}
+		if w.late() {
+			results[i] = result{err: errLate}
+			continue
+		}
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()
@@ -395,6 +425,8 @@ func (w *walk) readPending() error {
 	for i, p := range w.pending {
 		r := results[i]
 		switch {
+		case errors.Is(r.err, errLate):
+			w.out.Unknown = append(w.out.Unknown, p.f.Path)
 		case r.err != nil:
 			w.unknown(p.f.Path, r.err.Error())
 		case r.secret:
