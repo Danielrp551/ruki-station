@@ -22,3 +22,7 @@ Makefile    text eol=lf
 # Sealed blobs kept as test vectors: an age header of text, then ciphertext.
 # Taken for text, a line ending turned on checkout would make them unopenable.
 *.age       binary
+
+# The memory class's wire bytes, pinned in testdata/memory-wire: sealed
+# bodies and blobs are bytes of any value, which git must never take for text.
+*.sealed    binary
