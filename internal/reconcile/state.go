@@ -76,6 +76,12 @@ type memberKeys struct {
 type position struct {
 	Seq    uint64 `json:"seq"`
 	Digest string `json:"digest"`
+	// Size and Tag are what the remote told of the record last read, as it
+	// gave its bytes: the workspace's next reading asks what is there now,
+	// and reads it again only when that differs. Unset for memory, whose
+	// state is as it was.
+	Size int64  `json:"size,omitempty"`
+	Tag  string `json:"tag,omitempty"`
 }
 
 func (p position) digest() [32]byte {

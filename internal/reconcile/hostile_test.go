@@ -313,7 +313,7 @@ func TestJoinChecksEachEnrollmentAsItIsFound(t *testing.T) {
 		}
 	}
 	tried := 0
-	if err := eachEnrollment(ctx, pc.Remote, pc.Identity.Machine, func(candidate) bool { tried++; return tried < 2 }); err != nil || tried != 2 {
+	if err := eachEnrollment(ctx, pc.Remote, pc.Identity.Machine, ledger.MaxRecord, func(candidate) bool { tried++; return tried < 2 }); err != nil || tried != 2 {
 		t.Errorf("the search went on past a candidate taken: %d tried, %v", tried, err)
 	}
 	if err := Join(ctx, pc, fingerprintOf(laptop)); err == nil {
@@ -499,6 +499,9 @@ func TestARecordLargerThanAnyReaderReadsIsNotStored(t *testing.T) {
 	s.maxRecord = 100
 	if err := s.append(ctx, ledger.Change, body); err == nil {
 		t.Fatal("a record over the limit was appended")
+	} else if !strings.HasSuffix(err.Error(), "more than the 100 any machine reads; nothing was published") ||
+		!strings.HasPrefix(err.Error(), "reconcile: the record would hold ") {
+		t.Errorf("a record over the limit = %v, not what memory always said", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(ledger.Name(laptop.Identity.Machine, seq)))); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("the record over the limit was stored: %v", err)

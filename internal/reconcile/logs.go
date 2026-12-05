@@ -45,6 +45,9 @@ type changeBody struct {
 // log is read no further than its machine's leave: the program never writes
 // after it.
 func (s *session) readLogs(ctx context.Context) error {
+	if s.m.Class == ledger.Workspace {
+		return s.readWorkspaceLogs(ctx)
+	}
 	me := s.m.Identity.Machine
 	for moved := true; moved; {
 		before := s.progress()
@@ -219,6 +222,9 @@ func (s *session) apply(r ledger.Record) error {
 		if err != nil {
 			return fmt.Errorf("%w: the body of record %d of %s does not open: %w", ErrTampered, r.Seq, r.Machine, err)
 		}
+		if s.m.Class == ledger.Workspace {
+			return s.applyWorkspace(r, plain)
+		}
 		var body changeBody
 		if err := json.Unmarshal(plain, &body); err != nil {
 			return fmt.Errorf("%w: the body of record %d of %s does not read", ErrTampered, r.Seq, r.Machine)
@@ -244,6 +250,20 @@ func (s *session) apply(r ledger.Record) error {
 // machine's state was restored from an older copy. Nothing more is written.
 var ErrCopied = errors.New("reconcile: this machine's log already has other records where it would write; is its identity on two machines, or its state restored from a backup?")
 
+// errRecordTooLarge reports a record larger than any machine reads, which
+// is not stored.
+var errRecordTooLarge = errors.New("reconcile: a record too large")
+
+// recordTooLarge is errRecordTooLarge, saying what memory always said:
+// found by the independent review, memory's message had changed.
+type recordTooLarge struct{ size, max int }
+
+func (e recordTooLarge) Error() string {
+	return fmt.Sprintf("reconcile: the record would hold %d bytes, more than the %d any machine reads; nothing was published", e.size, e.max)
+}
+
+func (e recordTooLarge) Is(target error) bool { return target == errRecordTooLarge }
+
 // append adds a record to this machine's log, after the last one it read.
 func (s *session) append(ctx context.Context, kind ledger.Kind, body []byte) error {
 	if !s.read {
@@ -260,7 +280,7 @@ func (s *session) append(ctx context.Context, kind ledger.Kind, body []byte) err
 		return err
 	}
 	if len(object) > s.maxRecord {
-		return fmt.Errorf("reconcile: the record would hold %d bytes, more than the %d any machine reads; nothing was published", len(object), s.maxRecord)
+		return recordTooLarge{len(object), s.maxRecord}
 	}
 	err = remote.Store(ctx, s.m.Remote, ledger.Name(me, r.Seq), object)
 	if errors.Is(err, remote.ErrConflict) {

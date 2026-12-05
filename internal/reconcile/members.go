@@ -95,6 +95,26 @@ func CheckMade(ctx context.Context, r remote.Remote) error {
 	return fmt.Errorf("%w: its first machine has not finished init there; run init there again on that machine", ErrNotARemote)
 }
 
+// recordLimit is the most bytes a record of class c read from a remote may
+// hold.
+func recordLimit(c ledger.Class) int64 {
+	if c == ledger.Workspace {
+		return workspaceMaxRecord
+	}
+	return ledger.MaxRecord
+}
+
+// enrollmentLimit is the most bytes a record read while looking for an
+// enrollment may hold: for the workspace, an enrollment's size, so that a
+// machine joining does not read every change record in full. Found by the
+// independent review of the workspace's logs. Memory reads as it always did.
+func enrollmentLimit(c ledger.Class) int64 {
+	if c == ledger.Workspace {
+		return maxGenesis
+	}
+	return ledger.MaxRecord
+}
+
 // maxGenesis is the most bytes a genesis read from a remote may hold. A
 // genesis holds one machine's public keys and the epoch key wrapped for it:
 // the one measured held 11,873 bytes.
@@ -176,11 +196,16 @@ type session struct {
 	// be learned of before the next one takes a place.
 	read bool
 	// maxRecord is the most bytes a record this machine appends may hold:
-	// ledger.MaxRecord, lowered only by tests.
-	maxRecord int
+	// ledger.MaxRecord, or the workspace's workspaceMaxStored, lowered only
+	// by tests; maxVersions, the most versions a workspace change record
+	// holds.
+	maxRecord, maxVersions int
 	// store is the workspace class's state on disk; nil for memory, whose
 	// state is state.json.
 	store *store
+	// spooled, when set, runs between the workspace's two passes over the
+	// logs: a test's way to change what was fetched before it is taken in.
+	spooled func(*spool)
 }
 
 func lockState(m Machine) (*lockfile.Lock, error) {
@@ -206,6 +231,9 @@ func open(m Machine) (*session, error) {
 		return nil, err
 	}
 	s := &session{m: m, lock: l, maxRecord: ledger.MaxRecord}
+	if m.Class == ledger.Workspace {
+		s.maxRecord, s.maxVersions = workspaceMaxStored, workspaceMaxVersions
+	}
 	if err := s.load(); err != nil {
 		_ = l.Release()
 		return nil, err
@@ -546,7 +574,7 @@ func Join(ctx context.Context, m Machine, enrollerFingerprint string) error {
 	me := m.Identity.Machine
 	var refused []error
 	found := false
-	err = eachEnrollment(ctx, m.Remote, me, func(c candidate) bool {
+	err = eachEnrollment(ctx, m.Remote, me, enrollmentLimit(m.Class), func(c candidate) bool {
 		found = true
 		st, err := c.check(ctx, m, enrollerFingerprint)
 		if err != nil {
@@ -595,7 +623,7 @@ func (c candidate) check(ctx context.Context, m Machine, typed string) (*state, 
 	}
 	var prev [32]byte
 	for seq := uint64(1); seq <= c.seq; seq++ {
-		object, err := m.Remote.Get(ctx, ledger.Name(c.machine, seq), ledger.MaxRecord)
+		object, err := m.Remote.Get(ctx, ledger.Name(c.machine, seq), recordLimit(m.Class))
 		if err != nil {
 			return nil, err
 		}
@@ -627,14 +655,14 @@ func (c candidate) check(ctx context.Context, m Machine, typed string) (*state, 
 // that is stored at the name its own machine and place give, in the order of
 // the names, until try returns false. None is checked further here, and
 // none is held past its call.
-func eachEnrollment(ctx context.Context, r remote.Remote, machine string, try func(candidate) bool) error {
+func eachEnrollment(ctx context.Context, r remote.Remote, machine string, limit int64, try func(candidate) bool) error {
 	names, err := r.List(ctx, "logs")
 	if err != nil {
 		return err
 	}
 	slices.Sort(names)
 	for _, n := range names {
-		object, err := r.Get(ctx, n, ledger.MaxRecord)
+		object, err := r.Get(ctx, n, limit)
 		if err != nil {
 			continue
 		}
