@@ -10,6 +10,7 @@ import (
 	"github.com/Danielrp551/ruki-station/internal/identity"
 	"github.com/Danielrp551/ruki-station/internal/ledger"
 	"github.com/Danielrp551/ruki-station/internal/seal"
+	"github.com/Danielrp551/ruki-station/internal/workspace"
 )
 
 // Status is what a machine knows of its remote, from its own state alone.
@@ -33,6 +34,15 @@ type Status struct {
 	// its bytes past the last whole entry could not be read: a cycle was
 	// writing them, or they are damaged, which the next cycle says.
 	Unread int64
+	// Held are the paths the group keeps that the last scan held here, by
+	// this machine's rules or markers: kept on every machine, not
+	// synchronized here while so (design, step 9).
+	Held []HeldPath
+}
+
+// HeldPath is a path held here, and why.
+type HeldPath struct {
+	Path, Why string
 }
 
 // MemberStatus is one member as this machine knows it.
@@ -97,7 +107,45 @@ func inspectStore(m Machine) (Status, error) {
 	s := &session{m: m, state: st, key: key, graph: g}
 	status := s.status()
 	status.Unread = max(store.onDisk-store.size, 0)
+	// The holds the last scan saw, not those kept only for a file waiting to
+	// be let in; over every path the group keeps, this machine's or not
+	// (found by the independent review of step 9a).
+	holds := map[string]string{}
+	for p, h := range store.held {
+		if !h.Waiting {
+			holds[workspace.Fold(p)] = p
+		}
+	}
+	paths := g.Paths()
+	for path := range st.Local {
+		if _, ok := g.byPath[path]; !ok {
+			paths = append(paths, path)
+		}
+	}
+	slices.Sort(paths)
+	for _, path := range slices.Compact(paths) {
+		if !s.keeps(path) {
+			continue
+		}
+		if hold := coveringHold(path, holds); hold != "" {
+			status.Held = append(status.Held, HeldPath{Path: path, Why: store.held[hold].Why.String()})
+		}
+	}
 	return status, nil
+}
+
+// keeps tells whether the group keeps a content of path: this machine's
+// version of it, or a head, holds one.
+func (s *session) keeps(path string) bool {
+	if v, ok := s.graph.Version(s.state.Local[path]); ok && v.Content != "" {
+		return true
+	}
+	for _, h := range s.graph.Heads(path) {
+		if v, _ := s.graph.Version(h); v.Content != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // status is what the session's state says.

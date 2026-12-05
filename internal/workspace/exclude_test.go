@@ -447,6 +447,10 @@ func TestIgnoreRules(t *testing.T) {
 	if got := all.File(IgnoreFile); got != Kept {
 		t.Errorf("the ignore file under a rule of * and .* = %v, want kept", got)
 	}
+	// By its fold: a .RukiIgnore made on Windows is the ignore file.
+	if got := all.File(".RukiIgnore"); got != Kept {
+		t.Errorf("the ignore file named in another case under a rule of * and .* = %v, want kept", got)
+	}
 	if got := all.File("acme/" + IgnoreFile); got != Ignored {
 		t.Errorf("an ignore file below the root = %v, want ignored: only the root's is the rules", got)
 	}

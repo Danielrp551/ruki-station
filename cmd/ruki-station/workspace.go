@@ -251,6 +251,16 @@ func workspaceStatus(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stdout, "  %s\n", p)
 		}
 	}
+	if len(s.Held) > 0 {
+		fmt.Fprintf(stdout, "Held here by the rules or markers, kept on every machine, not synchronized here (%d):\n", len(s.Held))
+		for i, h := range s.Held {
+			if i == listed {
+				fmt.Fprintf(stdout, "  and %d more\n", len(s.Held)-listed)
+				break
+			}
+			fmt.Fprintf(stdout, "  %s  (%s)\n", h.Path, h.Why)
+		}
+	}
 	if s.Unread > 0 {
 		fmt.Fprintf(stdout, "The last %d bytes of this machine's state could not be read: a cycle was writing them, or they are damaged. Run status again.\n", s.Unread)
 	}

@@ -40,10 +40,9 @@ import (
 
 // WorkspacePolicy is what a workspace cycle is to do.
 type WorkspacePolicy struct {
-	// Root is the workspace root: an absolute path, C:\src.
+	// Root is the workspace root: an absolute path, C:\src. Its ignore
+	// file's rules are the cycle's to read (design, step 9).
 	Root string
-	// Rules are the owner's ignore file's.
-	Rules workspace.Rules
 	// BlobLimit is the largest file kept, in bytes.
 	BlobLimit int64
 	// Deadline, when set, is how long the cycle may run: it stops between
@@ -53,6 +52,10 @@ type WorkspacePolicy struct {
 	Deadline time.Duration
 	// Deep asks the scan to ask every file its size and time.
 	Deep bool
+	// LetIn lets in, this cycle, the files a change of rules or markers let
+	// in that the group does not track: without it they wait (design, step
+	// 9, revision item 4), as what goes up is never taken back.
+	LetIn bool
 	// versions, when set, is the most versions a record and a batch hold:
 	// lowered by tests to make many of a few files.
 	versions int
@@ -84,6 +87,13 @@ type WorkspaceReport struct {
 	Written, Removed []string
 	// Frozen are the paths it left as they are, each said in Notes.
 	Frozen []string
+	// Held are the paths the group tracks that this machine's rules or
+	// markers hold here: kept on every machine, not synchronized here. Each
+	// is said in Notes once, the cycle it is first held (design, step 9).
+	Held []string
+	// Waiting are the files a change of rules or markers let in, which the
+	// group does not track: not published until let in (LetIn).
+	Waiting []string
 	// Notes are what a person should know.
 	Notes []string
 	// Cut is set when the cycle stopped at its deadline: the next goes on.
@@ -113,6 +123,21 @@ type wrun struct {
 	frozen, hold map[string]string
 	// paths are the graph's paths as the logs left them, sorted once.
 	paths []string
+	// rules are the union of every version of the ignore file this machine
+	// knows (wrules.go).
+	rules workspace.Rules
+	// held are the tracked paths this scan holds here, and why; quiet, those
+	// already held by the last scan, not said again.
+	held  map[string]string
+	quiet map[string]bool
+	// waiting are the files let in by a change of rules or markers, not yet
+	// let in (LetIn); waitingContent, the contents they hold, whose
+	// deletions wait with them (a file moved into a waiting folder).
+	waiting        map[string]bool
+	waitingContent map[string]bool
+	// ruleTexts are the ignore file's versions this cycle's scan is judged
+	// by, kept with the scan for the next (wrules.go).
+	ruleTexts map[string][]byte
 	// groups are the versions made here, those that go together in one
 	// group; files, the file each made content is read from.
 	groups [][]Version
@@ -139,7 +164,8 @@ func workspaceCycle(ctx context.Context, m Machine, p WorkspacePolicy, crash fun
 		s.maxVersions = p.versions
 	}
 	c := &wrun{s: s, p: p, crash: crash, start: time.Now(), disk: map[string]workspace.File{}, gone: map[string]bool{},
-		frozen: map[string]string{}, hold: map[string]string{}, files: map[string]workspace.File{}}
+		frozen: map[string]string{}, hold: map[string]string{}, files: map[string]workspace.File{},
+		held: map[string]string{}, quiet: map[string]bool{}, waiting: map[string]bool{}}
 	if crash == nil {
 		c.crash = func(string) error { return nil }
 	}
@@ -151,9 +177,26 @@ func workspaceCycle(ctx context.Context, m Machine, p WorkspacePolicy, crash fun
 	for path, why := range c.hold {
 		c.freeze(path, why)
 	}
-	c.r.Frozen = slices.Sorted(maps.Keys(c.frozen))
-	for _, path := range c.r.Frozen {
-		c.r.Notes = append(c.r.Notes, path+": "+c.frozen[path])
+	c.r.Held = slices.Sorted(maps.Keys(c.held))
+	for _, path := range slices.Sorted(maps.Keys(c.frozen)) {
+		if _, held := c.held[path]; !held {
+			c.r.Frozen = append(c.r.Frozen, path)
+			c.r.Notes = append(c.r.Notes, path+": "+c.frozen[path])
+		}
+	}
+	// What is held here is said once, the cycle it is first held, and
+	// counted every cycle (design, step 9, revision item 1).
+	for _, path := range c.r.Held {
+		if !c.quiet[path] {
+			c.r.Notes = append(c.r.Notes, path+": "+c.held[path]+": kept on every machine, not synchronized here while so")
+		}
+	}
+	if n := len(c.r.Held); n > 0 {
+		c.r.Notes = append(c.r.Notes, fmt.Sprintf("%d files the group keeps are held here by the rules or markers, not synchronized here (workspace status lists them)", n))
+	}
+	c.r.Waiting = slices.Sorted(maps.Keys(c.waiting))
+	if n := len(c.r.Waiting); n > 0 {
+		c.r.Notes = append(c.r.Notes, fmt.Sprintf("%d files kept out until now are let in by a change of rules or markers (%s): they wait until let in, as what goes up stays", n, strings.Join(sortedFirst(c.r.Waiting, 3), ", ")))
 	}
 	return c.r, err
 }
@@ -183,6 +226,12 @@ func (c *wrun) run(ctx context.Context) error {
 		return err
 	}
 	s.state.Cycle++
+	c.paths = s.graph.Paths()
+	rules, err := c.takeRules(ctx)
+	if err != nil {
+		return err
+	}
+	c.rules = rules
 
 	if err := c.scan(ctx); err != nil {
 		return err
@@ -199,7 +248,7 @@ func (c *wrun) run(ctx context.Context) error {
 	if err := c.publish(ctx); err != nil {
 		return err
 	}
-	w, err := workspace.NewWriter(c.p.Root, c.p.Rules)
+	w, err := workspace.NewWriter(c.p.Root, c.rules)
 	if err != nil {
 		return err
 	}
@@ -233,7 +282,6 @@ func (c *wrun) freeze(path, why string) {
 // the scan could not tell keeps what the store kept of it.
 func (c *wrun) scan(ctx context.Context) error {
 	s := c.s
-	c.paths = s.graph.Paths()
 	last := s.store.lastScan()
 	cached := map[string]bool{}
 	for _, f := range last.Files {
@@ -244,7 +292,7 @@ func (c *wrun) scan(ctx context.Context) error {
 			last.Files = append(last.Files, workspace.File{Path: path})
 		}
 	}
-	scanner := workspace.Scanner{Root: c.p.Root, Rules: c.p.Rules, MaxSize: c.p.BlobLimit, Deep: c.p.Deep}
+	scanner := workspace.Scanner{Root: c.p.Root, Rules: c.rules, MaxSize: c.p.BlobLimit, Deep: c.p.Deep}
 	switch {
 	case c.p.scanBy != 0:
 		scanner.Until = c.start.Add(c.p.scanBy)
@@ -331,19 +379,93 @@ func (c *wrun) scan(ctx context.Context) error {
 	}
 
 	// What the scan could not tell, and what the rules keep here, at a path
-	// or a folder above it, by their folds.
-	unknown, held := map[string]bool{}, map[string]bool{}
+	// or a folder above it, by their folds (design, step 9).
+	unknown := map[string]bool{}
+	var unknownSorted []string
 	for _, u := range scan.Unknown {
-		unknown[workspace.Fold(strings.TrimSuffix(u, "/"))] = true
+		f := workspace.Fold(strings.TrimSuffix(u, "/"))
+		unknown[f] = true
+		unknownSorted = append(unknownSorted, f)
 	}
+	slices.Sort(unknownSorted)
+	prev := s.store.lastHolds()
+	holds := map[string]hold{}
 	for _, h := range scan.Held {
-		held[workspace.Fold(h.Path)] = true
+		why := h.Why
+		// A file held now by its size alone keeps the hold it had: found by
+		// the independent review of step 9a, an ignored log grown large as
+		// its rule went was let in once rotated small.
+		if old, ok := prev[h.Path]; ok && why == workspace.TooLarge && old.Why != workspace.TooLarge {
+			why = old.Why
+		}
+		holds[h.Path] = hold{Why: why}
 	}
-	for path := range s.state.Local {
-		c.frozenHere(path, unknown, held)
+	// A path the group keeps that the rules hold by name, with no folder
+	// here for the scan to hold, is held too: found by the same review, it
+	// was refused by the writer and said every cycle.
+	for _, path := range c.knownPaths() {
+		if _, on := c.disk[path]; on || within(path, unknown) || !c.tracked(path) {
+			continue
+		}
+		if why := c.rules.Path(path); why != workspace.Kept {
+			holds[path] = hold{Why: why}
+		}
 	}
-	for _, path := range c.paths {
-		c.frozenHere(path, unknown, held)
+	// A hold the scan could not see again, a folder cut short or a file
+	// that could not be read, is kept: found by the same review, it was
+	// forgotten, and what it held went up the next cycle.
+	for path, h := range prev {
+		if _, ok := holds[path]; ok {
+			continue
+		}
+		if within(path, unknown) || anyBelow(unknownSorted, workspace.Fold(path)) {
+			holds[path] = h
+		}
+	}
+	held := map[string]bool{}
+	heldBy := map[string]string{}
+	for path := range holds {
+		held[workspace.Fold(path)] = true
+		heldBy[workspace.Fold(path)] = path
+	}
+	// What was held before, as the scan saw it: a hold kept for a waiting
+	// file says nothing of the paths below it.
+	seen := map[string]string{}
+	widening := map[string]string{}
+	for path, h := range prev {
+		if !h.Waiting {
+			seen[workspace.Fold(path)] = path
+		}
+		if h.Why != workspace.TooLarge {
+			widening[workspace.Fold(path)] = path
+		}
+	}
+	for _, path := range c.knownPaths() {
+		c.frozenHere(path, unknown, held, func(p string) string { return holds[coveringHold(p, heldBy)].Why.String() }, seen)
+	}
+
+	// A widening waits (design, step 9, revision item 4): a file this
+	// machine does not keep, which the last scan held (but by its size) and
+	// this one does not, is not published until let in; the hold that
+	// covered it is kept meanwhile, marked, so the next scan still sees it.
+	// Only what was said is let in: found by the same review, LetIn let in
+	// widenings of the same cycle, never said.
+	c.waitingContent = map[string]bool{}
+	for path, f := range c.disk {
+		if c.localHas(path) || within(path, held) {
+			continue
+		}
+		hold := coveringHold(path, widening)
+		if hold == "" || (c.p.LetIn && prev[hold].Waiting) {
+			continue
+		}
+		c.waiting[path] = true
+		h := prev[hold]
+		h.Waiting = true
+		holds[hold] = h
+		if sum, err := hexSum(f.Hash); err == nil {
+			c.waitingContent[s.contentName(sum)] = true
+		}
 	}
 
 	// The scan kept at once, what it could not tell kept as the store had
@@ -366,7 +488,7 @@ func (c *wrun) scan(ctx context.Context) error {
 	}
 	saved := scan
 	saved.Files = keep
-	if err := s.store.saveScan(saved); err != nil {
+	if err := s.store.saveScan(saved, holds, c.ruleTexts); err != nil {
 		return err
 	}
 	c.sweep(scan)
@@ -400,14 +522,62 @@ func (c *wrun) sweep(scan workspace.Scan) {
 var writerTemp = regexp.MustCompile(`^` + regexp.QuoteMeta(atomicfile.TempPrefix) + `[A-Z2-7]{26}$`)
 
 // frozenHere leaves path as it is when the scan could not tell it, or the
-// rules keep it here: it is never published as deleted, nor written.
-func (c *wrun) frozenHere(path string, unknown, held map[string]bool) {
+// rules keep it here: it is never published as deleted, nor written. A
+// tracked path held here is held locally (design, step 9, revision item 1):
+// said once, the cycle the hold starts, by its reason. A path the group
+// keeps no content of is left alone: found by the independent review of
+// step 9a, one deleted long ago was said every cycle.
+func (c *wrun) frozenHere(path string, unknown, held map[string]bool, why func(string) string, before map[string]string) {
 	switch {
 	case within(path, unknown):
 		c.freeze(path, "its state cannot be told now")
-	case within(path, held):
+	case within(path, held) && c.tracked(path):
 		c.freeze(path, "the rules keep it on this machine")
+		c.held[path] = "held here as " + why(path)
+		if coveringHold(path, before) != "" {
+			c.quiet[path] = true
+		}
 	}
+}
+
+// knownPaths returns the paths the graph and this machine's versions know,
+// sorted, each once.
+func (c *wrun) knownPaths() []string {
+	out := slices.Clone(c.paths)
+	for path := range c.s.state.Local {
+		if _, ok := c.s.graph.byPath[path]; !ok {
+			out = append(out, path)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// anyBelow tells whether sorted, a sorted list of folded paths, holds p or a
+// path below it.
+func anyBelow(sorted []string, p string) bool {
+	i, _ := slices.BinarySearch(sorted, p)
+	return i < len(sorted) && (sorted[i] == p || strings.HasPrefix(sorted[i], p+"/"))
+}
+
+// localHas tells whether this machine's version of path holds a content.
+func (c *wrun) localHas(path string) bool {
+	v, ok := c.s.graph.Version(c.s.state.Local[path])
+	return ok && v.Content != ""
+}
+
+// tracked tells whether the group keeps path: this machine's version of it,
+// or a head, holds a content.
+func (c *wrun) tracked(path string) bool {
+	if v, ok := c.s.graph.Version(c.s.state.Local[path]); ok && v.Content != "" {
+		return true
+	}
+	for _, h := range c.s.graph.Heads(path) {
+		if v, _ := c.s.graph.Version(h); v.Content != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // within tells whether path, or a folder above it, is in folds, a set of
@@ -432,7 +602,7 @@ func (c *wrun) local() error {
 	s := c.s
 	var arrivals, deletions []Version
 	for _, path := range slices.Sorted(maps.Keys(c.disk)) {
-		if _, ok := c.frozen[path]; ok {
+		if _, ok := c.frozen[path]; ok || c.waiting[path] {
 			continue
 		}
 		f := c.disk[path]
@@ -485,6 +655,13 @@ func (c *wrun) local() error {
 		at := s.state.Local[path]
 		v, ok := s.graph.Version(at)
 		if !ok || v.Content == "" {
+			continue
+		}
+		// A file moved into a folder that waits to be let in waits with it:
+		// found by the independent review of step 9a, its deletion went up
+		// alone, and the other machines removed the file.
+		if c.waitingContent[v.Content] {
+			c.freeze(path, "moved where files wait to be let in: its deletion waits with them")
 			continue
 		}
 		// Found by the independent review of the cycle: a removal this
@@ -887,7 +1064,7 @@ func (c *wrun) work(ctx context.Context, jobs []wjob, local map[string]string) e
 		if len(queue) == 0 {
 			continue
 		}
-		w, err := workspace.NewWriter(c.p.Root, c.p.Rules)
+		w, err := workspace.NewWriter(c.p.Root, c.rules)
 		if err != nil {
 			return err
 		}

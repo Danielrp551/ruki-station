@@ -86,14 +86,40 @@ const (
 
 // The kinds of entry.
 const (
-	opHead    byte = 1 // the state but its versions and Local: JSON
-	opVersion byte = 2 // a version
-	opLocal   byte = 3 // a path and the version it is here, "" for none
-	opFile    byte = 4 // a file as the scan cache keeps it
-	opGone    byte = 5 // a path the scan cache no longer keeps
-	opStarted byte = 6 // when the scan cached began, Unix nanoseconds
-	opBlob    byte = 7 // a content's SHA-256 and where this machine stored it
+	opHead    byte = 1  // the state but its versions and Local: JSON
+	opVersion byte = 2  // a version
+	opLocal   byte = 3  // a path and the version it is here, "" for none
+	opFile    byte = 4  // a file as the scan cache keeps it
+	opGone    byte = 5  // a path the scan cache no longer keeps
+	opStarted byte = 6  // when the scan cached began, Unix nanoseconds
+	opBlob    byte = 7  // a content's SHA-256 and where this machine stored it
+	opHeld    byte = 8  // a path the last scan held, why, and whether a waiting file keeps it (design, step 9)
+	opUnheld  byte = 9  // a path the last scan no longer holds
+	opRules   byte = 10 // a version of the ignore file the last scan was judged by: its content name and text
+	opNoRules byte = 11 // a version of the ignore file no longer among them
 )
+
+// hold is a hold the last scan made, or kept: why, and whether it is kept
+// only for a file it covered that waits to be let in (design, step 9).
+type hold struct {
+	Why     workspace.Reason
+	Waiting bool
+}
+
+// waitingBit marks, in a hold's entry, one kept for a waiting file.
+const waitingBit = 1 << 20
+
+func (h hold) code() int64 {
+	c := int64(h.Why)
+	if h.Waiting {
+		c |= waitingBit
+	}
+	return c
+}
+
+func holdOf(code int64) hold {
+	return hold{Why: workspace.Reason(code &^ waitingBit), Waiting: code&waitingBit != 0}
+}
 
 var castagnoli = crc32.MakeTable(crc32.Castagnoli)
 
@@ -136,6 +162,14 @@ type store struct {
 	files    map[string]workspace.File
 	started  int64
 	blobs    map[string]string
+	// held are what the last scan held (folders and files), and why, with
+	// what a widening keeps held until it is let in (design, step 9).
+	held map[string]hold
+	// rules are the texts of the versions of the ignore file the last scan
+	// was judged by, by content name: the next scan is judged by them too,
+	// so a rule written over goes only once a scan judged without it is
+	// kept (found by the independent review of step 9a).
+	rules map[string][]byte
 }
 
 func newStore(path string) *store {
@@ -143,6 +177,7 @@ func newStore(path string) *store {
 		path: path, slack: compactSlack, prepare: atomicfile.PrepareFrom,
 		versions: map[string]Version{}, local: map[string]string{},
 		files: map[string]workspace.File{}, blobs: map[string]string{},
+		held: map[string]hold{}, rules: map[string][]byte{},
 	}
 }
 
@@ -489,6 +524,31 @@ func (s *store) apply(p []byte) error {
 			}
 			s.blobs[sum] = name
 			s.live += blobSize(sum, name)
+		case opHeld:
+			path, h := r.str(), holdOf(r.int())
+			if _, ok := s.held[path]; !ok {
+				s.live += heldSize(path)
+			}
+			s.held[path] = h
+		case opRules:
+			name, text := r.str(), r.bytes()
+			if old, ok := s.rules[name]; ok {
+				s.live -= int64(len(name) + len(old))
+			}
+			s.rules[name] = text
+			s.live += int64(len(name) + len(text))
+		case opNoRules:
+			name := r.str()
+			if old, ok := s.rules[name]; ok {
+				s.live -= int64(len(name) + len(old))
+				delete(s.rules, name)
+			}
+		case opUnheld:
+			path := r.str()
+			if _, ok := s.held[path]; ok {
+				s.live -= heldSize(path)
+				delete(s.held, path)
+			}
 		default:
 			return fmt.Errorf("an entry of kind %d, which this program does not know: is the state of a newer version?", kind)
 		}
@@ -510,6 +570,8 @@ func localSize(path, id string) int64 { return int64(3 + len(path) + len(id)) }
 func fileSize(f workspace.File) int64 { return int64(1 + len(f.Path) + len(f.Hash) + 16) }
 
 func blobSize(sum, name string) int64 { return int64(3 + len(sum) + len(name)) }
+
+func heldSize(path string) int64 { return int64(3 + len(path)) }
 
 // writable says why nothing can be written to the store, if anything does.
 func (s *store) writable() error {
@@ -753,6 +815,18 @@ func (s *store) writeAll(out io.Writer) error {
 			return err
 		}
 	}
+	for _, path := range slices.Sorted(maps.Keys(s.held)) {
+		w.held(path, s.held[path])
+		if err := flushFull(); err != nil {
+			return err
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(s.rules)) {
+		w.rules(name, s.rules[name])
+		if err := flushFull(); err != nil {
+			return err
+		}
+	}
 	w.headBytes(s.head)
 	for _, p := range w.frames() {
 		if err := put(p); err != nil {
@@ -796,10 +870,39 @@ func (s *store) lastScan() workspace.Scan {
 	return scan
 }
 
-// saveScan keeps scan's files as the scan cache, and commits: a cycle
-// stopped after its scan does not scan again what it read.
-func (s *store) saveScan(scan workspace.Scan) error {
+// lastHolds returns what the last scan held, and why.
+func (s *store) lastHolds() map[string]hold { return maps.Clone(s.held) }
+
+// lastRules returns the texts of the ignore file's versions the last scan
+// was judged by, by content name.
+func (s *store) lastRules() map[string][]byte { return maps.Clone(s.rules) }
+
+// saveScan keeps scan's files as the scan cache, held as what the scan
+// held, and rules as the ignore file's versions the next is judged by too,
+// and commits: a cycle stopped after its scan does not scan again what it
+// read.
+func (s *store) saveScan(scan workspace.Scan, held map[string]hold, rules map[string][]byte) error {
 	var w opWriter
+	for _, path := range slices.Sorted(maps.Keys(held)) {
+		if old, ok := s.held[path]; !ok || old != held[path] {
+			w.held(path, held[path])
+		}
+	}
+	for _, path := range slices.Sorted(maps.Keys(s.held)) {
+		if _, ok := held[path]; !ok {
+			w.unheld(path)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(rules)) {
+		if old, ok := s.rules[name]; !ok || !bytes.Equal(old, rules[name]) {
+			w.rules(name, rules[name])
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(s.rules)) {
+		if _, ok := rules[name]; !ok {
+			w.noRules(name)
+		}
+	}
 	seen := make(map[string]bool, len(scan.Files))
 	for _, f := range scan.Files {
 		seen[f.Path] = true
@@ -956,6 +1059,32 @@ func (w *opWriter) gone(path string) {
 func (w *opWriter) started(t int64) {
 	w.b = append(w.b, opStarted)
 	w.int(t)
+	w.next()
+}
+
+func (w *opWriter) held(path string, h hold) {
+	w.b = append(w.b, opHeld)
+	w.str(path)
+	w.int(h.code())
+	w.next()
+}
+
+func (w *opWriter) rules(name string, text []byte) {
+	w.b = append(w.b, opRules)
+	w.str(name)
+	w.str(string(text))
+	w.next()
+}
+
+func (w *opWriter) noRules(name string) {
+	w.b = append(w.b, opNoRules)
+	w.str(name)
+	w.next()
+}
+
+func (w *opWriter) unheld(path string) {
+	w.b = append(w.b, opUnheld)
+	w.str(path)
 	w.next()
 }
 

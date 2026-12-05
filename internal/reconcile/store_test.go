@@ -137,7 +137,7 @@ func TestAStoreKeepsWhatItWasGiven(t *testing.T) {
 	}
 	scan := workspace.Scan{Started: time.Unix(0, 1234567890), Files: []workspace.File{
 		{Path: "a", Size: 1, ModTime: 2, Hash: "h1"}, {Path: "b/c", Size: 3, ModTime: 4, Hash: "h2", Zone: 3}}}
-	if err := s.saveScan(scan); err != nil {
+	if err := s.saveScan(scan, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.wrote(st, "w", "id-w", &workspace.File{Path: "w", Size: 9, ModTime: 10, Hash: "h3"}); err != nil {
@@ -179,11 +179,11 @@ func TestAScanIsSavedByWhatChanged(t *testing.T) {
 	dir, s, st := newTestStore(t)
 	first := workspace.Scan{Started: time.Unix(5, 0), Files: []workspace.File{
 		{Path: "a", Size: 1, Hash: "1"}, {Path: "b", Size: 2, Hash: "2"}, {Path: "c", Size: 3, Hash: "3"}}}
-	if err := s.saveScan(first); err != nil {
+	if err := s.saveScan(first, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	before := s.size
-	if err := s.saveScan(first); err != nil {
+	if err := s.saveScan(first, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if s.size != before {
@@ -191,7 +191,7 @@ func TestAScanIsSavedByWhatChanged(t *testing.T) {
 	}
 	second := workspace.Scan{Started: time.Unix(6, 0), Files: []workspace.File{
 		{Path: "a", Size: 1, Hash: "1"}, {Path: "c", Size: 30, Hash: "33"}, {Path: "d", Size: 4, Hash: "4"}}}
-	if err := s.saveScan(second); err != nil {
+	if err := s.saveScan(second, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	st.Local["a"] = "id-a"
@@ -211,7 +211,7 @@ func TestAScanIsSavedByWhatChanged(t *testing.T) {
 	if _, ok := back.Local["a"]; ok {
 		t.Error("a path written as removed is still on a version")
 	}
-	if err := again.saveScan(workspace.Scan{}); err != nil {
+	if err := again.saveScan(workspace.Scan{}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if last := again.lastScan(); !last.Started.IsZero() || len(last.Files) != 0 {
@@ -738,7 +738,7 @@ func TestAStoreIsWrittenAnewWhenMostlyStale(t *testing.T) {
 		t.Fatal(err)
 	}
 	scan := workspace.Scan{Started: time.Unix(0, 77), Files: []workspace.File{{Path: "a", Size: 1, Hash: "h"}}}
-	if err := s.saveScan(scan); err != nil {
+	if err := s.saveScan(scan, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.storedBlob(fmt.Sprintf("%064x", 0), "name"); err != nil {

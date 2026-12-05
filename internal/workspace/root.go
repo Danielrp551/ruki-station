@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/Danielrp551/ruki-station/internal/claudestate"
@@ -96,7 +97,7 @@ func judgeFolder(dir string) (Reason, error) {
 		// disk may tell case apart, and such folders are spelled in lower
 		// case.
 		spellings := []string{name}
-		if lower := strings.ToLower(name); lower != name {
+		if lower := strings.ToLower(name); lower != name && !foldsCase {
 			spellings = append(spellings, lower)
 		}
 		for _, n := range spellings {
@@ -143,3 +144,8 @@ func judgeFolder(dir string) (Reason, error) {
 // browserFiles are the names that mark a browser's profile: a link of one
 // of these names marks nothing.
 var browserFiles = names("Local State", "Login Data", "Cookies", "Web Data", "prefs.js", "key4.db", "logins.json", "cookies.sqlite")
+
+// foldsCase tells whether this system's file names fold case, as Windows's
+// and macOS's do: a marker asked for in one case is found in any, and a
+// second spelling would cost a lookup more per marker and folder, each scan.
+const foldsCase = runtime.GOOS == "windows" || runtime.GOOS == "darwin"

@@ -373,7 +373,9 @@ func (w *walk) file(path string, d fs.DirEntry) {
 		w.unknown(path, "changed while it was listed: the next scan looks again")
 		return
 	case info.Size() > w.s.MaxSize:
-		w.problem(path, fmt.Sprintf("holds %d bytes, more than the %d kept", info.Size(), w.s.MaxSize))
+		// Held, as the rules hold: found by the independent review of step
+		// 9's design, a file grown past the size was unknown for ever.
+		w.out.Held = append(w.out.Held, Note{Path: path, Why: TooLarge})
 		return
 	}
 	f := File{Path: path, Size: info.Size(), ModTime: info.ModTime().UnixNano()}
@@ -439,7 +441,10 @@ func (w *walk) readPending() error {
 			w.out.Unknown = append(w.out.Unknown, p.f.Path)
 		case r.err != nil:
 			w.unknown(p.f.Path, r.err.Error())
-		case r.secret:
+		case r.secret && !IsIgnoreFile(p.f.Path):
+			// The ignore file is never held for what it holds: found by the
+			// independent review of step 9's design, an example key in one
+			// of its comments held it, and the rules stopped travelling.
 			w.out.Held = append(w.out.Held, Note{Path: p.f.Path, Why: Secret})
 		default:
 			p.f.Hash, p.f.Zone = r.hash, r.zone

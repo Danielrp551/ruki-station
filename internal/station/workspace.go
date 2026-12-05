@@ -3,16 +3,10 @@ package station
 import (
 	"context"
 	"errors"
-	"fmt"
-	"io/fs"
-	"os"
-	"path/filepath"
 	"time"
 
-	"github.com/Danielrp551/ruki-station/internal/atomicfile"
 	"github.com/Danielrp551/ruki-station/internal/lockfile"
 	"github.com/Danielrp551/ruki-station/internal/reconcile"
-	"github.com/Danielrp551/ruki-station/internal/workspace"
 )
 
 // The workspace group (design, step 8): the files under a root, C:\src,
@@ -114,42 +108,9 @@ func (s Station) workspaceSync(ctx context.Context) (reconcile.WorkspaceReport, 
 	if _, err := ws.checkRoot(root, ws.recordedFolders()...); err != nil {
 		return reconcile.WorkspaceReport{}, err
 	}
-	rules, err := readRules(root)
-	if err != nil {
-		return reconcile.WorkspaceReport{}, err
-	}
-	return reconcile.WorkspaceCycle(ctx, m, reconcile.WorkspacePolicy{Root: root, Rules: rules, BlobLimit: WorkspaceBlobLimit, Deadline: WorkspaceDeadline})
-}
-
-// maxIgnoreFile is the most bytes an ignore file may hold: it arrives from
-// other machines, and holds at most a thousand rules.
-const maxIgnoreFile = 1 << 20
-
-// readRules reads the rules of the root's ignore file, none when there is
-// none. A rule not taken stops the cycle: it may have been meant to leave
-// out what would otherwise go up, for good.
-func readRules(root string) (workspace.Rules, error) {
-	path := filepath.Join(root, workspace.IgnoreFile)
-	info, err := os.Lstat(path)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return workspace.Rules{}, nil
-	case err != nil:
-		return workspace.Rules{}, fmt.Errorf("station: %w", err)
-	case !info.Mode().IsRegular():
-		return workspace.Rules{}, fmt.Errorf("station: %s is not a plain file", path)
-	case info.Size() > maxIgnoreFile:
-		return workspace.Rules{}, fmt.Errorf("station: %s holds %d bytes, more than the %d an ignore file may", path, info.Size(), maxIgnoreFile)
-	}
-	data, err := atomicfile.ReadFile(path)
-	if err != nil {
-		return workspace.Rules{}, fmt.Errorf("station: %w", err)
-	}
-	rules, errs := workspace.ParseRules(data)
-	if len(errs) > 0 {
-		return workspace.Rules{}, fmt.Errorf("station: %s: %w; fix it before synchronizing", path, errors.Join(errs...))
-	}
-	return rules, nil
+	// The ignore file's rules are the cycle's to read: every version of it
+	// this machine knows holds (design, step 9).
+	return reconcile.WorkspaceCycle(ctx, m, reconcile.WorkspacePolicy{Root: root, BlobLimit: WorkspaceBlobLimit, Deadline: WorkspaceDeadline})
 }
 
 // WorkspaceStatus is what this machine knows of its workspace group.

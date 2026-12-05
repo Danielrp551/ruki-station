@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf16"
@@ -40,6 +41,9 @@ const (
 	// Remote is a remote's folder, which a folder remote, or a server's,
 	// keeps: its objects are encrypted, and synchronized already.
 	Remote
+	// TooLarge is a file larger than the size kept (design, step 9): held
+	// as the rules hold, rather than unknown for ever.
+	TooLarge
 )
 
 func (r Reason) String() string {
@@ -60,6 +64,8 @@ func (r Reason) String() string {
 		return "ignored by " + IgnoreFile
 	case Remote:
 		return "a remote's folder, which synchronization keeps"
+	case TooLarge:
+		return "larger than the size kept"
 	}
 	return fmt.Sprintf("Reason(%d)", int(r))
 }
@@ -67,6 +73,10 @@ func (r Reason) String() string {
 // IgnoreFile is the file, at a workspace root, whose rules leave more out.
 // It is synchronized like any other file, and no rule leaves it out.
 const IgnoreFile = ".rukiignore"
+
+// IsIgnoreFile tells whether p, a path below the root with "/", is the
+// root's ignore file, by its fold.
+func IsIgnoreFile(p string) bool { return Fold(p) == Fold(IgnoreFile) }
 
 // Entry is a name in a folder, as a scan lists it.
 type Entry struct {
@@ -247,7 +257,10 @@ func (r Rules) Path(p string) Reason {
 // its content: see Sniff.
 func (r Rules) File(file string) Reason {
 	name := path.Base(file)
-	if file == IgnoreFile {
+	// The root's ignore file, by its fold: found by the independent review
+	// of step 9's design, one made as .RukiIgnore on Windows was another
+	// name to a machine that tells case apart.
+	if IsIgnoreFile(file) {
 		return Kept
 	}
 	original := name
@@ -499,6 +512,13 @@ func names(list ...string) map[string]bool {
 // Rules are the rules of an ignore file. The zero value has none.
 type Rules struct {
 	patterns []pattern
+}
+
+// Union returns rules that leave out what either leaves out: a machine that
+// knows several versions of the ignore file holds by all of them (design,
+// step 9), so a rule not yet everywhere uploads nothing.
+func (r Rules) Union(o Rules) Rules {
+	return Rules{patterns: append(slices.Clip(r.patterns), o.patterns...)}
 }
 
 type pattern struct {

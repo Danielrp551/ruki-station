@@ -157,8 +157,9 @@ func TestScanKeepsHoldsAndSays(t *testing.T) {
 			t.Errorf("held %s = %v, want %v", path, h[path], why)
 		}
 	}
-	if p := problem(s, "acme/big.bin"); !strings.Contains(p, "more than the 100 kept") {
-		t.Errorf("big.bin: %q", p)
+	// A file larger than kept is held by its size (design, step 9).
+	if h["acme/big.bin"] != TooLarge || problem(s, "acme/big.bin") != "" {
+		t.Errorf("big.bin: held %v, problem %q", h["acme/big.bin"], problem(s, "acme/big.bin"))
 	}
 	if p := problem(s, "acme/a~1.md"); !strings.Contains(p, "short 8.3") {
 		t.Errorf("a~1.md: %q", p)
@@ -395,8 +396,10 @@ func TestScanTakesForGoneOnlyWhatIsGone(t *testing.T) {
 	if !slices.Equal(second.Gone, []string{"deleted.md", "dir/one.md", "dir/two.md"}) {
 		t.Errorf("gone = %v", second.Gone)
 	}
-	if !slices.Equal(second.Unknown, []string{"grows.md"}) || !strings.Contains(problem(second, "grows.md"), "more than the 40 kept") {
-		t.Errorf("unknown = %v, problems %v", second.Unknown, second.Problems)
+	// A file grown past the size kept is held by its size, never unknown for
+	// ever: found by the independent review of step 9's design.
+	if len(second.Unknown) != 0 || held(second)["grows.md"] != TooLarge {
+		t.Errorf("unknown = %v, held %v", second.Unknown, second.Held)
 	}
 	if held(second)["later-held"] != Derived || held(second)["becomes-secret.md"] != Secret {
 		t.Errorf("held = %v", second.Held)
@@ -587,8 +590,8 @@ func TestScanSortsWhatItSays(t *testing.T) {
 	if !slices.Equal(s.Read, []string{"a.md", "a/b.md"}) || !slices.Equal(paths(s.Files), []string{"a.md", "a/b.md"}) {
 		t.Errorf("read %v, files %v", s.Read, paths(s.Files))
 	}
-	if len(s.Problems) != 2 || s.Problems[0].Path != "a.big" || s.Problems[1].Path != "a/c.big" {
-		t.Errorf("problems %v", s.Problems)
+	if len(s.Held) != 2 || s.Held[0].Path != "a.big" || s.Held[1].Path != "a/c.big" {
+		t.Errorf("held %v", s.Held)
 	}
 	last := Scan{Files: []File{{Path: "z.md"}, {Path: "m.md"}, {Path: "a/x.md"}, {Path: "a.x"}}}
 	s, err = sc.Scan(ctx, last)

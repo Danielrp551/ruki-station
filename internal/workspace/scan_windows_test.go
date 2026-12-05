@@ -60,9 +60,9 @@ func TestScanSaysAFileHeldElsewhereAsUnknown(t *testing.T) {
 	if !slices.Equal(paths(s.Files), []string{"ok.md"}) || !slices.Equal(s.Unknown, []string{"held.md"}) {
 		t.Errorf("files %v, unknown %v, problems %v", paths(s.Files), s.Unknown, s.Problems)
 	}
-	// held.md is said after the walk, zzz.bin during it: still in order.
-	if len(s.Problems) != 2 || s.Problems[0].Path != "held.md" || s.Problems[1].Path != "zzz.bin" {
-		t.Errorf("problems %v", s.Problems)
+	// held.md is said; zzz.bin, larger than kept, is held by its size.
+	if len(s.Problems) != 1 || s.Problems[0].Path != "held.md" || len(s.Held) != 1 || s.Held[0].Why != TooLarge {
+		t.Errorf("problems %v, held %v", s.Problems, s.Held)
 	}
 	if _, err := os.Stat(full); err != nil {
 		t.Fatal(err)
@@ -167,6 +167,13 @@ func TestScanTakesAFolderWhoseMarkerCannotBeReadAsUnknown(t *testing.T) {
 	put(t, root, "acme/scratch/state.json", "{}\n")
 	put(t, root, "acme/keep.md", "k\n")
 	hold(t, marker)
+	// The root's checks, which ask the folders above it for their markers,
+	// are made once before the time is taken: cold, under a machine's load,
+	// they take hundreds of milliseconds, and the bound is for what the scan
+	// reads below the root.
+	if err := CheckRoot(root); err != nil {
+		t.Fatal(err)
+	}
 	began := time.Now()
 	s, err := Scanner{Root: root, MaxSize: 1 << 20}.Scan(ctx, Scan{})
 	if err != nil {
@@ -175,7 +182,9 @@ func TestScanTakesAFolderWhoseMarkerCannotBeReadAsUnknown(t *testing.T) {
 	if !slices.Equal(paths(s.Files), []string{"acme/keep.md"}) || !slices.Equal(s.Unknown, []string{"acme/scratch/"}) {
 		t.Errorf("files %v, unknown %v, problems %v", paths(s.Files), s.Unknown, s.Problems)
 	}
-	if took := time.Since(began); took > time.Second {
+	// A scan that waited for the marker took at least atomicfile's patience,
+	// two seconds: a bound of one failed under the full suite's load.
+	if took := time.Since(began); took >= 2*time.Second {
 		t.Errorf("the scan took %v: it waited for a file another program holds", took)
 	}
 }
