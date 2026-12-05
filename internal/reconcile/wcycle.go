@@ -1,0 +1,1034 @@
+package reconcile
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"hash/fnv"
+	"io"
+	"io/fs"
+	"maps"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Danielrp551/ruki-station/internal/atomicfile"
+	"github.com/Danielrp551/ruki-station/internal/ledger"
+	"github.com/Danielrp551/ruki-station/internal/remote"
+	"github.com/Danielrp551/ruki-station/internal/workspace"
+)
+
+// The workspace class's cycle (design, step 7f). Memory's is cycle.go, as
+// it was: this one shares the session, the graph, the logs and the members
+// with it, and nothing that touches a content.
+//
+// A cycle reads the logs, scans the root, keeps the scan, makes versions of
+// what changed here, publishes them batch by batch (blobs, then their
+// records, then a commit), and writes what the other machines published,
+// each step durable before the next: a cycle stopped anywhere leaves the
+// next one to go on. A path two machines changed apart is left as it is on
+// both and said: merging is step 10. A path the rules keep here, or whose
+// state cannot be told now, is never published as deleted and never
+// written.
+
+// WorkspacePolicy is what a workspace cycle is to do.
+type WorkspacePolicy struct {
+	// Root is the workspace root: an absolute path, C:\src.
+	Root string
+	// Rules are the owner's ignore file's.
+	Rules workspace.Rules
+	// BlobLimit is the largest file kept, in bytes.
+	BlobLimit int64
+	// Deadline, when set, is how long the cycle may run: it stops between
+	// durable steps once past it, and the next goes on (design, finding 5;
+	// the system stops a task at 10 minutes). The scan takes at most six
+	// tenths of it.
+	Deadline time.Duration
+	// Deep asks the scan to ask every file its size and time.
+	Deep bool
+	// versions, when set, is the most versions a record and a batch hold:
+	// lowered by tests to make many of a few files.
+	versions int
+	// scanBy, when set, is when the scan stops reading, from the cycle's
+	// start, in place of six tenths of Deadline: a test's way to cut a scan
+	// without the cycle running late.
+	scanBy time.Duration
+}
+
+func (p WorkspacePolicy) check() error {
+	switch {
+	case !filepath.IsAbs(p.Root):
+		return fmt.Errorf("reconcile: the workspace root must be an absolute path, got %q", p.Root)
+	case p.BlobLimit <= 0:
+		return errors.New("reconcile: the policy keeps no file of any size")
+	case p.Deadline < 0:
+		return errors.New("reconcile: the policy's deadline is past before it starts")
+	}
+	return nil
+}
+
+// WorkspaceReport is what a workspace cycle did.
+type WorkspaceReport struct {
+	// Read is how many records of other machines it read.
+	Read int
+	// Published is how many versions it published.
+	Published int
+	// Written and Removed are the paths it wrote and removed here.
+	Written, Removed []string
+	// Frozen are the paths it left as they are, each said in Notes.
+	Frozen []string
+	// Notes are what a person should know.
+	Notes []string
+	// Cut is set when the cycle stopped at its deadline: the next goes on.
+	Cut bool
+}
+
+// WorkspaceCycle runs one cycle of the workspace class for machine m.
+func WorkspaceCycle(ctx context.Context, m Machine, p WorkspacePolicy) (WorkspaceReport, error) {
+	return workspaceCycle(ctx, m, p, nil)
+}
+
+// wrun is one workspace cycle under way.
+type wrun struct {
+	s     *session
+	p     WorkspacePolicy
+	crash func(step string) error
+	start time.Time
+	w     *workspace.Writer
+	// disk are the files the scan kept, by the path the graph knows them
+	// by; gone, the paths it saw gone.
+	disk map[string]workspace.File
+	gone map[string]bool
+	// frozen are the paths left as they are this cycle, and why; hold, the
+	// paths not written here, as two names of one fold, whose changes here
+	// are published all the same (one of them deleted is how the owner
+	// ends it).
+	frozen, hold map[string]string
+	// paths are the graph's paths as the logs left them, sorted once.
+	paths []string
+	// groups are the versions made here, those that go together in one
+	// group; files, the file each made content is read from.
+	groups [][]Version
+	files  map[string]workspace.File
+	r      WorkspaceReport
+}
+
+// errCut stops a cycle past its deadline between durable steps.
+var errCut = errors.New("reconcile: the cycle's time ran out")
+
+func workspaceCycle(ctx context.Context, m Machine, p WorkspacePolicy, crash func(string) error) (WorkspaceReport, error) {
+	if err := p.check(); err != nil {
+		return WorkspaceReport{}, err
+	}
+	if m.Class != ledger.Workspace {
+		return WorkspaceReport{}, fmt.Errorf("reconcile: this cycle synchronizes workspaces, not the %s", className(m.Class))
+	}
+	s, err := open(m)
+	if err != nil {
+		return WorkspaceReport{}, err
+	}
+	defer s.close()
+	if p.versions > 0 {
+		s.maxVersions = p.versions
+	}
+	c := &wrun{s: s, p: p, crash: crash, start: time.Now(), disk: map[string]workspace.File{}, gone: map[string]bool{},
+		frozen: map[string]string{}, hold: map[string]string{}, files: map[string]workspace.File{}}
+	if crash == nil {
+		c.crash = func(string) error { return nil }
+	}
+	err = c.run(ctx)
+	if errors.Is(err, errCut) {
+		c.r.Cut = true
+		err = s.save()
+	}
+	for path, why := range c.hold {
+		c.freeze(path, why)
+	}
+	c.r.Frozen = slices.Sorted(maps.Keys(c.frozen))
+	for _, path := range c.r.Frozen {
+		c.r.Notes = append(c.r.Notes, path+": "+c.frozen[path])
+	}
+	return c.r, err
+}
+
+func (c *wrun) run(ctx context.Context) error {
+	s := c.s
+	if left := s.abandoned(); left != nil {
+		return left
+	}
+	before := map[string]uint64{}
+	for machine, pos := range s.state.Logs {
+		before[machine] = pos.Seq
+	}
+	if err := s.readLogs(ctx); err != nil {
+		return err
+	}
+	if left := s.abandoned(); left != nil {
+		return errors.Join(left, s.save())
+	}
+	for machine, pos := range s.state.Logs {
+		if machine != s.m.Identity.Machine {
+			c.r.Read += int(pos.Seq - before[machine]) //nolint:gosec // G115: positions only grow
+		}
+	}
+	c.r.Notes = append(c.r.Notes, s.departures()...)
+	if err := c.crash("read"); err != nil {
+		return err
+	}
+	s.state.Cycle++
+
+	if err := c.scan(ctx); err != nil {
+		return err
+	}
+	if err := c.crash("scan"); err != nil {
+		return err
+	}
+	if c.late() {
+		return errCut
+	}
+	if err := c.local(); err != nil {
+		return err
+	}
+	if err := c.publish(ctx); err != nil {
+		return err
+	}
+	w, err := workspace.NewWriter(c.p.Root, c.p.Rules)
+	if err != nil {
+		return err
+	}
+	c.w = w
+	defer func() { _ = w.Close() }()
+	if err := c.write(ctx); err != nil {
+		return err
+	}
+	if err := c.crash("save"); err != nil {
+		return err
+	}
+	return s.save()
+}
+
+// late tells whether the cycle is past its deadline.
+func (c *wrun) late() bool {
+	return c.p.Deadline > 0 && time.Since(c.start) > c.p.Deadline
+}
+
+// freeze leaves path as it is this cycle, saying why.
+func (c *wrun) freeze(path, why string) {
+	if _, ok := c.frozen[path]; !ok {
+		c.frozen[path] = why
+	}
+}
+
+// scan scans the root and keeps the scan at once (design, finding 5): a
+// cycle stopped after it does not read again what it read. The scan is
+// given the files the store keeps, and every path on a file here that they
+// lack with no hash, so that it is read or seen gone (design, item 4). What
+// the scan could not tell keeps what the store kept of it.
+func (c *wrun) scan(ctx context.Context) error {
+	s := c.s
+	c.paths = s.graph.Paths()
+	last := s.store.lastScan()
+	cached := map[string]bool{}
+	for _, f := range last.Files {
+		cached[workspace.Fold(f.Path)] = true
+	}
+	for path, id := range s.state.Local {
+		if v, ok := s.graph.Version(id); ok && v.Content != "" && !cached[workspace.Fold(path)] {
+			last.Files = append(last.Files, workspace.File{Path: path})
+		}
+	}
+	scanner := workspace.Scanner{Root: c.p.Root, Rules: c.p.Rules, MaxSize: c.p.BlobLimit, Deep: c.p.Deep}
+	switch {
+	case c.p.scanBy != 0:
+		scanner.Until = c.start.Add(c.p.scanBy)
+	case c.p.Deadline > 0:
+		scanner.Until = c.start.Add(c.p.Deadline * 6 / 10)
+	}
+	scan, err := scanner.Scan(ctx, last)
+	if err != nil {
+		return err
+	}
+	if scan.Cut {
+		c.r.Cut = true
+		c.r.Notes = append(c.r.Notes, "the scan ran out of time: what it did not read is read next cycle")
+	}
+	for _, n := range scan.Problems {
+		c.r.Notes = append(c.r.Notes, n.Path+": "+n.Problem)
+	}
+
+	// What the graph and the store know a path by, by its fold: a file on
+	// disk named in another case is the same file (design, item 13). Two
+	// live paths of one fold, both with a content, are left as they are,
+	// said; a path deleted long ago is no other file.
+	live := map[string][]string{}
+	ever := map[string]string{}
+	add := func(path string, alive bool) {
+		f := workspace.Fold(path)
+		if _, ok := ever[f]; !ok {
+			ever[f] = path
+		}
+		if alive && !slices.Contains(live[f], path) {
+			live[f] = append(live[f], path)
+		}
+	}
+	for path, id := range s.state.Local {
+		v, ok := s.graph.Version(id)
+		add(path, ok && v.Content != "")
+	}
+	for _, path := range c.paths {
+		alive := false
+		for _, h := range s.graph.Heads(path) {
+			if v, _ := s.graph.Version(h); v.Content != "" {
+				alive = true
+			}
+		}
+		add(path, alive)
+	}
+	for _, names := range live {
+		if len(names) > 1 {
+			slices.Sort(names)
+			for _, n := range names {
+				c.hold[n] = fmt.Sprintf("is one of %q, one file to Windows or macOS by case or Unicode form: delete one", names)
+			}
+		}
+	}
+	// A file on disk is the path it names exactly, if one is live; else the
+	// live path of its fold, if there is one; else the path of its fold the
+	// graph knew, if any.
+	name := func(disk string) (string, bool) {
+		f := workspace.Fold(disk)
+		names := live[f]
+		if slices.Contains(names, disk) {
+			return disk, true
+		}
+		switch len(names) {
+		case 1:
+			return names[0], true
+		case 0:
+			if known, ok := ever[f]; ok {
+				return known, true
+			}
+			return disk, true
+		}
+		return "", false
+	}
+	for _, f := range scan.Files {
+		if path, ok := name(f.Path); ok {
+			c.disk[path] = f
+		}
+	}
+	for _, g := range scan.Gone {
+		if path, ok := name(g); ok {
+			c.gone[path] = true
+		}
+	}
+
+	// What the scan could not tell, and what the rules keep here, at a path
+	// or a folder above it, by their folds.
+	unknown, held := map[string]bool{}, map[string]bool{}
+	for _, u := range scan.Unknown {
+		unknown[workspace.Fold(strings.TrimSuffix(u, "/"))] = true
+	}
+	for _, h := range scan.Held {
+		held[workspace.Fold(h.Path)] = true
+	}
+	for path := range s.state.Local {
+		c.frozenHere(path, unknown, held)
+	}
+	for _, path := range c.paths {
+		c.frozenHere(path, unknown, held)
+	}
+
+	// The scan kept at once, what it could not tell kept as the store had
+	// it, so that a cut scan's next does not read it all again.
+	// Kept only by its fold not in the scan, as a file renamed by case is
+	// (found by the independent review: its old name was kept for good),
+	// and only if its time was settled when it was read: a file read while
+	// it could still be changing is read again, not trusted by the next
+	// scan's later start (found by the same review).
+	keep := slices.Clone(scan.Files)
+	have := map[string]bool{}
+	for _, f := range scan.Files {
+		have[workspace.Fold(f.Path)] = true
+	}
+	settled := last.Started.Add(-workspace.Racy).UnixNano()
+	for _, f := range last.Files {
+		if f.Hash != "" && !have[workspace.Fold(f.Path)] && within(f.Path, unknown) && f.ModTime < settled {
+			keep = append(keep, f)
+		}
+	}
+	saved := scan
+	saved.Files = keep
+	if err := s.store.saveScan(saved); err != nil {
+		return err
+	}
+	c.sweep(scan)
+	return nil
+}
+
+// sweep removes the temps a writer stopped midway left in the root (design,
+// item 9): found by the independent review, they stayed for good, up to
+// the largest file each. Only names a writer makes, as the scan found them:
+// the cycle holds the state's lock and writes before none of its own, so
+// any such temp is a stopped cycle's.
+func (c *wrun) sweep(scan workspace.Scan) {
+	root, err := os.OpenRoot(c.p.Root)
+	if err != nil {
+		return
+	}
+	defer func() { _ = root.Close() }()
+	for _, h := range scan.Held {
+		if h.Why != workspace.Litter || !writerTemp.MatchString(path.Base(h.Path)) {
+			continue
+		}
+		name := filepath.FromSlash(h.Path)
+		if info, err := root.Lstat(name); err == nil && info.Mode().IsRegular() {
+			_ = root.Remove(name)
+		}
+	}
+}
+
+// writerTemp is the name a writer gives its temp: atomicfile's prefix and
+// rand.Text's 26 letters and digits.
+var writerTemp = regexp.MustCompile(`^` + regexp.QuoteMeta(atomicfile.TempPrefix) + `[A-Z2-7]{26}$`)
+
+// frozenHere leaves path as it is when the scan could not tell it, or the
+// rules keep it here: it is never published as deleted, nor written.
+func (c *wrun) frozenHere(path string, unknown, held map[string]bool) {
+	switch {
+	case within(path, unknown):
+		c.freeze(path, "its state cannot be told now")
+	case within(path, held):
+		c.freeze(path, "the rules keep it on this machine")
+	}
+}
+
+// within tells whether path, or a folder above it, is in folds, a set of
+// folded paths: as many lookups as path has folders, whatever the set's
+// size (a first scan cut short says tens of thousands Unknown).
+func within(path string, folds map[string]bool) bool {
+	p := workspace.Fold(path)
+	for i := len(p); i > 0; i = strings.LastIndexByte(p[:i], '/') {
+		if folds[p[:i]] {
+			return true
+		}
+	}
+	return false
+}
+
+// local makes versions of what changed here since the last cycle: a file
+// new or changed, unless a version that descends from the one it was holds
+// its content already (design, item 4: it is adopted), and a file seen gone
+// from a path on a file, unless a deletion that descends from it is known.
+// A rename's deletion and arrival go together.
+func (c *wrun) local() error {
+	s := c.s
+	var arrivals, deletions []Version
+	for _, path := range slices.Sorted(maps.Keys(c.disk)) {
+		if _, ok := c.frozen[path]; ok {
+			continue
+		}
+		f := c.disk[path]
+		sum, err := hexSum(f.Hash)
+		if err != nil {
+			c.freeze(path, "its hash does not read")
+			continue
+		}
+		content := s.contentName(sum)
+		at := s.state.Local[path]
+		if v, ok := s.graph.Version(at); ok && v.Content == content {
+			continue
+		}
+		if id := c.adopt(path, at, content); id != "" {
+			s.state.Local[path] = id
+			continue
+		}
+		if at == "" {
+			// Found by the independent review of the cycle: with nothing here
+			// at the path, a file as a write left it (its content and time
+			// those of a version, which the writer gives it), its keeping cut
+			// off by a stop, is that version.
+			if id := c.placed(path, content, f); id != "" {
+				s.state.Local[path] = id
+				continue
+			}
+		}
+		v := Version{Path: path, Content: content, Size: f.Size, Zone: f.Zone, Time: f.ModTime}
+		switch {
+		case at != "":
+			v.Parents = []string{at}
+		default:
+			// A file made where the path's history ends in deletions goes on
+			// from them: found by the independent review, a version with no
+			// parent was the path's first again when it held what the first
+			// held, and the deletion after it took the new file away; with
+			// another content it made the path two heads.
+			v.Parents = c.deletedHeads(path)
+		}
+		c.files[content] = f
+		arrivals = append(arrivals, v)
+	}
+	for _, path := range slices.Sorted(maps.Keys(c.gone)) {
+		if _, ok := c.frozen[path]; ok {
+			continue
+		}
+		if _, on := c.disk[path]; on {
+			continue // a file here by another name of its fold: not gone
+		}
+		at := s.state.Local[path]
+		v, ok := s.graph.Version(at)
+		if !ok || v.Content == "" {
+			continue
+		}
+		// Found by the independent review of the cycle: a removal this
+		// machine made, its keeping cut off by a stop, or a deletion it
+		// published whose answer was lost, is adopted, not published again.
+		if id := c.adopt(path, at, ""); id != "" {
+			s.state.Local[path] = id
+			continue
+		}
+		deletions = append(deletions, Version{Path: path, Parents: []string{at}})
+	}
+	// A deletion and an arrival of the content it held are one rename, one
+	// to one (design, item 13).
+	byContent := map[string][]int{}
+	for i, d := range deletions {
+		prev, _ := s.graph.Version(d.Parents[0])
+		byContent[prev.Content] = append(byContent[prev.Content], i)
+	}
+	paired := map[int]bool{}
+	for _, a := range arrivals {
+		if ds := byContent[a.Content]; len(ds) > 0 {
+			byContent[a.Content] = ds[1:]
+			paired[ds[0]] = true
+			c.groups = append(c.groups, []Version{deletions[ds[0]], a})
+			continue
+		}
+		c.groups = append(c.groups, []Version{a})
+	}
+	for i, d := range deletions {
+		if !paired[i] {
+			c.groups = append(c.groups, []Version{d})
+		}
+	}
+	return nil
+}
+
+// placed returns the newest version of path whose content, size and time
+// are the file's: what a write puts in place.
+func (c *wrun) placed(path, content string, f workspace.File) string {
+	g := c.s.graph
+	var found []string
+	for _, id := range g.byPath[path] {
+		if v := g.versions[id]; v.Content == content && v.Size == f.Size && v.Time == f.ModTime {
+			found = append(found, id)
+		}
+	}
+	return newest(g, found)
+}
+
+// deletedHeads returns the heads of path, if every one is a deletion.
+func (c *wrun) deletedHeads(path string) []string {
+	heads := c.s.graph.Heads(path)
+	for _, h := range heads {
+		if v, _ := c.s.graph.Version(h); v.Content != "" {
+			return nil
+		}
+	}
+	return heads
+}
+
+// adopt returns the version of path, descending from at, whose content is
+// content (a deletion for "") and that no other such descends from: the
+// disk holds a version already known, as after a cycle stopped between a
+// write and keeping it. With nothing at the path, only a head is adopted.
+func (c *wrun) adopt(path, at, content string) string {
+	g := c.s.graph
+	var found []string
+	for _, id := range g.byPath[path] {
+		v := g.versions[id]
+		if v.Content != content {
+			continue
+		}
+		if at == "" {
+			if len(g.children[id]) == 0 {
+				found = append(found, id)
+			}
+			continue
+		}
+		if g.ancestors(id)[at] {
+			found = append(found, id)
+		}
+	}
+	return newest(g, found)
+}
+
+// newest returns, of found, the one no other descends from, the smallest
+// by id if several: "" for none.
+func newest(g *Graph, found []string) string {
+	slices.Sort(found)
+	for _, id := range found {
+		alone := true
+		for _, other := range found {
+			if other != id && g.ancestors(other)[id] {
+				alone = false
+				break
+			}
+		}
+		if alone {
+			return id
+		}
+	}
+	return ""
+}
+
+func hexSum(h string) ([sha256.Size]byte, error) {
+	var sum [sha256.Size]byte
+	b, err := hex.DecodeString(h)
+	if err != nil || len(b) != len(sum) {
+		return sum, fmt.Errorf("reconcile: %q is not a SHA-256", h)
+	}
+	copy(sum[:], b)
+	return sum, nil
+}
+
+// publish stores the blobs of what was made and publishes it, batch by
+// batch (design, finding 5): a batch's blobs, then its records, then a
+// commit, so the other machine sees work as it lands, and a cycle stopped
+// between batches goes on from the next. A content a blob of this group
+// already holds is not stored again (design, item 8).
+func (c *wrun) publish(ctx context.Context) error {
+	s := c.s
+	if len(c.groups) == 0 {
+		return nil
+	}
+	blobs := map[string]string{}
+	for _, known := range []map[string]Version{s.graph.versions, s.graph.waiting} {
+		for _, v := range known {
+			if v.Content != "" {
+				blobs[v.Content] = v.Blob
+			}
+		}
+	}
+	for len(c.groups) > 0 {
+		if c.late() {
+			return errCut
+		}
+		n, count := 0, 0
+		for n < len(c.groups) && (n == 0 || count+len(c.groups[n]) <= s.maxVersions) {
+			count += len(c.groups[n])
+			n++
+		}
+		batch := c.groups[:n]
+		c.groups = c.groups[n:]
+		failed, err := c.storeAll(ctx, batch, blobs)
+		if err != nil {
+			return err
+		}
+		var ready [][]Version
+		for _, group := range batch {
+			ok := true
+			for i, v := range group {
+				if v.Content == "" {
+					continue
+				}
+				if why, bad := failed[v.Content]; bad {
+					c.freeze(v.Path, why)
+					ok = false
+					break
+				}
+				group[i].Blob = blobs[v.Content]
+			}
+			if ok {
+				ready = append(ready, group)
+			}
+		}
+		if err := c.crash("blob"); err != nil {
+			return err
+		}
+		if err := s.publish(ctx, ready, s.state.Cycle); err != nil {
+			return err
+		}
+		for _, g := range ready {
+			c.r.Published += len(g)
+		}
+		if err := c.crash("record"); err != nil {
+			return err
+		}
+		if err := s.store.commit(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// puts is how many contents a cycle seals and puts at once (design, item
+// 9): one at a time, the laptop put 2,000 small files in 30 s.
+const puts = 8
+
+// storeAll stores, puts at once, the contents of batch that no blob of
+// this group holds yet, each once, and keeps their names in blobs; it
+// returns why each content it could not store was not, and stops at an
+// error that stops the cycle.
+func (c *wrun) storeAll(ctx context.Context, batch [][]Version, blobs map[string]string) (map[string]string, error) {
+	var todo []string
+	for _, group := range batch {
+		for _, v := range group {
+			if _, known := blobs[v.Content]; v.Content != "" && !known && !slices.Contains(todo, v.Content) {
+				todo = append(todo, v.Content)
+			}
+		}
+	}
+	type result struct {
+		content, blob string
+		err           error
+	}
+	results := make([]result, len(todo))
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	slots := make(chan struct{}, puts)
+	var wg sync.WaitGroup
+	for i, content := range todo {
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			f := c.files[content]
+			sum, _ := hexSum(f.Hash)
+			blob, err := c.s.storeBlob(ctx, filepath.Join(c.p.Root, filepath.FromSlash(f.Path)), f.Size, sum)
+			results[i] = result{content, blob, err}
+			if err != nil && !pathOnlyStore(err) {
+				stop()
+			}
+		})
+	}
+	wg.Wait()
+	failed := map[string]string{}
+	var stopped error
+	for _, r := range results {
+		switch {
+		case r.err == nil:
+			blobs[r.content] = r.blob
+		case errors.Is(r.err, ledger.ErrChangedWhileRead) || errors.Is(r.err, fs.ErrNotExist):
+			failed[r.content] = "it changed while it was read: the next cycle reads it again"
+		case errors.Is(r.err, errUnreadable):
+			// Found by the independent review of the cycle: a file held by
+			// a program that shares no reading stopped every cycle while it
+			// was held. It is left as it is, and published once it can be
+			// read.
+			failed[r.content] = r.err.Error()
+		case errors.Is(r.err, remote.ErrConflict):
+			failed[r.content] = "no name of its content is free on the remote: " + r.err.Error()
+		default:
+			// The error that stopped the puts, not a put it stopped: found by
+			// the independent review, a stopped put's cancel hid the cause.
+			if stopped == nil || errors.Is(stopped, context.Canceled) {
+				stopped = r.err
+			}
+		}
+	}
+	if stopped != nil {
+		return nil, stopped
+	}
+	return failed, nil
+}
+
+// pathOnlyStore tells whether err, storing a content, stops only that
+// content's paths, not the cycle.
+func pathOnlyStore(err error) bool {
+	return errors.Is(err, ledger.ErrChangedWhileRead) || errors.Is(err, fs.ErrNotExist) || errors.Is(err, remote.ErrConflict) ||
+		errors.Is(err, errUnreadable)
+}
+
+// write writes here what the other machines published: every path with
+// one head that is not the version here, whose file holds what this machine
+// last took it for. Arrivals go before removals, so a rename's content is
+// still here to be copied from (design, item 8). A path two machines
+// changed apart is left as it is.
+//
+// Writing a file costs some 25 ms here (measured on the laptop, Defender
+// on: a temp flushed, linked, checked): a first synchronization of 70,000
+// files would take half an hour one at a time. So they are written by
+// several writers at once, each folder by one of them, the folders made
+// first one after another (design, finding 9); what each did is kept here
+// one after another, as the store wants.
+func (c *wrun) write(ctx context.Context) error {
+	s := c.s
+	local := map[string]string{} // content name -> a file here that holds it
+	for path, f := range c.disk {
+		if sum, err := hexSum(f.Hash); err == nil {
+			local[s.contentName(sum)] = path
+		}
+	}
+	var arrivals, removals []wjob
+	for _, path := range c.paths {
+		if _, ok := c.frozen[path]; ok {
+			continue
+		}
+		if _, ok := c.hold[path]; ok {
+			continue
+		}
+		heads := s.graph.Heads(path)
+		switch {
+		case len(heads) == 0:
+			continue
+		case len(heads) > 1:
+			c.freeze(path, "two machines changed it apart: it is left as it is here until they are merged")
+			continue
+		case heads[0] == s.state.Local[path]:
+			continue
+		}
+		job, ok := c.plan(path, heads[0])
+		if !ok {
+			continue
+		}
+		if job.v.Content != "" {
+			arrivals = append(arrivals, job)
+		} else {
+			removals = append(removals, job)
+		}
+	}
+	for i := range arrivals {
+		if c.late() {
+			return errCut
+		}
+		dir, err := c.w.Folders(arrivals[i].path)
+		if err != nil {
+			c.freeze(arrivals[i].path, "its folder could not be made here: "+err.Error())
+			arrivals[i].skip = true
+			continue
+		}
+		arrivals[i].dir = dir
+	}
+	for i := range removals {
+		removals[i].dir = parentOf(removals[i].path)
+	}
+	for _, jobs := range [][]wjob{arrivals, removals} {
+		if err := c.work(ctx, jobs, local); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// wjob is a path to write or remove here.
+type wjob struct {
+	path, head string
+	v          Version
+	expect     string
+	// dir is the path's folder, as the disk names it: the writer that
+	// writes in it is told by its fold.
+	dir  string
+	skip bool
+}
+
+// wdone is what a writer did of a job: the file it put in place, or why
+// the path is left as it is, or an error that stops the cycle.
+type wdone struct {
+	job   wjob
+	file  workspace.File
+	err   error
+	fatal error
+}
+
+// writers is how many writers write at once.
+const writers = 8
+
+// plan returns the job of writing path's head here, if the file there is
+// what this machine last took it for; else the path is left as it is.
+func (c *wrun) plan(path, head string) (wjob, bool) {
+	s := c.s
+	v, _ := s.graph.Version(head)
+	job := wjob{path: path, head: head, v: v, expect: workspace.Absent}
+	if v.Size > c.p.BlobLimit {
+		c.freeze(path, fmt.Sprintf("it holds %d bytes, more than the %d kept here", v.Size, c.p.BlobLimit))
+		return job, false
+	}
+	if f, on := c.disk[path]; on {
+		at, _ := s.graph.Version(s.state.Local[path])
+		sum, err := hexSum(f.Hash)
+		if err != nil || at.Content != s.contentName(sum) {
+			c.freeze(path, "it changed here as well: it is left as it is until the change is published")
+			return job, false
+		}
+		job.expect = f.Hash
+	} else if at, ok := s.graph.Version(s.state.Local[path]); ok && at.Content != "" && !c.gone[path] {
+		c.freeze(path, "its state here cannot be told now")
+		return job, false
+	}
+	return job, true
+}
+
+// work does jobs with several writers, each folder by one, and keeps what
+// each did, one after another. A cycle past its deadline gives no writer
+// another job; an error that stops the cycle stops every writer.
+func (c *wrun) work(ctx context.Context, jobs []wjob, local map[string]string) error {
+	queues := make([][]wjob, writers)
+	for _, j := range jobs {
+		if j.skip {
+			continue
+		}
+		h := fnv.New32a()
+		_, _ = h.Write([]byte(workspace.Fold(j.dir)))
+		i := h.Sum32() % writers
+		queues[i] = append(queues[i], j)
+	}
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	done := make(chan wdone)
+	var wg sync.WaitGroup
+	for _, queue := range queues {
+		if len(queue) == 0 {
+			continue
+		}
+		w, err := workspace.NewWriter(c.p.Root, c.p.Rules)
+		if err != nil {
+			return err
+		}
+		wg.Go(func() {
+			defer func() { _ = w.Close() }()
+			for _, j := range queue {
+				if ctx.Err() != nil || c.late() {
+					return
+				}
+				select {
+				case done <- c.do(ctx, w, j, local):
+				case <-ctx.Done():
+					return
+				}
+			}
+		})
+	}
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	var first error
+	for d := range done {
+		if first != nil {
+			continue
+		}
+		if err := c.finish(d); err != nil {
+			first = err
+			stop()
+		}
+	}
+	if first != nil {
+		return first
+	}
+	if c.late() {
+		return errCut
+	}
+	return ctx.Err()
+}
+
+// do writes or removes job's path with w, as one writer; it touches nothing
+// of the cycle's but what it reads.
+func (c *wrun) do(ctx context.Context, w *workspace.Writer, j wjob, local map[string]string) wdone {
+	if j.v.Content == "" {
+		if j.expect != workspace.Absent {
+			if err := w.Remove(j.path, j.expect); err != nil {
+				return wdone{job: j, err: err}
+			}
+		}
+		return wdone{job: j}
+	}
+	data, closeData, err := c.content(ctx, j.v, local)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return wdone{job: j, err: errNotArrived}
+	case errors.Is(err, errBlobUnread) || errors.Is(err, remote.ErrTooLarge):
+		// Found by the independent review of the cycle: one blob a remote
+		// damaged stopped every cycle; it withholds one file, not every
+		// other (as memory's errUnusable).
+		return wdone{job: j, err: err}
+	case err != nil:
+		return wdone{job: j, fatal: err}
+	}
+	s := c.s
+	f, err := w.Write(workspace.Put{Path: j.path, Data: data, Zone: j.v.Zone, Expect: j.expect, Time: j.v.Time,
+		Check: func(sum [sha256.Size]byte) error {
+			if s.contentName(sum) != j.v.Content {
+				return errNotItsContent
+			}
+			return nil
+		}})
+	if cerr := closeData(); err == nil && cerr != nil {
+		err = cerr
+	}
+	return wdone{job: j, file: f, err: err}
+}
+
+// finish keeps what a writer did: the path's version here and its file, in
+// one entry (design, durable order, "write"); or the path left as it is,
+// said.
+func (c *wrun) finish(d wdone) error {
+	if d.fatal != nil {
+		return d.fatal
+	}
+	if d.err != nil {
+		c.freeze(d.job.path, "it could not be written here: "+d.err.Error())
+		return nil //nolint:nilerr // a path not written is left as it is and said; the cycle goes on
+	}
+	// A stop here leaves the file placed and not kept: found by the
+	// independent review, the tests' stops came only after the keeping.
+	if err := c.crash("written"); err != nil {
+		return err
+	}
+	if d.job.v.Content == "" {
+		if d.job.expect != workspace.Absent {
+			c.r.Removed = append(c.r.Removed, d.job.path)
+		}
+		return c.wrote(d.job.path, d.job.head, nil)
+	}
+	c.r.Written = append(c.r.Written, d.job.path)
+	if d.file.Hash == "" {
+		return c.wrote(d.job.path, d.job.head, nil)
+	}
+	return c.wrote(d.job.path, d.job.head, &d.file)
+}
+
+// errNotArrived reports a content whose blob is not on the remote yet.
+var errNotArrived = errors.New("its content has not arrived yet")
+
+// parentOf is the folder of path, "" for the root.
+func parentOf(path string) string {
+	if i := strings.LastIndexByte(path, '/'); i >= 0 {
+		return path[:i]
+	}
+	return ""
+}
+
+// errNotItsContent reports a content that is not the one its version names.
+var errNotItsContent = errors.New("its content is not the one its version names")
+
+// content returns a reader of v's content: a file here that holds it,
+// copied, or its blob, fetched (design, item 8).
+func (c *wrun) content(ctx context.Context, v Version, local map[string]string) (io.Reader, func() error, error) {
+	if path, ok := local[v.Content]; ok {
+		f, err := atomicfile.OpenNow(filepath.Join(c.p.Root, filepath.FromSlash(c.disk[path].Path)))
+		if err == nil {
+			return f, f.Close, nil
+		}
+	}
+	rc, _, err := c.s.openBlob(ctx, v.Blob, c.p.BlobLimit)
+	if err != nil {
+		return nil, nil, err
+	}
+	return rc, rc.Close, nil
+}
+
+// wrote keeps, in one entry, that path is now version id here and what its
+// file is (design, durable order, "write").
+func (c *wrun) wrote(path, id string, f *workspace.File) error {
+	if err := c.s.store.wrote(c.s.state, path, id, f); err != nil {
+		return err
+	}
+	return c.crash("write")
+}

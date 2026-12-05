@@ -98,6 +98,11 @@ type Scanner struct {
 // clock keeps its time, and is read again until it is older than this.
 const racy = 2 * time.Second
 
+// Racy is racy, for a caller that keeps a scan's files beside a later
+// scan's: a file whose time is not older than this before the scan that
+// read it is not to be trusted by its time.
+const Racy = racy
+
 // sniffSize is how much of a file Sniff reads.
 const sniffSize = 8 << 10
 
@@ -313,7 +318,12 @@ func (w *walk) folder(dir string) error {
 			// Go reports a symbolic link as ModeSymlink and a junction as
 			// ModeIrregular (checked, Go 1.26 on Windows 11): neither is
 			// followed.
-			w.problem(path, "is a link or a junction, which is never followed")
+			// Neither it nor anything below it is taken for deleted: found
+			// by the independent review of the workspace cycle, a folder
+			// moved to another drive and linked back had the files its link
+			// lacks published as deleted, told gone through the link.
+			w.unknownFolder(path, "is a link or a junction, which is never followed")
+			w.out.Unknown = append(w.out.Unknown, path)
 		case bad != nil:
 			w.problem(path, bad.Error())
 		case t.IsDir():
@@ -487,21 +497,28 @@ func (w *walk) hash(path string, before fs.FileInfo) (read, error) {
 // confirmGone tells, of every file last kept that this scan did not account
 // for, whether it is gone: only a file the scan sees is not there is Gone;
 // one still there, as one grown too large or now a link, is Unknown.
+//
+// What the scan accounted for is told by its fold: found by the
+// independent review of the workspace cycle, a file renamed by its case
+// alone, as Explorer does, left its old name Unknown for good where case is
+// folded (the old name's Lstat found the file) and Gone where it is not (a
+// deletion published of a file on disk).
 func (w *walk) confirmGone(last Scan) {
 	accounted := make(map[string]bool, len(w.out.Files)+len(w.out.Held)+len(w.out.Unknown))
 	for _, f := range w.out.Files {
-		accounted[f.Path] = true
+		accounted[Fold(f.Path)] = true
 	}
 	folders := map[string]bool{} // held or unknown: what is below them is accounted for
 	for _, n := range w.out.Held {
-		accounted[n.Path] = true
-		folders[n.Path] = true
+		accounted[Fold(n.Path)] = true
+		folders[Fold(n.Path)] = true
 	}
 	for _, u := range w.out.Unknown {
-		accounted[u] = true
 		if dir, ok := strings.CutSuffix(u, "/"); ok {
-			folders[dir] = true
+			folders[Fold(dir)] = true
+			continue
 		}
+		accounted[Fold(u)] = true
 	}
 	below := func(p string) bool {
 		for i := strings.LastIndexByte(p, '/'); i > 0; i = strings.LastIndexByte(p[:i], '/') {
@@ -512,7 +529,7 @@ func (w *walk) confirmGone(last Scan) {
 		return false
 	}
 	for _, f := range last.Files {
-		if accounted[f.Path] || below(f.Path) {
+		if folded := Fold(f.Path); accounted[folded] || below(folded) {
 			continue
 		}
 		_, err := os.Lstat(w.disk(f.Path))

@@ -421,6 +421,20 @@ func (e refusedContent) Error() string { return e.err.Error() }
 
 func (e refusedContent) Unwrap() error { return e.err }
 
+// Folders makes the folders on the way to a new file at p, as Write would,
+// and returns the folder's path below the root as the disk names it: a
+// caller writing several files at once, each folder by one writer, makes
+// their folders first, one after another (design, finding 9), so that no
+// two writers make one folder. A folder made for a file never written is
+// left, empty.
+func (w *Writer) Folders(p string) (string, error) {
+	dir, _, _, err := w.way(p, true)
+	if err != nil {
+		w.failed(dir, err)
+	}
+	return dir, err
+}
+
 // way walks the folders of path from the root, as the disk names them, and
 // returns the last one's path below the root, the file's name, and the
 // folders it made. Missing folders are made when make is set, else

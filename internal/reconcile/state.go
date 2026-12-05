@@ -54,6 +54,9 @@ type state struct {
 	// refused on loading. A workspace machine keeps its state in a store
 	// (store.go), not in state.json, and an older version finds none.
 	Class ledger.Class `json:"class,omitempty"`
+	// Cycle counts the workspace's cycles, from 1, which its change records
+	// carry (a receiver's caps count by it, step 9). Unset for memory.
+	Cycle uint64 `json:"cycle,omitempty"`
 }
 
 // departure is what a member's leave record says: where in its log, the

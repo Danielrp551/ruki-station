@@ -108,12 +108,16 @@ func (s *session) storeBlob(ctx context.Context, full string, size int64, sum [s
 	return "", fmt.Errorf("%w: every name of the content of %s is taken by other content", remote.ErrConflict, full)
 }
 
+// errUnreadable reports a file that cannot be opened to be sealed: held by
+// another program that shares no reading (Access, Outlook), or denied.
+var errUnreadable = errors.New("reconcile: the file cannot be read now")
+
 // putBlob seals the file at full as the blob called name into a temp, and
 // puts it, hashing it as it is sealed for the remote's check.
 func (s *session) putBlob(ctx context.Context, name, full string, size int64, sum [sha256.Size]byte) error {
 	src, err := atomicfile.OpenNow(full)
 	if err != nil {
-		return fmt.Errorf("reconcile: %w", err)
+		return fmt.Errorf("%w: %w", errUnreadable, err)
 	}
 	defer func() { _ = src.Close() }()
 	temp, err := os.CreateTemp(s.m.State, atomicfile.TempPrefix+"seal-*")
