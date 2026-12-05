@@ -51,8 +51,8 @@ type state struct {
 	// binding: a machine given another class than its state's wrote a
 	// record of that class into its group's log, where it stays, and every
 	// other member stopped at it for good. A state of another class is
-	// refused on loading; an older version refuses a workspace state, as a
-	// field it does not know.
+	// refused on loading. A workspace machine keeps its state in a store
+	// (store.go), not in state.json, and an older version finds none.
 	Class ledger.Class `json:"class,omitempty"`
 }
 
@@ -161,7 +161,8 @@ func (s *state) save(dir string) error {
 	return nil
 }
 
+// stateExists tells whether dir holds a machine's state, of either class.
 func stateExists(dir string) bool {
 	_, err := os.Stat(filepath.Join(dir, stateFile))
-	return err == nil
+	return err == nil || storeExists(dir)
 }

@@ -91,6 +91,11 @@ type Graph struct {
 	steps int
 	// id is how the graph's class names a version.
 	id func(Version) string
+	// fresh holds the ids of the versions added, or changed in their
+	// workspace fields or blob, since the store last took them: the
+	// workspace's, whose store writes only what changed (store.go). nil for
+	// memory, whose state is written whole.
+	fresh map[string]bool
 }
 
 // NewGraph returns an empty graph of memory's versions.
@@ -108,10 +113,14 @@ func newGraph(c ledger.Class) *Graph {
 	default:
 		panic(fmt.Sprintf("reconcile: a graph of class %q, which this program does not know", c))
 	}
-	return &Graph{
+	g := &Graph{
 		versions: map[string]Version{}, waiting: map[string]Version{}, children: map[string][]string{},
 		blocked: map[string][]string{}, byPath: map[string][]string{}, id: id,
 	}
+	if c == ledger.Workspace {
+		g.fresh = map[string]bool{}
+	}
+	return g
 }
 
 // ID returns v's id as the graph's class makes it.
@@ -125,23 +134,48 @@ func (g *Graph) ID(v Version) string { return g.id(v) }
 // 4,000 versions loading took 4.3 seconds and one ancestor 21.6. Each step is
 // now linear in the history.
 func (g *Graph) Add(v Version) (string, error) {
-	if err := v.check(); err != nil {
-		return "", err
-	}
 	id := g.id(v)
-	if known, ok := g.versions[id]; ok {
-		g.versions[id] = converge(known, v)
-		return id, nil
-	}
-	if known, ok := g.waiting[id]; ok {
-		g.waiting[id] = converge(known, v)
-		return id, nil
-	}
-	g.waiting[id] = v
-	if err := g.settle(id); err != nil {
+	if err := g.addAs(id, v); err != nil {
 		return "", err
 	}
 	return id, nil
+}
+
+// addAs is Add for a version whose id, as the graph's class names it, is
+// already known: a workspace state loaded names each version by its id.
+func (g *Graph) addAs(id string, v Version) error {
+	if err := v.check(); err != nil {
+		return err
+	}
+	if known, ok := g.versions[id]; ok {
+		g.versions[id] = g.converge(id, known, v)
+		return nil
+	}
+	if known, ok := g.waiting[id]; ok {
+		g.waiting[id] = g.converge(id, known, v)
+		return nil
+	}
+	g.waiting[id] = v
+	g.touch(id)
+	return g.settle(id)
+}
+
+// touch notes that version id is new or changed, if the graph keeps such
+// notes.
+func (g *Graph) touch(id string) {
+	if g.fresh != nil {
+		g.fresh[id] = true
+	}
+}
+
+// converge is converge for version id of the graph, noting it changed if
+// it did.
+func (g *Graph) converge(id string, known, v Version) Version {
+	c := converge(known, v)
+	if c.Size != known.Size || c.Zone != known.Zone || c.Time != known.Time {
+		g.touch(id)
+	}
+	return c
 }
 
 // converge returns the version known with the workspace's fields of v
@@ -224,9 +258,10 @@ func (g *Graph) readiness(v Version) (readiness, string) {
 // machine made, whose blob's own name was taken by other content. Such a
 // version is never waiting: its parent is what this machine held.
 func (g *Graph) setBlob(id, blob string) {
-	if v, ok := g.versions[id]; ok {
+	if v, ok := g.versions[id]; ok && v.Blob != blob {
 		v.Blob = blob
 		g.versions[id] = v
+		g.touch(id)
 	}
 }
 
@@ -253,6 +288,15 @@ func (g *Graph) all() []Version {
 		out = append(out, g.versions[id])
 	}
 	return out
+}
+
+// lookup returns the version with id, waiting or not.
+func (g *Graph) lookup(id string) (Version, bool) {
+	if v, ok := g.versions[id]; ok {
+		return v, true
+	}
+	v, ok := g.waiting[id]
+	return v, ok
 }
 
 // Paths returns, sorted, every path with a version in the graph.

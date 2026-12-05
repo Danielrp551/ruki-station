@@ -178,6 +178,9 @@ type session struct {
 	// maxRecord is the most bytes a record this machine appends may hold:
 	// ledger.MaxRecord, lowered only by tests.
 	maxRecord int
+	// store is the workspace class's state on disk; nil for memory, whose
+	// state is state.json.
+	store *store
 }
 
 func lockState(m Machine) (*lockfile.Lock, error) {
@@ -211,6 +214,12 @@ func open(m Machine) (*session, error) {
 }
 
 func (s *session) load() error {
+	if s.m.Class == ledger.Workspace {
+		return s.loadStore()
+	}
+	if storeExists(s.m.State) {
+		return fmt.Errorf("reconcile: the state in %s is of the %s, not of the %s this operation was given", s.m.State, className(ledger.Workspace), className(s.m.Class))
+	}
 	st, err := loadState(s.m.State, s.m.Identity.Machine)
 	if err != nil {
 		return err
@@ -232,9 +241,44 @@ func (s *session) load() error {
 	return s.replayJournal()
 }
 
-func (s *session) close() { _ = s.lock.Release() }
+// loadStore loads a workspace machine's state from its store, which holds
+// its journal too: what a stopped cycle appended is there.
+func (s *session) loadStore() error {
+	if stateExists(s.m.State) && !storeExists(s.m.State) {
+		return fmt.Errorf("reconcile: the state in %s is of the %s, not of the %s this operation was given", s.m.State, className(ledger.Memory), className(s.m.Class))
+	}
+	store, st, err := openStore(s.m.State, s.m.Identity.Machine)
+	if err != nil {
+		return err
+	}
+	key, err := seal.Unwrap(st.Wrap, s.m.Identity.Age)
+	if err != nil {
+		store.close()
+		return fmt.Errorf("reconcile: the epoch key in this machine's state does not open with its identity: %w", err)
+	}
+	g, err := store.graph()
+	if err != nil {
+		store.close()
+		return err
+	}
+	s.state, s.key, s.graph, s.store = st, key, g, store
+	return nil
+}
+
+func (s *session) close() {
+	if s.store != nil {
+		s.store.close()
+	}
+	_ = s.lock.Release()
+}
 
 func (s *session) save() error {
+	if s.store != nil {
+		if err := s.store.flush(s.state, s.graph); err != nil {
+			return err
+		}
+		return s.store.commit()
+	}
 	s.state.Versions = append(s.graph.all(), s.graph.Waiting()...)
 	if err := s.state.save(s.m.State); err != nil {
 		return err
@@ -311,6 +355,15 @@ func Init(ctx context.Context, m Machine) error {
 		return fmt.Errorf("reconcile: the genesis's wrap does not open with this machine's identity: %w", err)
 	}
 	st.Logs[me] = newPosition(1, ledger.Digest(object))
+	return saveNew(m, st)
+}
+
+// saveNew saves the state of a machine that just made or joined a remote:
+// a workspace machine's as a store.
+func saveNew(m Machine, st *state) error {
+	if m.Class == ledger.Workspace {
+		return createStore(m.State, st)
+	}
 	return st.save(m.State)
 }
 
@@ -501,7 +554,7 @@ func Join(ctx context.Context, m Machine, enrollerFingerprint string) error {
 			return true
 		}
 		refused = nil
-		err = st.save(m.State)
+		err = saveNew(m, st)
 		if err != nil {
 			refused = []error{err}
 		}

@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/Danielrp551/ruki-station/internal/identity"
+	"github.com/Danielrp551/ruki-station/internal/ledger"
 )
 
 // Status is what a machine knows of its remote, from its own state alone.
@@ -50,7 +51,9 @@ type MemberStatus struct {
 // a workspace machine's status was counted with memory's ids.
 func Inspect(id *identity.Identity, state string) (Status, error) {
 	m := Machine{Remote: noRemote{}, Identity: id, State: state}
-	if st, err := loadState(state, id.Machine); err == nil {
+	if storeExists(state) {
+		m.Class = ledger.Workspace
+	} else if st, err := loadState(state, id.Machine); err == nil {
 		m.Class = st.Class
 	}
 	s, err := open(m)

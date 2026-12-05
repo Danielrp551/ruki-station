@@ -161,7 +161,7 @@ func TestAWorkspaceInitStoppedAfterItsGenesisGoesOn(t *testing.T) {
 	if err := Init(ctx, m); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(filepath.Join(m.State, stateFile)); err != nil {
+	if err := os.Remove(filepath.Join(m.State, storeFile)); err != nil {
 		t.Fatal(err)
 	}
 	if err := Init(ctx, m); err != nil {

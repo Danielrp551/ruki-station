@@ -3,6 +3,7 @@ package atomicfile
 import (
 	"bytes"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -69,6 +70,43 @@ func TestPrepareCommitAndAbort(t *testing.T) {
 	}
 	if left := leftovers(t, dir); len(left) > 0 {
 		t.Errorf("temporary files left: %v", left)
+	}
+}
+
+// A replacement written as it goes is prepared only when its writing ends
+// well: one that fails leaves the file as it was and nothing beside it.
+func TestPrepareFromPreparesOnlyWhatWasWrittenWhole(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "store")
+	if err := Replace(path, []byte("old")); err != nil {
+		t.Fatal(err)
+	}
+	failed := errors.New("the source broke")
+	_, err := PrepareFrom(path, func(w io.Writer) error {
+		if _, err := w.Write([]byte("half of the new")); err != nil {
+			return err
+		}
+		return failed
+	})
+	if !errors.Is(err, failed) {
+		t.Errorf("PrepareFrom with a failing writer = %v", err)
+	}
+	if left := leftovers(t, dir); len(left) > 0 {
+		t.Errorf("temporary files left: %v", left)
+	}
+	p, err := PrepareFrom(path, func(w io.Writer) error {
+		_, err := io.WriteString(w, "new, written as it went")
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "new, written as it went" {
+		t.Errorf("after the commit the file holds %q", got)
 	}
 }
 

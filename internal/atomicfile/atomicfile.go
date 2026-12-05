@@ -122,6 +122,15 @@ type Pending struct {
 // in path's place; Abort throws it away. The permissions are path's, or the
 // owner's only if there is no file there.
 func Prepare(path string, data []byte) (*Pending, error) {
+	return PrepareFrom(path, func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	})
+}
+
+// PrepareFrom is Prepare for what write writes: a file too large to hold
+// in memory whole. An error from write prepares nothing and is returned.
+func PrepareFrom(path string, write func(io.Writer) error) (*Pending, error) {
 	perm := os.FileMode(0o600)
 	if info, err := os.Stat(path); err == nil {
 		perm = info.Mode().Perm()
@@ -140,7 +149,7 @@ func Prepare(path string, data []byte) (*Pending, error) {
 		_ = temp.Close()
 		return nil, err
 	}
-	if _, err := temp.Write(data); err != nil {
+	if err := write(temp); err != nil {
 		_ = temp.Close()
 		return nil, err
 	}
@@ -202,6 +211,20 @@ func Open(path string) (*os.File, error) {
 	err := retry(func() error {
 		var err error
 		f, err = open(path)
+		return err
+	})
+	return f, err
+}
+
+// OpenWrite opens path, which must exist, to write where the caller seeks,
+// as os.OpenFile does with O_WRONLY, tried again for a moment as Open is:
+// a program that holds the file a moment, as an antivirus holds a file just
+// written, does not make it fail.
+func OpenWrite(path string) (*os.File, error) {
+	var f *os.File
+	err := retry(func() error {
+		var err error
+		f, err = os.OpenFile(path, os.O_WRONLY, 0)
 		return err
 	})
 	return f, err
