@@ -107,15 +107,15 @@ func TestWriteLearnsNamesMadeMeanwhile(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(root, "Made"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := w.Write(Put{Path: "made/c.md", Data: data("c\n")}); err != nil || got != "Made/c.md" {
-		t.Errorf("Write into a folder made meanwhile = %q, %v", got, err)
+	if got, err := w.Write(Put{Path: "made/c.md", Data: data("c\n")}); err != nil || got.Path != "Made/c.md" {
+		t.Errorf("Write into a folder made meanwhile = %q, %v", got.Path, err)
 	}
 	made := func() { put(t, root, "B.md", "made here\n") }
 	if _, err := w.Write(Put{Path: "b.md", Data: &changing{data("new\n"), made}}); !errors.Is(err, ErrChanged) {
 		t.Errorf("Write of a file made meanwhile = %v, want ErrChanged", err)
 	}
-	if got, err := w.Write(Put{Path: "b.md", Data: data("new\n"), Expect: sum("made here\n")}); err != nil || got != "B.md" {
-		t.Errorf("Write over it = %q, %v", got, err)
+	if got, err := w.Write(Put{Path: "b.md", Data: data("new\n"), Expect: sum("made here\n")}); err != nil || got.Path != "B.md" {
+		t.Errorf("Write over it = %q, %v", got.Path, err)
 	}
 }
 
@@ -309,8 +309,14 @@ func TestWriteKeepsTheProtectionOfWhatItReplaces(t *testing.T) {
 	}
 	w := writer(t, root)
 	for _, name := range []string{"plain.md", "owner.md", "granted.md", "hidden.md"} {
-		if _, err := w.Write(Put{Path: name, Data: data("y\n"), Expect: sum("x\n")}); err != nil {
+		// Its protection put back, the file keeps the time it was given,
+		// and is returned with its hash: the next scan trusts it.
+		got, err := w.Write(Put{Path: name, Data: data("y\n"), Expect: sum("x\n"), Time: when.UnixNano()})
+		if err != nil {
 			t.Fatalf("Write(%s) = %v", name, err)
+		}
+		if got.ModTime != when.UnixNano() || got.Hash != sum("y\n") {
+			t.Errorf("Write(%s) = %+v: its time or hash not kept", name, got)
 		}
 	}
 	for f, list := range before {
@@ -414,8 +420,8 @@ func TestWriteKeepsACaseRenameMadeSinceListed(t *testing.T) {
 	if err := os.Rename(filepath.Join(root, "docs", "readme.md"), filepath.Join(root, "docs", "README.md")); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := w.Write(Put{Path: "docs/readme.md", Data: data("2\n"), Expect: sum("1\n")}); err != nil || got != "docs/README.md" {
-		t.Errorf("Write = %q, %v", got, err)
+	if got, err := w.Write(Put{Path: "docs/readme.md", Data: data("2\n"), Expect: sum("1\n")}); err != nil || got.Path != "docs/README.md" {
+		t.Errorf("Write = %q, %v", got.Path, err)
 	}
 	if want := []string{"docs/", "docs/README.md"}; !slices.Equal(tree(t, root), want) {
 		t.Errorf("tree %v, want %v", tree(t, root), want)

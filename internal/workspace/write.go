@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/Danielrp551/ruki-station/internal/atomicfile"
 )
@@ -47,6 +48,16 @@ type Put struct {
 	// Expect is what the file there holds, as this machine last took it:
 	// Absent for no file, else its hash (File.Hash).
 	Expect string
+	// Time is the time of last change the file is given, in nanoseconds
+	// since 1970, as the file the content came from had it; 0 leaves the
+	// time it is written. A file given its source's time is trusted by the
+	// next scan by its size and time, not read again (design finding 3).
+	Time int64
+	// Check, when set, is given the SHA-256 of the content once it is all
+	// written, before it is put in place: an error from it puts nothing in
+	// place and is returned. It is how a content is told to be the one its
+	// version names before any file holds it.
+	Check func(sum [sha256.Size]byte) error
 }
 
 // Writer writes and removes files below a workspace root, as other machines'
@@ -72,11 +83,15 @@ type Writer struct {
 	// a folder of thousands of names for each.
 	relisted map[string]bool
 	// checking, when set, runs after the content is written and before the
-	// last checks; hashed, after the file there is read for the last check.
-	// They are a test's way to change the disk between the steps. (Windows
-	// lets no folder be renamed while a file in it is open, as the content
-	// is while it is written.)
-	checking, hashed func()
+	// last checks; hashed, after the file there is read for the last check;
+	// placed, once the file is in place and before it is looked at. They
+	// are a test's way to change the disk between the steps. (Windows lets
+	// no folder be renamed while a file in it is open, as the content is
+	// while it is written.)
+	checking, hashed, placed func()
+	// flush, when set, flushes a folder in syncFolder's place: a test's way
+	// to fail after a file is placed.
+	flush func(*os.Root) error
 }
 
 // NewWriter returns a writer for root, an absolute path to a folder, leaving
@@ -101,8 +116,11 @@ func NewWriter(root string, rules Rules) (*Writer, error) {
 func (w *Writer) Close() error { return w.root.Close() }
 
 // Write puts p in place, if the file there holds what p.Expect says, and
-// returns its path below the root as the disk names it. The folders on the
-// way are made for a new file. The content is written whole beside the
+// returns the file put there: its path below the root as the disk names it,
+// its size and time as the disk says them once it is in place, and the
+// hash of what was written when the file in place is still, by its size and
+// time, the one written; else no hash, and the next scan reads it. The
+// folders on the way are made for a new file. The content is written whole beside the
 // file, with its zone, flushed, then put in place in one step: a reader
 // finds the old file or the new, never a part. A new file is put in place
 // only if none has appeared meanwhile; a file replaced is read for the last
@@ -114,12 +132,12 @@ func (w *Writer) Close() error { return w.root.Close() }
 // A program that replaces the file by a rename of its own in the
 // microseconds between the last check and the replacement loses its write,
 // as with Syncthing; on Windows only a rename with POSIX semantics can.
-func (w *Writer) Write(p Put) (_ string, err error) {
+func (w *Writer) Write(p Put) (_ File, err error) {
 	switch {
 	case p.Data == nil:
-		return "", fmt.Errorf("workspace: %s: nothing to write", p.Path)
+		return File{}, fmt.Errorf("workspace: %s: nothing to write", p.Path)
 	case p.Zone < zoneNone || p.Zone > zoneRestricted:
-		return "", fmt.Errorf("workspace: %s: no zone %d", p.Path, p.Zone)
+		return File{}, fmt.Errorf("workspace: %s: no zone %d", p.Path, p.Zone)
 	}
 	dir, name, made, err := w.way(p.Path, p.Expect == Absent)
 	defer func() {
@@ -130,37 +148,37 @@ func (w *Writer) Write(p Put) (_ string, err error) {
 	}()
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return "", fmt.Errorf("%w: %s is gone: %w", ErrChanged, p.Path, err)
+		return File{}, fmt.Errorf("%w: %s is gone: %w", ErrChanged, p.Path, err)
 	case err != nil:
-		return "", err
+		return File{}, err
 	}
 	folder, err := w.open(dir, p.Path)
 	if err != nil {
-		return "", err
+		return File{}, err
 	}
 	defer func() { _ = folder.Close() }()
 	base, err := w.target(dir, name, p.Path)
 	if err != nil {
-		return "", err
+		return File{}, err
 	}
 	info, err := w.state(folder, base, p.Path, p.Expect)
 	if err != nil {
-		return "", err
+		return File{}, err
 	}
 	perm := fs.FileMode(0o600)
 	if info != nil {
 		perm = info.Mode().Perm()
 	}
-	temp, err := w.temp(folder, p, perm)
+	temp, written, err := w.temp(folder, p, perm, info)
 	if err != nil {
-		return "", err
+		return File{}, err
 	}
 	defer func() { _ = folder.Remove(temp) }()
 	if w.checking != nil {
 		w.checking()
 	}
 	if err := w.still(dir, folder, p.Path); err != nil {
-		return "", err
+		return File{}, err
 	}
 	// placed is the name the file was put in place by, "" for none.
 	placed := ""
@@ -172,16 +190,44 @@ func (w *Writer) Write(p Put) (_ string, err error) {
 		placed, err = w.replace(folder, temp, base, p)
 	}
 	if placed == "" {
-		return "", err
+		return File{}, err
 	}
 	w.saw(dir, placed)
-	if err != nil {
-		return join(dir, placed), err
+	if err == nil {
+		flush := syncFolder
+		if w.flush != nil {
+			flush = w.flush
+		}
+		if serr := flush(folder); serr != nil {
+			err = fmt.Errorf("workspace: %s is written but its folder could not be flushed: %w", p.Path, serr)
+		}
 	}
-	if err := syncFolder(folder); err != nil {
-		return join(dir, placed), fmt.Errorf("workspace: %s is written but its folder could not be flushed: %w", p.Path, err)
+	// A file placed is returned whole, an error or not: found by the
+	// independent review, a file placed with an error (its access list not
+	// put back, its folder not flushed) came back with no size, time or
+	// hash for the caller to keep.
+	return w.settled(folder, join(dir, placed), placed, p.Zone, written), err
+}
+
+// settled is the file placed under name, at path below the root, as the
+// next scan will see it. Found by the design's review: a cache entry taken
+// from a stat after the rename could hold another program's change, made
+// in that moment, with the hash of what this writer wrote, and that change
+// would never be read. The file in place is the one written only if its
+// size and time are those the temp had before it was put there; else it is
+// returned with neither, nor a hash, and the next scan reads it (found by
+// the independent review: its size and time alone were trusted by the
+// scan, as another program's copy that kept its source's time had them).
+func (w *Writer) settled(folder *os.Root, path, name string, zone int, written written) File {
+	file := File{Path: path, Zone: zone}
+	if w.placed != nil {
+		w.placed()
 	}
-	return join(dir, placed), nil
+	if now, err := folder.Lstat(name); err == nil && now.Mode().IsRegular() &&
+		now.Size() == written.info.Size() && now.ModTime().Equal(written.info.ModTime()) {
+		file.Size, file.ModTime, file.Hash = now.Size(), now.ModTime().UnixNano(), written.hash
+	}
+	return file
 }
 
 // create gives the written temp the name base, which must still be free: a
@@ -360,10 +406,20 @@ func (w *Writer) remove(p, expect string) (string, error) {
 // the disk, drops nothing: a tree of read-only files does not list its
 // folders again for each (found by the second review).
 func (w *Writer) failed(dir string, err error) {
-	if !errors.Is(err, ErrRefused) && !errors.Is(err, ErrBusy) {
+	var content refusedContent
+	if !errors.Is(err, ErrRefused) && !errors.Is(err, ErrBusy) && !errors.As(err, &content) {
 		w.forget(dir)
 	}
 }
+
+// refusedContent is a content Put.Check refused, which says nothing of its
+// folder: found by the independent review, its folder's listing was dropped
+// for it, and a batch of contents refused there listed it again for each.
+type refusedContent struct{ err error }
+
+func (e refusedContent) Error() string { return e.err.Error() }
+
+func (e refusedContent) Unwrap() error { return e.err }
 
 // way walks the folders of path from the root, as the disk names them, and
 // returns the last one's path below the root, the file's name, and the
@@ -662,18 +718,28 @@ func (w *Writer) same(folder *os.Root, base string, held fs.FileInfo, p string) 
 	return nil
 }
 
+// written is a temp as it was written: what its own stat said once its
+// time was set, and the SHA-256 of what it holds, in hex.
+type written struct {
+	info fs.FileInfo
+	hash string
+}
+
 // temp writes p's content and zone to a new file in folder, with perm (not
-// cut by the umask: found by the review), flushed, and returns its name. Its
-// name is the engine's own, which no scan takes (exclude.go).
-func (w *Writer) temp(folder *os.Root, p Put, perm fs.FileMode) (string, error) {
+// cut by the umask: found by the review), flushed, checked by p.Check and
+// given p.Time, and returns its name and what was written. Its name is the
+// engine's own, which no scan takes (exclude.go). old is the file it is to
+// replace, nil for none.
+func (w *Writer) temp(folder *os.Root, p Put, perm fs.FileMode, old fs.FileInfo) (string, written, error) {
 	name := atomicfile.TempPrefix + rand.Text()
 	f, err := folder.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 	if err != nil {
-		return "", fmt.Errorf("workspace: %s: %w", p.Path, err)
+		return "", written{}, fmt.Errorf("workspace: %s: %w", p.Path, err)
 	}
+	h := sha256.New()
 	err = f.Chmod(perm)
 	if err == nil {
-		_, err = io.Copy(f, p.Data)
+		_, err = io.Copy(io.MultiWriter(f, h), p.Data)
 	}
 	if err == nil {
 		err = mark(f, p.Zone)
@@ -684,11 +750,41 @@ func (w *Writer) temp(folder *os.Root, p Put, perm fs.FileMode) (string, error) 
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
+	if err == nil && p.Check != nil {
+		if cerr := p.Check(sum); cerr != nil {
+			err = refusedContent{cerr}
+		}
+	}
+	// The time is set once the content and its zone are written, either of
+	// which would set it again (an alternate stream is part of the file). A
+	// time the file system refuses (some mounts let only the owner set one;
+	// FAT keeps 1980 to 2107) leaves the file the time it was written: it is
+	// read again by the next scan, no more (found by the independent review:
+	// such a refusal failed the write, every cycle).
+	if err == nil && p.Time != 0 {
+		_ = folder.Chtimes(name, time.Time{}, time.Unix(0, p.Time))
+	}
+	var info fs.FileInfo
+	if err == nil {
+		info, err = folder.Lstat(name)
+	}
+	// Found by the independent review: given its source's time, a version
+	// can have the size and time of the one it replaces (two saves of one
+	// size in one tick of the source's clock); were what this write returns
+	// then lost (a stop before it is kept), the scan cache would still hold
+	// the old one's hash, trusted by that size and time. Such a file takes
+	// the time it is written instead.
+	if err == nil && old != nil && info.Size() == old.Size() && info.ModTime().Equal(old.ModTime()) {
+		_ = folder.Chtimes(name, time.Time{}, time.Now())
+		info, err = folder.Lstat(name)
+	}
 	if err != nil {
 		_ = folder.Remove(name)
-		return "", fmt.Errorf("workspace: %s: %w", p.Path, err)
+		return "", written{}, fmt.Errorf("workspace: %s: %w", p.Path, err)
 	}
-	return name, nil
+	return name, written{info: info, hash: hex.EncodeToString(sum[:])}, nil
 }
 
 // syncFolder flushes folder's entries, so a rename or a removal survives a

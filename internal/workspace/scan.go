@@ -322,7 +322,7 @@ func (w *walk) file(path string, d fs.DirEntry) {
 	if !w.s.Deep {
 		if listed, err := d.Info(); err == nil && listed.Mode().IsRegular() && listed.Size() <= w.s.MaxSize {
 			k, ok := w.known[path]
-			if ok && k.Size == listed.Size() && k.ModTime == listed.ModTime().UnixNano() && k.ModTime < w.trustBefore {
+			if ok && k.Hash != "" && k.Size == listed.Size() && k.ModTime == listed.ModTime().UnixNano() && k.ModTime < w.trustBefore {
 				w.out.Files = append(w.out.Files, k)
 				return
 			}
@@ -344,7 +344,10 @@ func (w *walk) file(path string, d fs.DirEntry) {
 		return
 	}
 	f := File{Path: path, Size: info.Size(), ModTime: info.ModTime().UnixNano()}
-	if k, ok := w.known[path]; ok && k.Size == f.Size && k.ModTime == f.ModTime && f.ModTime < w.trustBefore {
+	// A file known with no hash is read: found by the independent review of
+	// the writer's times, an entry it returned with none was trusted by its
+	// size and time.
+	if k, ok := w.known[path]; ok && k.Hash != "" && k.Size == f.Size && k.ModTime == f.ModTime && f.ModTime < w.trustBefore {
 		// Found by the review of the writer: the zone was dropped here.
 		f.Hash, f.Zone = k.Hash, k.Zone
 		w.out.Files = append(w.out.Files, f)

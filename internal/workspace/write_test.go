@@ -69,8 +69,8 @@ func TestWriteMakesTheWayAndLeavesNothingElse(t *testing.T) {
 	root := t.TempDir()
 	w := writer(t, root)
 	got, err := w.Write(Put{Path: "a/b/c.md", Data: data("hello\n")})
-	if err != nil || got != "a/b/c.md" {
-		t.Fatalf("Write = %q, %v", got, err)
+	if err != nil || got.Path != "a/b/c.md" {
+		t.Fatalf("Write = %q, %v", got.Path, err)
 	}
 	if content(t, root, "a/b/c.md") != "hello\n" {
 		t.Errorf("content %q", content(t, root, "a/b/c.md"))
@@ -79,8 +79,8 @@ func TestWriteMakesTheWayAndLeavesNothingElse(t *testing.T) {
 		t.Errorf("tree %v, want %v", tree(t, root), want)
 	}
 	got, err = w.Write(Put{Path: "a/b/c.md", Data: data("again\n"), Expect: sum("hello\n")})
-	if err != nil || got != "a/b/c.md" || content(t, root, "a/b/c.md") != "again\n" {
-		t.Fatalf("overwriting = %q, %v, %q", got, err, content(t, root, "a/b/c.md"))
+	if err != nil || got.Path != "a/b/c.md" || content(t, root, "a/b/c.md") != "again\n" {
+		t.Fatalf("overwriting = %q, %v, %q", got.Path, err, content(t, root, "a/b/c.md"))
 	}
 	if want := []string{"a/", "a/b/", "a/b/c.md"}; !slices.Equal(tree(t, root), want) {
 		t.Errorf("tree %v, want %v", tree(t, root), want)
@@ -103,19 +103,19 @@ func TestWriteTakesTheNamesOnDisk(t *testing.T) {
 	put(t, root, "Docs/"+cafe+"/Notes.MD", "old\n")
 	w := writer(t, root)
 	got, err := w.Write(Put{Path: "docs/" + norm.NFC.String("café") + "/notes.md", Data: data("new\n"), Expect: sum("old\n")})
-	if err != nil || got != "Docs/"+cafe+"/Notes.MD" {
-		t.Fatalf("Write = %q, %v", got, err)
+	if err != nil || got.Path != "Docs/"+cafe+"/Notes.MD" {
+		t.Fatalf("Write = %q, %v", got.Path, err)
 	}
 	if want := []string{"Docs/", "Docs/" + cafe + "/", "Docs/" + cafe + "/Notes.MD"}; !slices.Equal(tree(t, root), want) {
 		t.Errorf("tree %q, want %q", tree(t, root), want)
 	}
-	if content(t, root, got) != "new\n" {
-		t.Errorf("content %q", content(t, root, got))
+	if content(t, root, got.Path) != "new\n" {
+		t.Errorf("content %q", content(t, root, got.Path))
 	}
 	// A new file in a folder the disk names otherwise.
 	got, err = w.Write(Put{Path: "DOCS/new.md", Data: data("n\n")})
-	if err != nil || got != "Docs/new.md" {
-		t.Errorf("Write = %q, %v", got, err)
+	if err != nil || got.Path != "Docs/new.md" {
+		t.Errorf("Write = %q, %v", got.Path, err)
 	}
 }
 
@@ -157,8 +157,8 @@ func TestWriteOnlyOverWhatItExpects(t *testing.T) {
 			in = untouched{t}
 		}
 		got, err := w.Write(Put{Path: tc.path, Data: in, Expect: tc.expect})
-		if !errors.Is(err, ErrChanged) || got != "" {
-			t.Errorf("%s: Write = %q, %v, want ErrChanged", tc.name, got, err)
+		if !errors.Is(err, ErrChanged) || got.Path != "" {
+			t.Errorf("%s: Write = %q, %v, want ErrChanged", tc.name, got.Path, err)
 		}
 	}
 	if content(t, root, "a.md") != "mine\n" {
@@ -238,7 +238,7 @@ func TestWriteCreatesWithoutReplacing(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = folder.Close() }()
-	temp, err := w.temp(folder, Put{Path: "a.md", Data: data("new\n")}, 0o600)
+	temp, _, err := w.temp(folder, Put{Path: "a.md", Data: data("new\n")}, 0o600, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -573,26 +573,26 @@ func TestWriteKeepsItsListingsTrue(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	w := writer(t, root)
-	if got, err := w.Write(Put{Path: "Docs/a.md", Data: data("1\n")}); err != nil || got != "Docs/a.md" {
-		t.Fatalf("Write = %q, %v", got, err)
+	if got, err := w.Write(Put{Path: "Docs/a.md", Data: data("1\n")}); err != nil || got.Path != "Docs/a.md" {
+		t.Fatalf("Write = %q, %v", got.Path, err)
 	}
-	if got, err := w.Write(Put{Path: "DOCS/A.MD", Data: data("2\n"), Expect: sum("1\n")}); err != nil || got != "Docs/a.md" {
-		t.Errorf("Write of the file just written = %q, %v", got, err)
+	if got, err := w.Write(Put{Path: "DOCS/A.MD", Data: data("2\n"), Expect: sum("1\n")}); err != nil || got.Path != "Docs/a.md" {
+		t.Errorf("Write of the file just written = %q, %v", got.Path, err)
 	}
 	if err := w.Remove("docs/a.md", sum("2\n")); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := w.Write(Put{Path: "docs/b.md", Data: data("3\n")}); err != nil || got != "docs/b.md" {
-		t.Errorf("Write into the folder just removed = %q, %v", got, err)
+	if got, err := w.Write(Put{Path: "docs/b.md", Data: data("3\n")}); err != nil || got.Path != "docs/b.md" {
+		t.Errorf("Write into the folder just removed = %q, %v", got.Path, err)
 	}
-	if got, err := w.Write(Put{Path: "docs/b.md", Data: data("4\n"), Expect: sum("3\n")}); err != nil || got != "docs/b.md" {
-		t.Errorf("Write over it = %q, %v", got, err)
+	if got, err := w.Write(Put{Path: "docs/b.md", Data: data("4\n"), Expect: sum("3\n")}); err != nil || got.Path != "docs/b.md" {
+		t.Errorf("Write over it = %q, %v", got.Path, err)
 	}
 	if err := w.Remove("docs/b.md", sum("4\n")); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := w.Write(Put{Path: "docs/b.md", Data: data("5\n")}); err != nil || got != "docs/b.md" {
-		t.Errorf("Write of the file just removed = %q, %v", got, err)
+	if got, err := w.Write(Put{Path: "docs/b.md", Data: data("5\n")}); err != nil || got.Path != "docs/b.md" {
+		t.Errorf("Write of the file just removed = %q, %v", got.Path, err)
 	}
 	if want := []string{"docs/", "docs/b.md"}; !slices.Equal(tree(t, root), want) {
 		t.Errorf("tree %v, want %v", tree(t, root), want)
@@ -604,8 +604,8 @@ func TestWriteKeepsItsListingsTrue(t *testing.T) {
 	if err := w.Remove("docs/a.md", sum("6\n")); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := w.Write(Put{Path: "docs/a.md", Data: data("7\n")}); err != nil || got != "docs/a.md" {
-		t.Errorf("Write of a name just removed = %q, %v", got, err)
+	if got, err := w.Write(Put{Path: "docs/a.md", Data: data("7\n")}); err != nil || got.Path != "docs/a.md" {
+		t.Errorf("Write of a name just removed = %q, %v", got.Path, err)
 	}
 }
 
@@ -630,8 +630,8 @@ func TestWriteListsAgainAFolderMadeAgain(t *testing.T) {
 	if got := tree(t, root); len(got) != 0 {
 		t.Fatalf("tree %v", got)
 	}
-	if got, err := w.Write(Put{Path: "d/b.md", Data: data("new\n")}); err != nil || got != "d/b.md" {
-		t.Errorf("Write = %q, %v, want d/b.md", got, err)
+	if got, err := w.Write(Put{Path: "d/b.md", Data: data("new\n")}); err != nil || got.Path != "d/b.md" {
+		t.Errorf("Write = %q, %v, want d/b.md", got.Path, err)
 	}
 }
 
@@ -660,8 +660,8 @@ func TestWriteLeavesNoFoldersWhenItFails(t *testing.T) {
 	if want := []string{"a/", "a/keep.md"}; !slices.Equal(tree(t, root), want) {
 		t.Errorf("tree %v, want %v", tree(t, root), want)
 	}
-	if got, err := w.Write(Put{Path: "a/b/c/x.md", Data: data("x\n")}); err != nil || got != "a/b/c/x.md" {
-		t.Errorf("Write = %q, %v", got, err)
+	if got, err := w.Write(Put{Path: "a/b/c/x.md", Data: data("x\n")}); err != nil || got.Path != "a/b/c/x.md" {
+		t.Errorf("Write = %q, %v", got.Path, err)
 	}
 }
 
@@ -683,9 +683,9 @@ func TestRemoveTellsGoneAfresh(t *testing.T) {
 	// macOS: it was allowed on Windows only.)
 	_, serr := os.Stat(filepath.Join(root, "DOCS"))
 	folds := serr == nil
-	if got, err := w.Write(Put{Path: "docs/y.md", Data: data("y\n")}); err != nil || Fold(got) != Fold("docs/y.md") ||
-		!folds && got != "docs/y.md" {
-		t.Errorf("Write into the renamed folder = %q, %v", got, err)
+	if got, err := w.Write(Put{Path: "docs/y.md", Data: data("y\n")}); err != nil || Fold(got.Path) != Fold("docs/y.md") ||
+		!folds && got.Path != "docs/y.md" {
+		t.Errorf("Write into the renamed folder = %q, %v", got.Path, err)
 	}
 	if err := w.Remove("docs/y.md", sum("y\n")); err != nil {
 		t.Fatal(err)
@@ -869,8 +869,8 @@ func TestWriteIntoAFolderRemovedSinceListed(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(root, "a")); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := w.Write(Put{Path: "a/y.md", Data: data("y\n")}); err != nil || got != "a/y.md" {
-		t.Errorf("Write = %q, %v", got, err)
+	if got, err := w.Write(Put{Path: "a/y.md", Data: data("y\n")}); err != nil || got.Path != "a/y.md" {
+		t.Errorf("Write = %q, %v", got.Path, err)
 	}
 }
 
