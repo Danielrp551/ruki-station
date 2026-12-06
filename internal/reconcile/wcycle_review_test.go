@@ -23,7 +23,7 @@ import (
 func reviewedStations(t *testing.T) (laptop, pc wstation, remoteRoot string) {
 	t.Helper()
 	l, p, root := workspacePair(t)
-	return wstation{l, t.TempDir()}, wstation{p, t.TempDir()}, root
+	return markedStation(t, l), markedStation(t, p), root
 }
 
 // foldsCase tells whether the temp folders' file system takes names that

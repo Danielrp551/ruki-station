@@ -25,6 +25,7 @@ remote is:
   ruki-station workspace enroll  [<machine> --fingerprint <fingerprint>]
   ruki-station workspace join    --fingerprint <fingerprint> --group <group code>
   ruki-station workspace status
+  ruki-station workspace mark    [--force]
   ruki-station workspace leave   [--remove <machine>]... [--note <text>] [--offline]
 
 Nothing is synchronized yet: synchronizing a workspace comes with a preview
@@ -37,6 +38,13 @@ folder, nor Claude Code's, nor a remote. join takes, beside the fingerprint
 of the machine that enrolled this one, the group code that machine shows:
 the same machines may have other groups, as a test one. A request stays on
 the remote: enroll only the machines you mean to.
+
+init and join mark the root as this machine's, in a file .ruki-root there;
+a cycle stops at a root not marked so, or marked by another machine or
+another group, or restored from a backup, before it writes or sends
+anything. mark compares the root with what this machine last saw there and
+marks it; --force marks a root that may not be this machine's as it was,
+whose files then go to every machine.
 `
 
 func workspaceRun(args []string, stdout, stderr io.Writer) int {
@@ -52,6 +60,8 @@ func workspaceRun(args []string, stdout, stderr io.Writer) int {
 			return workspaceJoin(args[1:], stdout, stderr)
 		case "status":
 			return workspaceStatus(args[1:], stdout, stderr)
+		case "mark":
+			return workspaceMark(args[1:], stdout, stderr)
 		case "leave":
 			return workspaceLeave(args[1:], stdout, stderr)
 		}
@@ -97,9 +107,10 @@ func workspaceInit(args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 	fp, err := st.InitWorkspace(context.Background(), w, *root)
-	if err != nil {
+	if err != nil && !errors.Is(err, reconcile.ErrMarkDoubt) {
 		return workspaceFail(stderr, err)
 	}
+	unmarked := err
 	s, err := st.WorkspaceStatus()
 	if err != nil {
 		return fail(stderr, err)
@@ -108,6 +119,44 @@ func workspaceInit(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "Fingerprint: %s\nGroup code:  %s\n\n", fp, s.Group)
 	fmt.Fprintf(stdout, "To let another machine in, run on it:\n  ruki-station workspace request %s --root <its workspace root>\n\n", requestArgs(w))
 	fmt.Fprintln(stdout, "Nothing is synchronized yet: that comes with a preview to approve first.")
+	return markDoubt(stderr, unmarked)
+}
+
+// markDoubt says, when init or join left the root unmarked, why and what
+// to run: the group stands.
+func markDoubt(stderr io.Writer, err error) int {
+	if err == nil {
+		return 0
+	}
+	fmt.Fprintf(stderr, "ruki-station: %v\nOnce sure the root is this machine's to synchronize as it is: ruki-station workspace mark --force\n", err)
+	return 1
+}
+
+// workspaceMark marks this machine's workspace root as its own (design,
+// step 9).
+func workspaceMark(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("workspace mark", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	force := fs.Bool("force", false, "mark a root that may not be this machine's as it last left it")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
+		fmt.Fprint(stderr, "usage: ruki-station workspace mark [--force]\n")
+		return 2
+	}
+	st, err := newStation()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	r, err := st.MarkWorkspace(context.Background(), *force)
+	if r.Cached > 0 {
+		fmt.Fprintf(stdout, "Of the %d files this machine last saw in its root, %d are as it saw them, %d missing, %d changed.\n", r.Cached, r.Here, r.Missing, r.Changed)
+	}
+	if err != nil {
+		return workspaceFail(stderr, err)
+	}
+	for _, d := range r.Doubts {
+		fmt.Fprintf(stdout, "Marked with force, though %s.\n", d)
+	}
+	fmt.Fprintln(stdout, "The workspace root is marked as this machine's.")
 	return 0
 }
 
@@ -214,11 +263,11 @@ func workspaceJoin(args []string, stdout, stderr io.Writer) int {
 			"Read the group code again on the screen of the machine that enrolled this one, and type it as shown there.\n"+
 			"If it was typed as shown, the remote holds that machine's enrollment of this one in another group, as a test one: check the remote named at request.\n", err)
 		return 1
-	case err != nil:
+	case err != nil && !errors.Is(err, reconcile.ErrMarkDoubt):
 		return workspaceFail(stderr, err)
 	}
 	fmt.Fprintln(stdout, "This machine has joined the workspace group.\nNothing is synchronized yet: that comes with a preview to approve first.\nSee what this machine knows of the group:\n  ruki-station workspace status")
-	return 0
+	return markDoubt(stderr, err)
 }
 
 func workspaceStatus(args []string, stdout, stderr io.Writer) int {

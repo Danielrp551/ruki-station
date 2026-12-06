@@ -162,30 +162,42 @@ func TestScanSeesAChangeThroughAnotherHardLink(t *testing.T) {
 // folder kept, and what it held was published, then taken for gone.
 func TestScanTakesAFolderWhoseMarkerCannotBeReadAsUnknown(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	marker := put(t, root, "acme/scratch/.gitignore", "*\n")
-	put(t, root, "acme/scratch/state.json", "{}\n")
-	put(t, root, "acme/keep.md", "k\n")
-	hold(t, marker)
-	// The root's checks, which ask the folders above it for their markers,
-	// are made once before the time is taken: cold, under a machine's load,
-	// they take hundreds of milliseconds, and the bound is for what the scan
-	// reads below the root.
-	if err := CheckRoot(root); err != nil {
-		t.Fatal(err)
+	// The tree, and a twin of it with nothing held.
+	root, twin := t.TempDir(), t.TempDir()
+	for _, r := range []string{root, twin} {
+		put(t, r, "acme/scratch/.gitignore", "*\n")
+		put(t, r, "acme/scratch/state.json", "{}\n")
+		put(t, r, "acme/keep.md", "k\n")
 	}
-	began := time.Now()
-	s, err := Scanner{Root: root, MaxSize: 1 << 20}.Scan(ctx, Scan{})
-	if err != nil {
-		t.Fatal(err)
+	hold(t, filepath.Join(root, "acme", "scratch", ".gitignore"))
+	scan := func(r string) (Scan, time.Duration) {
+		t.Helper()
+		began := time.Now()
+		s, err := Scanner{Root: r, MaxSize: 1 << 20}.Scan(ctx, Scan{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s, time.Since(began)
+	}
+	// Timed against the twin, each the quickest of three taken in turn: a
+	// scan that waited for the marker took atomicfile's patience, two
+	// seconds, more than the twin's every time. Bounds of one and two
+	// seconds alone failed under a machine's load (a scan of this tree took
+	// 3 s while other tests ran, 0.02 s alone).
+	var s Scan
+	held, free := time.Hour, time.Hour
+	for range 3 {
+		var took time.Duration
+		s, took = scan(root)
+		held = min(held, took)
+		_, took = scan(twin)
+		free = min(free, took)
 	}
 	if !slices.Equal(paths(s.Files), []string{"acme/keep.md"}) || !slices.Equal(s.Unknown, []string{"acme/scratch/"}) {
 		t.Errorf("files %v, unknown %v, problems %v", paths(s.Files), s.Unknown, s.Problems)
 	}
-	// A scan that waited for the marker took at least atomicfile's patience,
-	// two seconds: a bound of one failed under the full suite's load.
-	if took := time.Since(began); took >= 2*time.Second {
-		t.Errorf("the scan took %v: it waited for a file another program holds", took)
+	if held-free >= time.Second {
+		t.Errorf("the scan took %v, %v more than its twin's with nothing held: it waited for a file another program holds", held, held-free)
 	}
 }
 

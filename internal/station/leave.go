@@ -52,7 +52,7 @@ func (s Station) Leave(ctx context.Context, removed []string, note string, offli
 		if err != nil {
 			return nil, "", err
 		}
-		kept, err := s.moveAside(mark)
+		kept, err := s.moveAsideUnmarked(mark)
 		return mark.Taken, kept, err
 	}
 	id, err := s.identity(false)
@@ -81,8 +81,37 @@ func (s Station) Leave(ctx context.Context, removed []string, note string, offli
 	if err != nil {
 		return nil, "", err
 	}
-	kept, err = s.moveAside(mark)
+	kept, err = s.moveAsideUnmarked(mark)
 	return taken, kept, err
+}
+
+// moveAsideUnmarked removes the workspace root's marker when it names this
+// machine, then moves aside as moveAside does: a machine that left leaves
+// none that would stop a later group's cycle there (design, step 9).
+//
+// The marker goes first, a marker that cannot be removed stopping the leave
+// before anything moves, so that running it again tries again; and the root
+// is read where its record is, in place or moved aside by a leave stopped
+// midway. Found by the independent review of step 9b1: removed after the
+// moves, a stop between them, or a marker that could not be removed, left
+// it for good, and a later group at that root was refused its mark.
+func (s Station) moveAsideUnmarked(mark leaving) (string, error) {
+	if s.group == workspaceGroup {
+		root, err := readRoot(s.rootPath())
+		if errors.Is(err, ErrNoRoot) {
+			root, err = readRoot(filepath.Join(mark.Dir, filepath.Base(s.rootPath())))
+		}
+		if err == nil {
+			id, err := s.identity(false)
+			if err != nil {
+				return "", err
+			}
+			if err := reconcile.UnmarkRoot(root, id.Machine); err != nil {
+				return "", fmt.Errorf("%w; run %s again", err, s.command("leave"))
+			}
+		}
+	}
+	return s.moveAside(mark)
 }
 
 // lockTries and lockWait are how long a leave waits for a cycle holding the

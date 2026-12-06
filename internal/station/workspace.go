@@ -3,6 +3,7 @@ package station
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/Danielrp551/ruki-station/internal/lockfile"
@@ -25,13 +26,59 @@ const WorkspaceDeadline = 8 * time.Minute
 // InitWorkspace makes w a remote of the workspace group, with this machine
 // as its first member and root as its workspace root, and returns this
 // machine's fingerprint.
+//
+// The root is then marked as this machine's (reconcile.MarkRoot): a root
+// that may not be this machine's as it was is left unmarked, the group set
+// up all the same, and the error says so (reconcile.ErrMarkDoubt).
 func (s Station) InitWorkspace(ctx context.Context, w Where, root string) (string, error) {
 	ws := s.Workspace()
 	root, err := ws.checkRoot(root, ws.folders(w)...)
 	if err != nil {
 		return "", err
 	}
-	return ws.initGroup(ctx, w, root)
+	fp, err := ws.initGroup(ctx, w, root)
+	if err != nil {
+		return "", err
+	}
+	return fp, ws.markRoot(ctx, root)
+}
+
+// markRoot marks root as this group's machine's, once it has a state, after
+// the root's checks: found by the independent review of step 9b1, join
+// marked a root judged only at request, maybe days before, which had since
+// fallen in a repository.
+func (s Station) markRoot(ctx context.Context, root string) error {
+	m, err := s.member()
+	if err != nil {
+		return err
+	}
+	if _, err = s.checkRoot(root, s.recordedFolders()...); err == nil {
+		_, err = reconcile.MarkRoot(ctx, m, root, false)
+	}
+	if err != nil {
+		return fmt.Errorf("station: the workspace group is set up; its root is not marked, so no cycle runs there until it is: %w", err)
+	}
+	return nil
+}
+
+// MarkWorkspace marks this machine's workspace root as its own, after the
+// root's checks, once compared with what this machine last saw there; force
+// marks a root that may not be this machine's as it last left it
+// (reconcile.MarkRoot, design, step 9). A cycle stops at a root not marked.
+func (s Station) MarkWorkspace(ctx context.Context, force bool) (reconcile.MarkReport, error) {
+	ws := s.Workspace()
+	m, err := ws.member()
+	if err != nil {
+		return reconcile.MarkReport{}, err
+	}
+	root, err := s.Root()
+	if err != nil {
+		return reconcile.MarkReport{}, err
+	}
+	if _, err := ws.checkRoot(root, ws.recordedFolders()...); err != nil {
+		return reconcile.MarkReport{}, err
+	}
+	return reconcile.MarkRoot(ctx, m, root, force)
 }
 
 // RequestWorkspace asks to let this machine into the workspace group whose
@@ -59,7 +106,8 @@ func (s Station) recordedFolders() []string {
 
 // JoinWorkspace finishes letting this machine into its workspace group, once
 // enrolled by the machine whose fingerprint is given, in the group whose
-// code was read on that machine's screen.
+// code was read on that machine's screen, and marks its root as
+// InitWorkspace does.
 func (s Station) JoinWorkspace(ctx context.Context, fingerprint, group string) error {
 	ws := s.Workspace()
 	id, err := ws.identity(false)
@@ -70,7 +118,16 @@ func (s Station) JoinWorkspace(ctx context.Context, fingerprint, group string) e
 	if err != nil {
 		return err
 	}
-	return reconcile.JoinWorkspace(ctx, m, fingerprint, group)
+	if err := reconcile.JoinWorkspace(ctx, m, fingerprint, group); err != nil {
+		return err
+	}
+	// Marked as init marks it: a root that may not be this machine's is
+	// said, the join standing.
+	root, err := s.Root()
+	if err != nil {
+		return err
+	}
+	return ws.markRoot(ctx, root)
 }
 
 // folders returns the folder remotes a root must keep clear of: w's, and

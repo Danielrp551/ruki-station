@@ -407,7 +407,7 @@ func TestAHeadWrittenFirstLetsInNothingTheLastScanNeverSaw(t *testing.T) {
 func TestADamagedBlobOfTheIgnoreFileStopsNoCycle(t *testing.T) {
 	t.Parallel()
 	l, _, remoteRoot := workspacePair(t)
-	laptop := wstation{l, t.TempDir()}
+	laptop := markedStation(t, l)
 	laptop.put(t, ".rukiignore", "exports/\n")
 	laptop.cycle(t)
 	s := openSession(t, laptop.Machine)

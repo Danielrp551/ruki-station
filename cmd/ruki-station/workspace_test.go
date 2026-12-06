@@ -70,9 +70,27 @@ func TestTheWorkspaceGroupThroughTheCommandLine(t *testing.T) {
 	if _, errs, code := pc.cli(t, "workspace", "join", "--fingerprint", laptopFP); code != 2 || !strings.Contains(errs, "--group") {
 		t.Errorf("a join with no code: %d %s", code, errs)
 	}
+	// The PC's root holds a copy of the laptop's marker: the join stands,
+	// the root is left unmarked, said, until marked with force.
+	marker, err := os.ReadFile(filepath.Join(laptopRoot, ".ruki-root"))
+	if err != nil {
+		t.Fatalf("init left no marker: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(pcRoot, ".ruki-root"), marker, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	out, errs, code = pc.cli(t, "workspace", "join", "--fingerprint", laptopFP, "--group", code1)
-	if code != 0 || !strings.Contains(out, "joined the workspace group") {
-		t.Fatalf("workspace join: %d %s\n%s", code, errs, out)
+	if code != 1 || !strings.Contains(out, "joined the workspace group") || !strings.Contains(errs, "a copy of that member's root") || !strings.Contains(errs, "workspace mark --force") {
+		t.Fatalf("workspace join into a copy of the laptop's root: %d %s\n%s", code, errs, out)
+	}
+	if _, errs, code := pc.cli(t, "workspace", "mark"); code != 1 || !strings.Contains(errs, "a copy of that member's root") {
+		t.Errorf("workspace mark: %d %s", code, errs)
+	}
+	if out, errs, code := pc.cli(t, "workspace", "mark", "--force"); code != 0 || !strings.Contains(out, "Marked with force, though") || !strings.Contains(out, "marked as this machine's") {
+		t.Errorf("workspace mark --force: %d %s\n%s", code, errs, out)
+	}
+	if out, errs, code := pc.cli(t, "workspace", "mark"); code != 0 || !strings.Contains(out, "marked as this machine's") {
+		t.Errorf("workspace mark once marked: %d %s\n%s", code, errs, out)
 	}
 	for _, m := range []machine{laptop, pc} {
 		out, errs, code := m.cli(t, "workspace", "status")
@@ -136,6 +154,24 @@ func TestALeaveSaysTheOtherGroupStillHasTheMachine(t *testing.T) {
 	}
 	if !strings.Contains(out, "The workspace group still has "+pcID) || !strings.Contains(out, "ruki-station workspace leave --remove "+pcID) || !strings.Contains(out, "cuts it from both groups") {
 		t.Errorf("memory's leave says:\n%s", out)
+	}
+}
+
+// An init at a root that holds another group's marker sets the group up,
+// says how to reach it, and leaves the root unmarked, saying what to run.
+func TestAWorkspaceInitAtARootMarkedForAnotherGroupSaysSo(t *testing.T) {
+	laptop := newMachine(t)
+	root := laptop.root(t)
+	stray := `{"format":1,"group":"` + strings.Repeat("0", 64) + `","machine":"m","cycle":3}` + "\n"
+	if err := os.WriteFile(filepath.Join(root, ".ruki-root"), []byte(stray), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, errs, code := laptop.cli(t, "workspace", "init", "--remote", t.TempDir(), "--root", root)
+	if code != 1 || !strings.Contains(out, "Fingerprint:") || !strings.Contains(errs, "another group") || !strings.Contains(errs, "workspace mark --force") {
+		t.Errorf("init at a root marked for another group: %d %s\n%s", code, errs, out)
+	}
+	if out, _, code := laptop.cli(t, "workspace", "status"); code != 0 || !strings.Contains(out, root) {
+		t.Errorf("the group, set up all the same: %d\n%s", code, out)
 	}
 }
 

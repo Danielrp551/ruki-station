@@ -77,7 +77,12 @@ var ErrNoRoot = errors.New("station: this machine's workspace root is not record
 
 // Root returns the workspace root this machine recorded.
 func (s Station) Root() (string, error) {
-	data, err := atomicfile.ReadFile(s.Workspace().rootPath())
+	return readRoot(s.Workspace().rootPath())
+}
+
+// readRoot reads the record of a workspace root at path.
+func readRoot(path string) (string, error) {
+	data, err := atomicfile.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", ErrNoRoot
 	}
@@ -86,7 +91,7 @@ func (s Station) Root() (string, error) {
 	}
 	var r rootRecord
 	if err := json.Unmarshal(data, &r); err != nil || r.Format != rootFormat || !filepath.IsAbs(r.Root) {
-		return "", fmt.Errorf("station: %s is not a workspace root this program knows how to read", s.Workspace().rootPath())
+		return "", fmt.Errorf("station: %s is not a workspace root this program knows how to read", path)
 	}
 	return r.Root, nil
 }

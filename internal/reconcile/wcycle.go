@@ -138,6 +138,9 @@ type wrun struct {
 	// ruleTexts are the ignore file's versions this cycle's scan is judged
 	// by, kept with the scan for the next (wrules.go).
 	ruleTexts map[string][]byte
+	// mark is the root's marker as the cycle last read or wrote it
+	// (rootmark.go).
+	mark rootMark
 	// groups are the versions made here, those that go together in one
 	// group; files, the file each made content is read from.
 	groups [][]Version
@@ -225,7 +228,25 @@ func (c *wrun) run(ctx context.Context) error {
 	if err := c.crash("read"); err != nil {
 		return err
 	}
+	// The root's marker, before anything is written in the root, the
+	// ignore file's head included (design, step 9, revision item 6); then
+	// this cycle's number, saved before the root is touched, the marker
+	// trailing it by one (rootmark.go). Found by the independent review of
+	// step 9b1: saved only by a publish or the cycle's last save, the number
+	// stood still through cycles stopped after writing into the root, and a
+	// backup taken before them passed; marked after a commit that saved
+	// nothing, the marker ran ahead of the state, and a sound root was
+	// refused.
+	if err := c.checkRoot(); err != nil {
+		return err
+	}
 	s.state.Cycle++
+	if err := s.save(); err != nil {
+		return err
+	}
+	if err := c.crash("saved"); err != nil {
+		return err
+	}
 	c.paths = s.graph.Paths()
 	rules, err := c.takeRules(ctx)
 	if err != nil {
@@ -245,7 +266,13 @@ func (c *wrun) run(ctx context.Context) error {
 	if err := c.local(); err != nil {
 		return err
 	}
+	if err := c.rootStill(); err != nil {
+		return err
+	}
 	if err := c.publish(ctx); err != nil {
+		return err
+	}
+	if err := c.rootStill(); err != nil {
 		return err
 	}
 	w, err := workspace.NewWriter(c.p.Root, c.rules)

@@ -67,7 +67,7 @@ func checkChain(root string) error {
 		return fmt.Errorf("workspace: the root %s is a volume's root: name a folder below it", root)
 	}
 	for dir := root; ; {
-		why, err := judgeFolder(dir)
+		why, err := judgeFolder(dir, dir == root)
 		if err != nil {
 			return err
 		}
@@ -89,10 +89,15 @@ func checkChain(root string) error {
 // by its name or what it holds, as Rules.Folder judges a folder below a
 // root, with no ignore file. Its markers are asked for by name, never
 // listed: a folder above a root may hold thousands of names (a temporary
-// folder does), and a scan judges these each time.
-func judgeFolder(dir string) (Reason, error) {
+// folder does), and a scan judges these each time. The root's own marker,
+// when dir is the root, is not asked for: a folder above it holding one
+// is another root, which this one lies in.
+func judgeFolder(dir string, root bool) (Reason, error) {
 	var unsure error
 	lookup := func(name string) (Entry, bool) {
+		if root && Fold(name) == Fold(RootMarker) {
+			return Entry{}, false
+		}
 		// The rules look up a version control folder by its fold; the
 		// disk may tell case apart, and such folders are spelled in lower
 		// case.

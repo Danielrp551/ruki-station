@@ -46,6 +46,10 @@ func TestARootIsJudgedWithEveryFolderAboveIt(t *testing.T) {
 			mkdir(t, b, "served/w1/logs")
 			return mkdir(t, b, "served/w1/notes")
 		}, "a remote's folder"},
+		"in another workspace root": {func(b string) string {
+			put(t, b, "src/"+RootMarker, "{}")
+			return mkdir(t, b, "src/inner")
+		}, "another workspace root"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -62,6 +66,36 @@ func TestARootIsJudgedWithEveryFolderAboveIt(t *testing.T) {
 	root := mkdir(t, t.TempDir(), "src")
 	if err := CheckRoot(root); err != nil {
 		t.Errorf("a plain root: %v", err)
+	}
+	// Its own marker is the root's: neither CheckRoot nor a scan holds it
+	// for one.
+	put(t, root, RootMarker, "{}")
+	if err := CheckRoot(root); err != nil {
+		t.Errorf("a root with its marker: %v", err)
+	}
+	s, err := Scanner{Root: root, MaxSize: 1 << 20}.Scan(ctx, Scan{})
+	if err != nil || !slices.ContainsFunc(s.Held, func(n Note) bool { return n.Path == RootMarker && n.Why == MachineOwn }) {
+		t.Errorf("a scan of a root with its marker: held %v, %v", s.Held, err)
+	}
+}
+
+// A folder below the root holding a root's marker, by its fold, is another
+// root copied in: held, its files never published.
+func TestACopiedRootBelowTheRootIsHeld(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	put(t, root, "old/.RUKI-ROOT", "{}")
+	put(t, root, "old/a.md", "a\n")
+	put(t, root, "notes.md", "n\n")
+	s, err := Scanner{Root: root, MaxSize: 1 << 20}.Scan(ctx, Scan{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(paths(s.Files), []string{"notes.md"}) {
+		t.Errorf("files %v", paths(s.Files))
+	}
+	if !slices.ContainsFunc(s.Held, func(n Note) bool { return n.Path == "old" && n.Why == CopiedRoot }) {
+		t.Errorf("held %v", s.Held)
 	}
 }
 

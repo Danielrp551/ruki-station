@@ -44,6 +44,9 @@ const (
 	// TooLarge is a file larger than the size kept (design, step 9): held
 	// as the rules hold, rather than unknown for ever.
 	TooLarge
+	// CopiedRoot is a folder holding a root's marker (RootMarker): another
+	// workspace root, copied in (design, step 9, revision item 5).
+	CopiedRoot
 )
 
 func (r Reason) String() string {
@@ -66,6 +69,8 @@ func (r Reason) String() string {
 		return "a remote's folder, which synchronization keeps"
 	case TooLarge:
 		return "larger than the size kept"
+	case CopiedRoot:
+		return "another workspace root, copied in (it holds " + RootMarker + ")"
 	}
 	return fmt.Sprintf("Reason(%d)", int(r))
 }
@@ -77,6 +82,12 @@ const IgnoreFile = ".rukiignore"
 // IsIgnoreFile tells whether p, a path below the root with "/", is the
 // root's ignore file, by its fold.
 func IsIgnoreFile(p string) bool { return Fold(p) == Fold(IgnoreFile) }
+
+// RootMarker is the file, at a workspace root, that names the group and the
+// machine whose root it is (design, step 9, revision item 6). It is this
+// machine's own: never synchronized, and a folder below a root that holds
+// one is another root, copied in.
+const RootMarker = ".ruki-root"
 
 // Entry is a name in a folder, as a scan lists it.
 type Entry struct {
@@ -189,6 +200,12 @@ func (r Rules) folder(dir string, lookup func(name string) (Entry, bool), read f
 	if folder("logs") && bytes.HasPrefix(content("format"), []byte(`{"format":`)) {
 		return Remote
 	}
+	// Another root, copied in: its files are another machine's, or this
+	// one's from before, and its marker would stop every cycle of the
+	// machines it is written to. The root's own marker (dir "") is its own.
+	if _, ok := file(RootMarker); ok && dir != "" {
+		return CopiedRoot
+	}
 	switch {
 	case func() bool { _, ok := file("pyvenv.cfg"); return ok }(), folder("conda-meta"):
 		return Derived // a virtual environment, whatever its name
@@ -268,7 +285,7 @@ func (r Rules) File(file string) Reason {
 		switch {
 		case secret(n):
 			return Secret
-		case Fold(n) == Fold(".mcp.json"):
+		case Fold(n) == Fold(".mcp.json"), Fold(n) == Fold(RootMarker):
 			return MachineOwn
 		}
 	}

@@ -26,11 +26,21 @@ type wstation struct {
 }
 
 // workspaceStations makes a workspace group of two machines, each with a
-// root of its own.
+// root of its own, marked as init and join mark it.
 func workspaceStations(t *testing.T) (laptop, pc wstation) {
 	t.Helper()
 	l, p, _ := workspacePair(t)
-	return wstation{l, t.TempDir()}, wstation{p, t.TempDir()}
+	return markedStation(t, l), markedStation(t, p)
+}
+
+// markedStation gives m a root of its own, marked.
+func markedStation(t *testing.T, m Machine) wstation {
+	t.Helper()
+	w := wstation{m, t.TempDir()}
+	if _, err := MarkRoot(ctx, m, w.root, false); err != nil {
+		t.Fatal(err)
+	}
+	return w
 }
 
 func (w wstation) policy() WorkspacePolicy {
@@ -70,7 +80,8 @@ func (w wstation) remove(t *testing.T, path string) {
 	}
 }
 
-// files returns every file below the root and what it holds.
+// files returns every file below the root and what it holds, but the
+// root's marker, which is each machine's own.
 func (w wstation) files(t *testing.T) map[string]string {
 	t.Helper()
 	out := map[string]string{}
@@ -79,6 +90,9 @@ func (w wstation) files(t *testing.T) map[string]string {
 			return err
 		}
 		rel, _ := filepath.Rel(w.root, p)
+		if rel == workspace.RootMarker {
+			return nil
+		}
 		b, err := os.ReadFile(p)
 		out[filepath.ToSlash(rel)] = string(b)
 		return err

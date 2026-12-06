@@ -18,17 +18,23 @@ func TestTheReasonOfAHoldCostsOneLookupPerHeldPath(t *testing.T) {
 		why[workspace.Fold(fmt.Sprintf("litter/f%05d.tmp", i))] = workspace.Litter.String()
 	}
 	why[workspace.Fold("archive")] = workspace.Ignored.String()
-	held := map[string]string{}
-	start := time.Now()
-	heldBy := map[string]string{} // as the scan builds it, once
-	for f := range why {
-		heldBy[f] = f
+	// The quickest of three: one took 1.2 s, 16 ms alone, while the whole
+	// suite ran on the machine.
+	took := time.Hour
+	for range 3 {
+		held := map[string]string{}
+		start := time.Now()
+		heldBy := map[string]string{} // as the scan builds it, once
+		for f := range why {
+			heldBy[f] = f
+		}
+		for i := range 10000 {
+			path := fmt.Sprintf("archive/x%05d.md", i)
+			held[path] = "held here as " + why[workspace.Fold(coveringHold(path, heldBy))]
+		}
+		took = min(took, time.Since(start))
 	}
-	for i := range 10000 {
-		path := fmt.Sprintf("archive/x%05d.md", i)
-		held[path] = "held here as " + why[workspace.Fold(coveringHold(path, heldBy))]
-	}
-	if took := time.Since(start); took > time.Second {
+	if took > time.Second {
 		t.Errorf("the reasons of 10,000 held paths took %v", took)
 	} else {
 		t.Logf("took %v", took)
