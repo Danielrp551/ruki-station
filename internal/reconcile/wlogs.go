@@ -135,7 +135,13 @@ func (s *session) applyWorkspace(r ledger.Record, plain []byte) error {
 // "record"), so a cycle stopped before a record leaves nothing that would
 // keep the next from making its versions again. Nothing is published when a
 // version is not whole.
-func (s *session) publish(ctx context.Context, groups [][]Version, cycle uint64) error {
+//
+// taken says the versions were taken from this machine's disk: Local moves
+// to them. A merge or a conflict copy this machine made is not what its
+// disk holds, and Local stays until the writer puts it in place; it is kept
+// as coming from this machine's change, so the receivers' caps count it so
+// here too (design, step 10, revision items 1 and 7).
+func (s *session) publish(ctx context.Context, groups [][]Version, cycle uint64, taken bool) error {
 	for _, g := range groups {
 		for _, v := range g {
 			if err := checkWorkspaceVersion(v); err != nil {
@@ -178,7 +184,11 @@ func (s *session) publish(ctx context.Context, groups [][]Version, cycle uint64)
 			if err != nil {
 				return err
 			}
-			s.state.Local[v.Path] = id
+			if taken {
+				s.state.Local[v.Path] = id
+			} else {
+				s.store.note(id, origin{Machine: s.m.Identity.Machine, Cycle: cycle})
+			}
 		}
 		if err := s.store.flush(s.state, s.graph); err != nil {
 			return err

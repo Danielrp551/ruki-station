@@ -289,7 +289,8 @@ func TestAnIgnoreFileThatCannotBeTakenStopsTheCycle(t *testing.T) {
 }
 
 // The ignore file changed here as a head of it arrives is never written
-// over by the head: the change made here goes on, as any file's would.
+// over by the head: the change made here goes on, merged with the head's as
+// a union of lines (design, step 10), and both machines end with it.
 func TestAnIgnoreFileChangedHereIsNotWrittenOverByItsHead(t *testing.T) {
 	t.Parallel()
 	laptop, pc := workspaceStations(t)
@@ -300,11 +301,10 @@ func TestAnIgnoreFileChangedHereIsNotWrittenOverByItsHead(t *testing.T) {
 	pc.cycle(t)
 	laptop.put(t, ".rukiignore", "c/\n")
 	laptop.cycle(t)
-	found := false
-	for _, data := range laptop.files(t) {
-		found = found || data == "c/\n"
-	}
-	if !found {
-		t.Errorf("the change made here was written over: the laptop holds %v", laptop.files(t))
+	pc.cycle(t)
+	same(t, laptop, pc)
+	got := laptop.files(t)[".rukiignore"]
+	if lines := strings.Split(got, "\n"); len(lines) != 3 || !slices.Contains(lines, "b/") || !slices.Contains(lines, "c/") {
+		t.Errorf("the change made here was written over, or not merged: the laptop holds %q", got)
 	}
 }

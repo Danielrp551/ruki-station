@@ -426,7 +426,7 @@ func Init(ctx context.Context, m Machine) error {
 	}
 
 	st := &state{Format: stateFormat, Machine: me, Epoch: 1, Members: map[string]memberKeys{me: keysOf(m.Identity)},
-		Logs: map[string]position{}, Local: map[string]string{}, Class: m.Class}
+		Logs: map[string]position{}, Local: map[string]string{}, Class: m.Class, Settling: m.Class == ledger.Workspace}
 	switch {
 	case err == nil:
 		// A genesis this machine published before it stopped.
@@ -804,7 +804,7 @@ func (c candidate) check(ctx context.Context, m Machine, typed, group string) (*
 		}
 	}
 	return &state{Format: stateFormat, Machine: me, Epoch: c.record.Epoch, Wrap: c.body.Wrap, Members: c.body.Members,
-		Logs: map[string]position{}, Local: map[string]string{}, Class: m.Class}, nil
+		Logs: map[string]position{}, Local: map[string]string{}, Class: m.Class, Settling: m.Class == ledger.Workspace}, nil
 }
 
 // eachEnrollment calls try with each enroll record for machine on the remote

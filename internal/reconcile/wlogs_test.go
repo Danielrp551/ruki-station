@@ -107,7 +107,7 @@ func publishOn(t *testing.T, m Machine, cycle uint64, groups ...[]Version) error
 	if err := s.readLogs(ctx); err != nil {
 		return err
 	}
-	if err := s.publish(ctx, groups, cycle); err != nil {
+	if err := s.publish(ctx, groups, cycle, true); err != nil {
 		return err
 	}
 	return s.save()
@@ -264,7 +264,7 @@ func TestAWorkspaceMachinePublishesInRecordsTheCapsTake(t *testing.T) {
 		t.Errorf("a workspace session writes records of %d versions and %d bytes", s.maxVersions, s.maxRecord)
 	}
 	s.maxVersions = 3
-	if err := s.publish(ctx, groups, 2); err != nil {
+	if err := s.publish(ctx, groups, 2, true); err != nil {
 		t.Fatal(err)
 	}
 	for _, g := range groups {
@@ -324,7 +324,7 @@ func TestAWorkspaceRecordStaysWithinTheBytesAnyMachineReads(t *testing.T) {
 	me := laptop.Identity.Machine
 	first := s.state.Logs[me].Seq + 1
 	s.maxRecord = 3000
-	if err := s.publish(ctx, groups, 1); err != nil {
+	if err := s.publish(ctx, groups, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	s.close()
@@ -355,7 +355,7 @@ func TestAWorkspaceRecordStaysWithinTheBytesAnyMachineReads(t *testing.T) {
 	}
 	s.maxRecord = 200
 	before := s.state.Logs[me].Seq
-	if err := s.publish(ctx, [][]Version{{file(laptop, "big.md", "big")}}, 2); !errors.Is(err, errRecordTooLarge) {
+	if err := s.publish(ctx, [][]Version{{file(laptop, "big.md", "big")}}, 2, true); !errors.Is(err, errRecordTooLarge) {
 		t.Errorf("a version no record holds, published = %v", err)
 	}
 	if s.state.Logs[me].Seq != before {
@@ -531,7 +531,7 @@ func TestAWorkspaceLeaveTakesAwayAMachineWhoseLogIsReadFirst(t *testing.T) {
 	}
 	s.maxVersions = 1
 	after := [][]Version{{file(taken, "after1.md", "x1")}, {file(taken, "after2.md", "x2")}, {file(taken, "after3.md", "x3")}}
-	if err := s.publish(ctx, after, 2); err != nil {
+	if err := s.publish(ctx, after, 2, true); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.save(); err != nil {
@@ -646,7 +646,7 @@ func TestAMalformedVersionIsNotPublished(t *testing.T) {
 		// A record a version: what goes first would be published before
 		// the malformed one's record, were it not all checked first.
 		s.maxVersions = 1
-		err = s.publish(ctx, append([][]Version{{ok}}, bad...), 1)
+		err = s.publish(ctx, append([][]Version{{ok}}, bad...), 1, true)
 		s.close()
 		if err == nil {
 			t.Errorf("%s: published", name)
@@ -731,7 +731,7 @@ func TestAWorkspaceRecordOverTheCapIsTamperedWith(t *testing.T) {
 	}
 	s.maxRecord = 4 * workspaceMaxRecord
 	long := file(laptop, strings.Repeat("p", 6<<20), "long")
-	if err := s.publish(ctx, [][]Version{{long}}, 1); err != nil {
+	if err := s.publish(ctx, [][]Version{{long}}, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	s.close()

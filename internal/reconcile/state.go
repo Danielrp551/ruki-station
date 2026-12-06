@@ -57,6 +57,12 @@ type state struct {
 	// Cycle counts the workspace's cycles, from 1, which the root's marker
 	// carries (step 9). Unset for memory.
 	Cycle uint64 `json:"cycle,omitempty"`
+	// Settling is set on a workspace machine from its join until a cycle
+	// first takes its root's files in: until then, a file at a path this
+	// machine never had, whose content a version of that path held, is that
+	// version, a stale one (design, step 10, revision item 5); after, a
+	// person made it, and it is published (step 7).
+	Settling bool `json:"settling,omitempty"`
 	// Vanished are the workspace's folders a cycle said had gone here
 	// whole, "" for the root when every file was to go, each with how many
 	// files: their deletions wait until let go, and only what was said is

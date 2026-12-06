@@ -150,8 +150,22 @@ func (c *wrun) capJobs(arrivals, removals []wjob, arriving map[string][]string) 
 				let, kept.Overwritten = append(let, what), through[key].Overwritten
 			} else {
 				held, said.Overwritten = append(held, what), t.overwritten
+				held := map[string]bool{} // the contents the held overwrites keep here
 				for _, j := range arrivals {
 					if j.sender == key && j.counted.overwritten > 0 {
+						stop[[2]string{j.path, "overwritten"}] = true
+						paths = append(paths, j.path)
+						at, _ := s.graph.Version(s.state.Local[j.path])
+						held[at.Content] = true
+					}
+				}
+				// A file new here of that change whose content a held
+				// overwrite keeps (a merge's conflict copy) is held with
+				// it: written alone, file and copy would hold the same, and
+				// once let through the content would be on no file here
+				// (design, step 10, revision item 7).
+				for _, j := range arrivals {
+					if o, known := s.store.originOf(j.head); j.expect == workspace.Absent && senderKey(o, known) == key && held[j.v.Content] {
 						stop[[2]string{j.path, "overwritten"}] = true
 						paths = append(paths, j.path)
 					}

@@ -66,7 +66,7 @@ func TestAWorkspaceJoinReadsWithinTheWorkspacesCaps(t *testing.T) {
 		t.Fatal(err)
 	}
 	big := file(laptop, strings.Repeat("p", maxGenesis), "big")
-	if err := s.publish(ctx, [][]Version{{big}}, 1); err != nil {
+	if err := s.publish(ctx, [][]Version{{big}}, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.save(); err != nil {

@@ -2,6 +2,7 @@ package reconcile
 
 import (
 	"bytes"
+	"cmp"
 	"maps"
 	"path"
 	"slices"
@@ -132,14 +133,16 @@ func extOf(name string) string {
 }
 
 // wside is one side of a workspace merge: its content's name ("" for a
-// deletion), the time and zone its version gives the file, its size, and
-// its bytes once read.
+// deletion), the time and zone its version gives the file, its size, its
+// bytes once read, and the version it is ("" for none: a base merged, or
+// the tests of the merge by type), by which the cycle finds its bases.
 type wside struct {
 	Content string
 	Time    int64
 	Zone    int
 	Size    int64
 	Bytes   []byte
+	ID      string
 }
 
 func (s wside) deleted() bool { return s.Content == "" }
@@ -351,19 +354,42 @@ func allConflict(merged []byte, conflicts int) bool {
 const mergedContent = "merged"
 
 // foldSides merges the contents of a path's heads over one base (nil for
-// none), two at a time in the order of their contents' names, so the fold
-// is the same whichever machine, or order, gives them; read gives a side's
-// bytes when a step needs them. With more than two sides, a fold that would
-// leave a copy or a conflict at any step is decided whole over every side's
-// content instead (wholeOver): found by the independent review of step
-// 10a, merges by lines folded in two orders kept different files, an edit
-// left in a copy of a merge no machine wrote.
+// none): foldOver with that base for every step and every side, as two
+// heads have, and as the tests of the merge by type give it.
 func foldSides(p string, kind mergeKind, base *wside, sides []wside, read func(*wside) error) (wmerged, error) {
+	return foldOver(p, kind, sides, func([]wside, wside) (*wside, error) { return base, nil }, read)
+}
+
+// foldOver merges the contents of a path's heads two at a time, in the
+// order of their contents' names (then of their versions), so the fold is
+// the same whichever machine, or order, gives them. baseOf gives the base
+// a merge of the sides of set, as one, with next goes over (nil for none):
+// each step's, the sides folded so far with the next; and, in a whole
+// decision, each side's own, the others with it. read gives a side's bytes
+// when a step needs them.
+//
+// With more than two sides, a fold that would leave a copy or a conflict
+// at any step is decided whole over every side's content instead
+// (wholeOver): found by the independent review of step 10a, merges by
+// lines folded in two orders kept different files, an edit left in a copy
+// of a merge no machine wrote. Found by the independent review of step
+// 10b: one base for every step, the ancestor of every head, lost an edit
+// two heads made over a newer one (a line changed back taken as
+// unchanged); and a step's merge by lines that a later step kept, a side
+// as the base had it giving way, lost that it was one, and the cycle
+// published its placeholder as a content.
+func foldOver(p string, kind mergeKind, sides []wside, baseOf func(set []wside, next wside) (*wside, error), read func(*wside) error) (wmerged, error) {
 	sides = slices.Clone(sides)
-	slices.SortFunc(sides, func(x, y wside) int { return strings.Compare(x.Content, y.Content) })
+	slices.SortFunc(sides, func(x, y wside) int {
+		return cmp.Or(strings.Compare(x.Content, y.Content), strings.Compare(x.ID, y.ID))
+	})
 	acc := sides[0]
 	var out wmerged
-	for _, s := range sides[1:] {
+	for i, s := range sides[1:] {
+		base, err := baseOf(sides[:i+1], s)
+		if err != nil {
+			return wmerged{}, err
+		}
 		m, needBytes := mergeByContent(kind, base, acc, s)
 		if needBytes {
 			for _, side := range []*wside{base, &acc, &s} {
@@ -376,7 +402,7 @@ func foldSides(p string, kind mergeKind, base *wside, sides []wside, read func(*
 			m = mergeLines(p, kind, *base, acc, s)
 		}
 		if len(sides) > 2 && (len(m.Copies) > 0 || m.Conflicts > 0) {
-			return wholeOver(base, sides), nil
+			return wholeOver(sides, baseOf)
 		}
 		out = m
 		acc = m.Keep
@@ -388,35 +414,52 @@ func foldSides(p string, kind mergeKind, base *wside, sides []wside, read func(*
 			// goes on from its bytes, under a name no content has. Its
 			// markers' labels never show it: with more than two sides, a
 			// conflict makes the fold whole.
-			acc.Content = mergedContent
+			acc.Content, acc.ID = mergedContent, ""
+			if acc.Bytes == nil {
+				acc.Bytes = []byte{}
+			}
 		}
+	}
+	if out.Keep.Content == mergedContent {
+		out.Lines = true
 	}
 	return out, nil
 }
 
-// wholeOver decides a path's sides whole, over their contents: a content
-// left as base had it gives way, deletions give way to any content, equal
-// contents are one; the smallest content name keeps the path and every
-// other content goes beside it as a copy. Two deletions delete.
-func wholeOver(base *wside, sides []wside) wmerged {
-	hasBase := base != nil && !base.deleted()
+// wholeOver decides a path's sides whole, over their contents: a side whose
+// content is that of its own base with the others (baseOf) gives way,
+// deletions give way to any content, equal contents are one; the smallest
+// content name keeps the path and every other content goes beside it as a
+// copy. Where every side gives way, none does. Two deletions delete.
+func wholeOver(sides []wside, baseOf func(set []wside, next wside) (*wside, error)) (wmerged, error) {
 	byName := map[string]wside{}
-	for _, s := range sides {
-		if s.deleted() || hasBase && s.Content == base.Content {
-			continue
-		}
+	add := func(s wside) {
 		if old, ok := byName[s.Content]; ok {
 			s.Time, s.Zone = max(s.Time, old.Time), max(s.Zone, old.Zone)
 		}
 		byName[s.Content] = s
 	}
+	for i, s := range sides {
+		if s.deleted() {
+			continue
+		}
+		base, err := baseOf(slices.Delete(slices.Clone(sides), i, i+1), s)
+		if err != nil {
+			return wmerged{}, err
+		}
+		if base == nil || base.deleted() || s.Content != base.Content {
+			add(s)
+		}
+	}
 	if len(byName) == 0 {
 		for _, s := range sides {
 			if !s.deleted() {
-				return wmerged{Keep: s} // all as the base had them
+				add(s)
 			}
 		}
-		return wmerged{Delete: true}
+	}
+	if len(byName) == 0 {
+		return wmerged{Delete: true}, nil
 	}
 	contents := slices.Sorted(maps.Keys(byName))
 	m := wmerged{Keep: byName[contents[0]]}
@@ -426,7 +469,7 @@ func wholeOver(base *wside, sides []wside) wmerged {
 	if len(m.Copies) > 0 {
 		m.Note = "changed on more than two machines apart: one kept, the others beside it as conflict copies"
 	}
-	return m
+	return m, nil
 }
 
 // short8 is the first eight characters of a content's name, as a marker's

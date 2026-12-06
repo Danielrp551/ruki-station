@@ -339,11 +339,24 @@ func (g *Graph) Ancestor(a, b string) (string, bool) {
 // merges them first, as git's recursive strategy does (design, step 10,
 // revision item 3). None when the two share no ancestor.
 func (g *Graph) BestAncestors(a, b string) []string {
-	ofA, ofB := g.ancestors(a), g.ancestors(b)
+	return g.BestCommon([]string{a}, []string{b})
+}
+
+// BestCommon returns, sorted, every best common ancestor of two sets of
+// versions, each taken as one: a version some version of each set descends
+// from, that is not itself an ancestor of another such. A fold of a path's
+// heads merges those folded so far, as one, with the next over theirs
+// (design, step 10, as revised after the independent review of step 10b).
+// None when either set is empty or the two share no ancestor.
+func (g *Graph) BestCommon(a, b []string) []string {
+	if len(a) == 0 || len(b) == 0 {
+		return nil
+	}
+	ofB := g.ancestors(b...)
 	var common []string
-	for id := range ofA {
-		if ofB[id] {
-			common = append(common, id)
+	for c := range g.ancestors(a...) {
+		if ofB[c] {
+			common = append(common, c)
 		}
 	}
 	if len(common) == 0 {

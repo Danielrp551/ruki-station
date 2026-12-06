@@ -187,9 +187,12 @@ func TestAWorkspaceMoveTravelsAsOne(t *testing.T) {
 	}
 }
 
-// A file both machines changed apart is left as it is on both, said: they
-// are merged in a later step, never overwritten.
-func TestAWorkspaceFileChangedOnBothIsLeftAsItIs(t *testing.T) {
+// A file both machines changed apart, over the whole of it, is merged by
+// the first that holds both: one content keeps the path, the other goes
+// beside it as a conflict copy, and both machines end holding both, the
+// one that keeps its own content not writing it again (design, step 10).
+// Until step 10 it was left as it is on both.
+func TestAWorkspaceFileChangedOnBothKeepsBothContents(t *testing.T) {
 	t.Parallel()
 	laptop, pc := workspaceStations(t)
 	laptop.put(t, "a.md", "one\n")
@@ -200,16 +203,22 @@ func TestAWorkspaceFileChangedOnBothIsLeftAsItIs(t *testing.T) {
 	laptop.cycle(t)
 	r := pc.cycle(t)
 	again := laptop.cycle(t)
-	for _, rep := range []WorkspaceReport{r, again} {
-		if !slices.Contains(rep.Frozen, "a.md") {
-			t.Errorf("a file changed on both was not left as it is: %+v", rep)
-		}
+	same(t, laptop, pc)
+	files := pc.files(t)
+	if len(r.Copies) != 1 || !slices.Equal(r.Merged, []string{"a.md"}) || len(r.Conflicts) != 0 || len(files) != 2 {
+		t.Fatalf("the PC merged %+v and holds %v", r, files)
 	}
-	if got := laptop.files(t)["a.md"]; got != "the laptop's\n" {
-		t.Errorf("the laptop's file became %q", got)
+	kept, copied := files["a.md"], files[r.Copies[0]]
+	if both := kept == "the laptop's\n" && copied == "the PC's\n" || kept == "the PC's\n" && copied == "the laptop's\n"; !both {
+		t.Errorf("a.md holds %q and its copy %q", kept, copied)
 	}
-	if got := pc.files(t)["a.md"]; got != "the PC's\n" {
-		t.Errorf("the PC's file became %q", got)
+	if of, ok := workspace.CopyOf(r.Copies[0]); !ok || of != "a.md" || len(r.Frozen)+len(again.Frozen) != 0 {
+		t.Errorf("the copy %s; frozen %v and %v", r.Copies[0], r.Frozen, again.Frozen)
+	}
+	// Each wrote what it did not hold: the PC its copy and, if its own was
+	// not kept, a.md; the laptop the other.
+	if len(r.Written)+len(again.Written) != 3 {
+		t.Errorf("the PC wrote %v and the laptop %v", r.Written, again.Written)
 	}
 }
 
@@ -507,7 +516,7 @@ func TestAContentNotItsVersionsIsNotWritten(t *testing.T) {
 		t.Fatal(err)
 	}
 	lying := Version{Path: "lie.md", Content: s.contentName(sha256.Sum256([]byte("what the version says\n"))), Blob: blob, Size: int64(len(content))}
-	if err := s.publish(ctx, [][]Version{{lying}}, 1); err != nil {
+	if err := s.publish(ctx, [][]Version{{lying}}, 1, true); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.save(); err != nil {

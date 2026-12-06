@@ -65,9 +65,10 @@ func TestAFolderGoneWholeWaitsUntilLetGo(t *testing.T) {
 		t.Fatalf("the PC holds %d files", n)
 	}
 	// Let go, every deletion goes; the file the PC edited meanwhile is two
-	// heads, an edit and a deletion made apart, which the PC keeps as is.
-	if r := letGo(t, laptop); r.Published != 100 || len(r.Vanished) != 0 {
-		t.Errorf("let go: published %d, vanished %v, notes %v", r.Published, r.Vanished, r.Notes)
+	// heads, an edit and a deletion made apart, which the laptop merges as
+	// the edit (design, step 10): 100 deletions and the merge.
+	if r := letGo(t, laptop); r.Published != 101 || len(r.Vanished) != 0 || !slices.Equal(r.Merged, []string{"proj/docs/f000.md"}) {
+		t.Errorf("let go: published %d, vanished %v, merged %v, notes %v", r.Published, r.Vanished, r.Merged, r.Notes)
 	}
 	pc.cycle(t)
 	if files := pc.files(t); len(files) != 2 || files["proj/docs/f000.md"] != "edited on the PC\n" {

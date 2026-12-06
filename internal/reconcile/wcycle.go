@@ -113,6 +113,11 @@ type WorkspaceReport struct {
 	// Capped are the other machines' cycles whose removals or overwrites are
 	// held back here, past the caps, as "machine/cycle".
 	Capped []string
+	// Merged are the paths whose heads made apart this cycle merged;
+	// Conflicts, those of them left with conflicts between markers; Copies,
+	// the conflict copies the merges put beside their files (design, step
+	// 10). Receivers report what they write.
+	Merged, Conflicts, Copies []string
 	// Notes are what a person should know.
 	Notes []string
 	// Cut is set when the cycle stopped at its deadline: the next goes on.
@@ -165,6 +170,11 @@ type wrun struct {
 	// capped are the paths held back as a sender cycle's past the caps, and
 	// that cycle (wcaps.go).
 	capped map[string]string
+	// merging is set while the cycle publishes its merges, which are not
+	// what its disk holds; mergedFiles, the merges' contents kept in temp
+	// files until their blobs are stored (wmergecycle.go).
+	merging     bool
+	mergedFiles map[string]mergedFile
 	// ruleTexts are the ignore file's versions this cycle's scan is judged
 	// by, kept with the scan for the next (wrules.go).
 	ruleTexts map[string][]byte
@@ -199,7 +209,9 @@ func workspaceCycle(ctx context.Context, m Machine, p WorkspacePolicy, crash fun
 	c := &wrun{s: s, p: p, crash: crash, start: time.Now(), disk: map[string]workspace.File{}, gone: map[string]bool{},
 		frozen: map[string]string{}, hold: map[string]string{}, files: map[string]workspace.File{},
 		held: map[string]string{}, quiet: map[string]bool{}, waiting: map[string]bool{},
-		vanished: map[string]string{}, arrived: map[string]bool{}, capped: map[string]string{}}
+		vanished: map[string]string{}, arrived: map[string]bool{}, capped: map[string]string{},
+		mergedFiles: map[string]mergedFile{}}
+	defer c.dropMerged()
 	if crash == nil {
 		c.crash = func(string) error { return nil }
 	}
@@ -315,6 +327,10 @@ func (c *wrun) run(ctx context.Context) error {
 		return err
 	}
 	if err := c.publish(ctx); err != nil {
+		return err
+	}
+	// What two machines changed apart, merged (wmergecycle.go).
+	if err := c.mergeAll(ctx); err != nil {
 		return err
 	}
 	if err := c.rootStill(); err != nil {
@@ -698,12 +714,28 @@ func (c *wrun) local() error {
 			s.state.Local[path] = id
 			continue
 		}
-		if at == "" {
+		// In a machine's first synchronization, a file at a path the group
+		// keeps only as deleted is made again, as a person makes it (step 7),
+		// whatever its time: the independent review of the cycle found such
+		// a file, just made, removed by the cycle that published it; the
+		// independent review of step 10b found one from a backup with its
+		// time kept removed (placed) and one without made again.
+		again := at == "" && s.state.Settling && c.deletedHeads(path) != nil
+		if at == "" && !again {
 			// Found by the independent review of the cycle: with nothing here
 			// at the path, a file as a write left it (its content and time
 			// those of a version, which the writer gives it), its keeping cut
 			// off by a stop, is that version.
 			if id := c.placed(path, content, f); id != "" {
+				s.state.Local[path] = id
+				continue
+			}
+			// In a machine's first synchronization, a file whose content a
+			// version of the path held is that version: a stale file, which
+			// the newer head is written over, not a change made apart
+			// (design, step 10, revision item 5). After the first, a person
+			// made it.
+			if id := c.heldBefore(path, content); s.state.Settling && id != "" {
 				s.state.Local[path] = id
 				continue
 			}
@@ -790,6 +822,7 @@ func (c *wrun) local() error {
 	for _, d := range c.guardDeletions(alone, kept) {
 		c.groups = append(c.groups, []Version{d})
 	}
+	s.state.Settling = false
 	return nil
 }
 
@@ -800,6 +833,19 @@ func (c *wrun) placed(path, content string, f workspace.File) string {
 	var found []string
 	for _, id := range g.byPath[path] {
 		if v := g.versions[id]; v.Content == content && v.Size == f.Size && v.Time == f.ModTime {
+			found = append(found, id)
+		}
+	}
+	return newest(g, found)
+}
+
+// heldBefore returns the newest version of path whose content is content:
+// "" for none.
+func (c *wrun) heldBefore(path, content string) string {
+	g := c.s.graph
+	var found []string
+	for _, id := range g.byPath[path] {
+		if g.versions[id].Content == content {
 			found = append(found, id)
 		}
 	}
@@ -896,7 +942,9 @@ func (c *wrun) publish(ctx context.Context) error {
 		s.state.Publishing = true
 	}
 	for len(c.groups) > 0 {
-		if c.late() {
+		// The merges a cycle made before its deadline are published past it
+		// (wmergecycle.go, mergeAll).
+		if c.late() && !c.merging {
 			return errCut
 		}
 		n, count := 0, 0
@@ -931,7 +979,7 @@ func (c *wrun) publish(ctx context.Context) error {
 		if err := c.crash("blob"); err != nil {
 			return err
 		}
-		if err := s.publish(ctx, ready, s.state.Change); err != nil {
+		if err := s.publish(ctx, ready, s.state.Change, !c.merging); err != nil {
 			return err
 		}
 		for _, g := range ready {
@@ -978,9 +1026,15 @@ func (c *wrun) storeAll(ctx context.Context, batch [][]Version, blobs map[string
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()
-			f := c.files[content]
-			sum, _ := hexSum(f.Hash)
-			blob, err := c.s.storeBlob(ctx, filepath.Join(c.p.Root, filepath.FromSlash(f.Path)), f.Size, sum)
+			var blob string
+			var err error
+			if m, ok := c.mergedFiles[content]; ok {
+				blob, err = c.s.storeBlob(ctx, m.path, m.size, m.sum)
+			} else {
+				f := c.files[content]
+				sum, _ := hexSum(f.Hash)
+				blob, err = c.s.storeBlob(ctx, filepath.Join(c.p.Root, filepath.FromSlash(f.Path)), f.Size, sum)
+			}
 			results[i] = result{content, blob, err}
 			if err != nil && !pathOnlyStore(err) {
 				stop()
@@ -1039,6 +1093,9 @@ func pathOnlyStore(err error) bool {
 // one after another, as the store wants.
 func (c *wrun) write(ctx context.Context) error {
 	s := c.s
+	// The graph's paths again: the merges' copies are new (found by the
+	// independent review of step 10's design).
+	c.paths = s.graph.Paths()
 	local := map[string]string{} // content name -> a file here that holds it
 	for path, f := range c.disk {
 		if sum, err := hexSum(f.Hash); err == nil {
@@ -1077,6 +1134,19 @@ func (c *wrun) write(ctx context.Context) error {
 			continue
 		case heads[0] == s.state.Local[path]:
 			continue
+		}
+		// A head whose content the file here holds, as Local left it (a merge
+		// that kept this machine's content): it is in place, not written
+		// again.
+		if f, on := c.disk[path]; on {
+			hv, _ := s.graph.Version(heads[0])
+			at, _ := s.graph.Version(s.state.Local[path])
+			if sum, err := hexSum(f.Hash); err == nil && hv.Content != "" && hv.Content == at.Content && at.Content == s.contentName(sum) {
+				if err := c.wrote(path, heads[0], &f); err != nil {
+					return err
+				}
+				continue
+			}
 		}
 		job, ok := c.plan(path, heads[0])
 		if !ok {
@@ -1125,7 +1195,13 @@ func (c *wrun) write(ctx context.Context) error {
 	for i := range removals {
 		removals[i].dir = parentOf(removals[i].path)
 	}
-	if err := c.work(ctx, arrivals, local); err != nil {
+	// Files new here first, then what writes over a file here, then what
+	// removes one: a file written over or removed whose content arrives at
+	// another path from the same change (a merge's conflict copy, a rename)
+	// waits for that arrival (design, step 10, revision item 7).
+	fresh := slices.DeleteFunc(slices.Clone(arrivals), func(j wjob) bool { return j.expect != workspace.Absent })
+	over := slices.DeleteFunc(arrivals, func(j wjob) bool { return j.expect == workspace.Absent })
+	if err := c.work(ctx, fresh, local); err != nil {
 		return err
 	}
 	// The contents the files here that stay hold: none this cycle removes
@@ -1135,6 +1211,22 @@ func (c *wrun) write(ctx context.Context) error {
 		if sum, err := hexSum(f.Hash); err == nil && !replaced[path] {
 			staying[s.contentName(sum)]++
 		}
+	}
+	// An overwrite waits only for an arrival at a path with no file here,
+	// written before it: found by the independent review of step 10b, two
+	// overwrites that swapped two files' contents each waited for the
+	// other, for good. A content written over here and there is fetched
+	// (do).
+	toNew := map[string][]string{}
+	for key, paths := range arriving {
+		for _, p := range paths {
+			if _, on := c.disk[p]; !on {
+				toNew[key] = append(toNew[key], p)
+			}
+		}
+	}
+	if err := c.work(ctx, c.awaitArrivals(over, toNew, staying), local); err != nil {
+		return err
 	}
 	return c.work(ctx, c.awaitArrivals(removals, arriving, staying), local)
 }
@@ -1374,6 +1466,14 @@ var errNotItsContent = errors.New("its content is not the one its version names"
 // content returns a reader of v's content: a file here that holds it,
 // copied, or its blob, fetched (design, item 8).
 func (c *wrun) content(ctx context.Context, v Version, local map[string]string) (io.Reader, func() error, bool, error) {
+	// A merge this cycle made, from the file it was kept in: checked as a
+	// file here is, and fetched if it is not that content.
+	if m, ok := c.mergedFiles[v.Content]; ok && local != nil {
+		f, err := os.Open(m.path)
+		if err == nil {
+			return f, f.Close, true, nil
+		}
+	}
 	if path, ok := local[v.Content]; ok {
 		f, err := atomicfile.OpenNow(filepath.Join(c.p.Root, filepath.FromSlash(c.disk[path].Path)))
 		if err == nil {
