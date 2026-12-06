@@ -60,6 +60,14 @@ type WorkspacePolicy struct {
 	// cycle said had vanished here, and of every file when one said so
 	// (design, step 9, revision item 7): without it they wait.
 	LetGo bool
+	// MaxRemoved and MaxOverwritten are the most files one cycle of another
+	// machine may remove, and write over, here: past them, that cycle's are
+	// held back until let through (design, step 9, revision item 9). Zero
+	// is DefaultMaxRemoved, DefaultMaxOverwritten.
+	MaxRemoved, MaxOverwritten int
+	// LetThrough lets through, this cycle, the removals and overwrites of
+	// the other machines' cycles an earlier cycle said were held back.
+	LetThrough bool
 	// versions, when set, is the most versions a record and a batch hold:
 	// lowered by tests to make many of a few files.
 	versions int
@@ -102,6 +110,9 @@ type WorkspaceReport struct {
 	// waiting until let go (LetGo); "" is the root, when every file this
 	// machine keeps would go.
 	Vanished []string
+	// Capped are the other machines' cycles whose removals or overwrites are
+	// held back here, past the caps, as "machine/cycle".
+	Capped []string
 	// Notes are what a person should know.
 	Notes []string
 	// Cut is set when the cycle stopped at its deadline: the next goes on.
@@ -151,6 +162,9 @@ type wrun struct {
 	// arrived are the contents written here this cycle: a rename's removal
 	// waits for its arrival (wguards.go).
 	arrived map[string]bool
+	// capped are the paths held back as a sender cycle's past the caps, and
+	// that cycle (wcaps.go).
+	capped map[string]string
 	// ruleTexts are the ignore file's versions this cycle's scan is judged
 	// by, kept with the scan for the next (wrules.go).
 	ruleTexts map[string][]byte
@@ -185,7 +199,7 @@ func workspaceCycle(ctx context.Context, m Machine, p WorkspacePolicy, crash fun
 	c := &wrun{s: s, p: p, crash: crash, start: time.Now(), disk: map[string]workspace.File{}, gone: map[string]bool{},
 		frozen: map[string]string{}, hold: map[string]string{}, files: map[string]workspace.File{},
 		held: map[string]string{}, quiet: map[string]bool{}, waiting: map[string]bool{},
-		vanished: map[string]string{}, arrived: map[string]bool{}}
+		vanished: map[string]string{}, arrived: map[string]bool{}, capped: map[string]string{}}
 	if crash == nil {
 		c.crash = func(string) error { return nil }
 	}
@@ -201,7 +215,8 @@ func workspaceCycle(ctx context.Context, m Machine, p WorkspacePolicy, crash fun
 	for _, path := range slices.Sorted(maps.Keys(c.frozen)) {
 		_, held := c.held[path]
 		_, gone := c.vanished[path]
-		if !held && !gone {
+		_, capped := c.capped[path]
+		if !held && !gone && !capped {
 			c.r.Frozen = append(c.r.Frozen, path)
 			c.r.Notes = append(c.r.Notes, path+": "+c.frozen[path])
 		}
@@ -260,6 +275,9 @@ func (c *wrun) run(ctx context.Context) error {
 		return err
 	}
 	s.state.Cycle++
+	if c.p.LetThrough {
+		s.letThrough()
+	}
 	if err := s.save(); err != nil {
 		return err
 	}
@@ -282,8 +300,16 @@ func (c *wrun) run(ctx context.Context) error {
 	if c.late() {
 		return errCut
 	}
+	guarded := s.guarded()
 	if err := c.local(); err != nil {
 		return err
+	}
+	// What the guards decided (wguards.go), saved before anything is
+	// published: what a person let go goes on after a stop.
+	if s.guarded() != guarded {
+		if err := s.save(); err != nil {
+			return err
+		}
 	}
 	if err := c.rootStill(); err != nil {
 		return err
@@ -863,6 +889,12 @@ func (c *wrun) publish(ctx context.Context) error {
 			}
 		}
 	}
+	// One change, one number, however many cycles it takes to publish
+	// (state.Change).
+	if len(c.groups) > 0 && !s.state.Publishing {
+		s.state.Change++
+		s.state.Publishing = true
+	}
 	for len(c.groups) > 0 {
 		if c.late() {
 			return errCut
@@ -899,7 +931,7 @@ func (c *wrun) publish(ctx context.Context) error {
 		if err := c.crash("blob"); err != nil {
 			return err
 		}
-		if err := s.publish(ctx, ready, s.state.Cycle); err != nil {
+		if err := s.publish(ctx, ready, s.state.Change); err != nil {
 			return err
 		}
 		for _, g := range ready {
@@ -912,6 +944,7 @@ func (c *wrun) publish(ctx context.Context) error {
 			return err
 		}
 	}
+	s.state.Publishing = false // all published: the next change takes the next number
 	return nil
 }
 
@@ -1055,6 +1088,28 @@ func (c *wrun) write(ctx context.Context) error {
 			removals = append(removals, job)
 		}
 	}
+	// The files this cycle would remove or write over, held back by the
+	// caps or not: none of them is a file that stays (wguards.go). Found
+	// by the independent review of step 9b3: an overwrite held back was
+	// taken for a file that stays, and a rename's removal went.
+	replaced := map[string]bool{}
+	for _, j := range slices.Concat(arrivals, removals) {
+		if j.expect != workspace.Absent {
+			replaced[j.path] = true
+		}
+	}
+	// The receiver's caps, before any folder is made (wcaps.go), and what
+	// they decided saved before anything is written.
+	guarded := s.guarded()
+	arrivals, removals, err := c.capJobs(arrivals, removals, arriving)
+	if err != nil {
+		return err
+	}
+	if s.guarded() != guarded {
+		if err := s.save(); err != nil {
+			return err
+		}
+	}
 	for i := range arrivals {
 		if c.late() {
 			return errCut
@@ -1075,12 +1130,6 @@ func (c *wrun) write(ctx context.Context) error {
 	}
 	// The contents the files here that stay hold: none this cycle removes
 	// or writes over, written or not.
-	replaced := map[string]bool{}
-	for _, j := range slices.Concat(arrivals, removals) {
-		if j.expect != workspace.Absent {
-			replaced[j.path] = true
-		}
-	}
 	staying := map[string]int{}
 	for path, f := range c.disk {
 		if sum, err := hexSum(f.Hash); err == nil && !replaced[path] {
@@ -1099,6 +1148,10 @@ type wjob struct {
 	// writes in it is told by its fold.
 	dir  string
 	skip bool
+	// sender is the change of another machine the job is counted for, and
+	// counted what it does there: a removal or an overwrite (wcaps.go).
+	sender  string
+	counted tally
 }
 
 // wdone is what a writer did of a job: the file it put in place, or why
@@ -1280,18 +1333,28 @@ func (c *wrun) finish(d wdone) error {
 	if err := c.crash("written"); err != nil {
 		return err
 	}
+	var f *workspace.File
 	if d.job.v.Content == "" {
 		if d.job.expect != workspace.Absent {
 			c.r.Removed = append(c.r.Removed, d.job.path)
 		}
-		return c.wrote(d.job.path, d.job.head, nil)
+	} else {
+		c.r.Written = append(c.r.Written, d.job.path)
+		c.arrived[d.job.v.Content] = true
+		if d.file.Hash != "" {
+			f = &d.file
+		}
 	}
-	c.r.Written = append(c.r.Written, d.job.path)
-	c.arrived[d.job.v.Content] = true
-	if d.file.Hash == "" {
-		return c.wrote(d.job.path, d.job.head, nil)
+	// What the job did for its sender's change is kept with it, but for a
+	// change of no known origin, which is never kept (wcaps.go).
+	counted := d.job.counted
+	if d.job.sender == "" {
+		counted = tally{}
 	}
-	return c.wrote(d.job.path, d.job.head, &d.file)
+	if err := c.s.store.wroteFor(c.s.state, d.job.path, d.job.head, f, d.job.sender, counted); err != nil {
+		return err
+	}
+	return c.crash("write")
 }
 
 // errNotArrived reports a content whose blob is not on the remote yet.

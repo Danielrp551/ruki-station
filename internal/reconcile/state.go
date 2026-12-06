@@ -54,8 +54,8 @@ type state struct {
 	// refused on loading. A workspace machine keeps its state in a store
 	// (store.go), not in state.json, and an older version finds none.
 	Class ledger.Class `json:"class,omitempty"`
-	// Cycle counts the workspace's cycles, from 1, which its change records
-	// carry (a receiver's caps count by it, step 9). Unset for memory.
+	// Cycle counts the workspace's cycles, from 1, which the root's marker
+	// carries (step 9). Unset for memory.
 	Cycle uint64 `json:"cycle,omitempty"`
 	// Vanished are the workspace's folders a cycle said had gone here
 	// whole, "" for the root when every file was to go, each with how many
@@ -66,6 +66,27 @@ type state struct {
 	// deletions are all published: a cycle stopped midway goes on with
 	// them (found by the independent review of step 9b2).
 	Released map[string]int `json:"released,omitempty"`
+	// Capped are the other machines' cycles, "machine/cycle", a cycle said
+	// had their removals or overwrites held back here past the caps, with
+	// how many of each it said; Through, those a person let through, as
+	// many as were said, while they would be held back (design, step 9,
+	// revision item 9).
+	Capped  map[string]capSaid `json:"capped,omitempty"`
+	Through map[string]capSaid `json:"through,omitempty"`
+	// Change is the number this machine's workspace change records carry,
+	// a receiver's caps count by; Publishing is set while a change is not
+	// all published. A cycle stopped or cut midway leaves it set, and the
+	// next goes on under the same number: found by the independent review
+	// of step 9b3, a change split across cycles went under the caps.
+	Change     uint64 `json:"change,omitempty"`
+	Publishing bool   `json:"publishing,omitempty"`
+}
+
+// capSaid is how many removals and overwrites of one sender cycle a cycle
+// said were held back here past the caps, or a person let through.
+type capSaid struct {
+	Removed     int `json:"removed,omitempty"`
+	Overwritten int `json:"overwritten,omitempty"`
 }
 
 // departure is what a member's leave record says: where in its log, the

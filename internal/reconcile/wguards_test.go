@@ -336,3 +336,30 @@ func TestARenameReadBeforeAStopStillWaitsForItsArrival(t *testing.T) {
 		t.Errorf("after the stop: removed %v, notes %v", r.Removed, r.Notes)
 	}
 }
+
+// What was let go goes on after a stop before the first of its deletions
+// was published: what the guards decided is saved before anything is.
+func TestWhatWasLetGoGoesOnAfterAStopBeforeItsFirstRecord(t *testing.T) {
+	t.Parallel()
+	laptop, _ := workspaceStations(t)
+	putMany(t, laptop, "proj", 100)
+	laptop.put(t, "stays.md", "s\n")
+	laptop.cycle(t)
+	if err := os.RemoveAll(filepath.Join(laptop.root, "proj")); err != nil {
+		t.Fatal(err)
+	}
+	laptop.cycle(t)
+	p := laptop.policy()
+	p.LetGo = true
+	if _, err := workspaceCycle(ctx, laptop.Machine, p, func(step string) error {
+		if step == "blob" {
+			return errCrash
+		}
+		return nil
+	}); !errors.Is(err, errCrash) {
+		t.Fatal(err)
+	}
+	if r := laptop.cycle(t); r.Published != 100 || len(r.Vanished) != 0 {
+		t.Errorf("after the stop: published %d, vanished %q", r.Published, r.Vanished)
+	}
+}

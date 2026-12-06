@@ -98,6 +98,8 @@ const (
 	opRules   byte = 10 // a version of the ignore file the last scan was judged by: its content name and text
 	opNoRules byte = 11 // a version of the ignore file no longer among them
 	opOrigin  byte = 12 // a version read from another machine: its id, that machine, and the cycle it published it in (design, step 9)
+	opDone    byte = 13 // a file one sender cycle removed or wrote over here: the cycle, and how many of each more (design, step 9)
+	opUndone  byte = 14 // a sender cycle no longer counted
 )
 
 // origin is where a version read from another machine came from: that
@@ -184,6 +186,10 @@ type store struct {
 	// origins are where the versions read from other machines came from,
 	// by id; noted, those read since the last flush, written by it.
 	origins, noted map[string]origin
+	// done are how many files each sender cycle ("machine/cycle") removed
+	// and wrote over here, kept with each file written: what a receiver's
+	// caps count (wcaps.go).
+	done map[string]tally
 }
 
 func newStore(path string) *store {
@@ -193,6 +199,7 @@ func newStore(path string) *store {
 		files: map[string]workspace.File{}, blobs: map[string]string{},
 		held: map[string]hold{}, rules: map[string][]byte{},
 		origins: map[string]origin{}, noted: map[string]origin{},
+		done: map[string]tally{},
 	}
 }
 
@@ -588,6 +595,22 @@ func (s *store) apply(p []byte) error {
 				s.live += int64(len(id) + len(machine) + 4)
 			}
 			s.origins[id] = origin{Machine: machine, Cycle: uint64(cycle)} //nolint:gosec // G115: written from a uint64
+		case opDone:
+			key, removed, overwritten := r.str(), r.int(), r.int()
+			if r.err != nil {
+				break
+			}
+			old, ok := s.done[key]
+			if !ok {
+				s.live += int64(len(key) + 4)
+			}
+			s.done[key] = tally{removed: old.removed + int(removed), overwritten: old.overwritten + int(overwritten)}
+		case opUndone:
+			key := r.str()
+			if _, ok := s.done[key]; ok {
+				s.live -= int64(len(key) + 4)
+				delete(s.done, key)
+			}
 		case opUnheld:
 			path := r.str()
 			if _, ok := s.held[path]; ok {
@@ -879,6 +902,9 @@ func (s *store) writeAll(out io.Writer) error {
 			return err
 		}
 	}
+	for _, key := range slices.Sorted(maps.Keys(s.done)) {
+		w.counted(key, s.done[key])
+	}
 	w.headBytes(s.head)
 	for _, p := range w.frames() {
 		if err := put(p); err != nil {
@@ -985,12 +1011,22 @@ func (s *store) saveScan(scan workspace.Scan, held map[string]hold, rules map[st
 // st's Local says it too: found by the independent review, a store told
 // alone had the next flush write the path back to what st said.
 func (s *store) wrote(st *state, path, id string, f *workspace.File) error {
+	return s.wroteFor(st, path, id, f, "", tally{})
+}
+
+// wroteFor keeps what wrote keeps and, in the same entry, that the write
+// was a removal or an overwrite of sender cycle key (counted, one of the
+// tally's): a stop never keeps the one without the other.
+func (s *store) wroteFor(st *state, path, id string, f *workspace.File, key string, counted tally) error {
 	var w opWriter
 	w.local(path, id)
 	if f != nil {
 		w.file(*f)
 	} else {
 		w.gone(path)
+	}
+	if counted != (tally{}) {
+		w.counted(key, counted)
 	}
 	if err := s.append(&w); err != nil {
 		return err
@@ -1127,6 +1163,29 @@ func (w *opWriter) origin(id string, o origin) {
 	w.str(o.Machine)
 	w.int(int64(o.Cycle)) //nolint:gosec // G115: a cycle counts from 1, far below 2^63
 	w.next()
+}
+
+func (w *opWriter) counted(key string, t tally) {
+	w.b = append(w.b, opDone)
+	w.str(key)
+	w.int(int64(t.removed))
+	w.int(int64(t.overwritten))
+	w.next()
+}
+
+func (w *opWriter) undone(key string) {
+	w.b = append(w.b, opUndone)
+	w.str(key)
+	w.next()
+}
+
+// forget stops counting the sender cycles keys.
+func (s *store) forget(keys []string) error {
+	var w opWriter
+	for _, key := range keys {
+		w.undone(key)
+	}
+	return s.append(&w)
 }
 
 func (w *opWriter) rules(name string, text []byte) {
