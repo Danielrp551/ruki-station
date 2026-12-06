@@ -63,6 +63,16 @@ type state struct {
 	// version, a stale one (design, step 10, revision item 5); after, a
 	// person made it, and it is published (step 7).
 	Settling bool `json:"settling,omitempty"`
+	// Markers says, of each content of a merge of a markers type this
+	// machine holds, whether it holds conflict markers (design, step 10,
+	// revision item 10): learned once, as a content never changes.
+	Markers map[string]bool `json:"markers,omitempty"`
+	// CopiesSaid are the paths whose merges the last cycle held back past
+	// the cap per cycle on conflict copies; CopiesLet, those a person let
+	// through, until their merges are published (design, step 10, revision
+	// item 6).
+	CopiesSaid []string `json:"copiesSaid,omitempty"`
+	CopiesLet  []string `json:"copiesLet,omitempty"`
 	// Vanished are the workspace's folders a cycle said had gone here
 	// whole, "" for the root when every file was to go, each with how many
 	// files: their deletions wait until let go, and only what was said is

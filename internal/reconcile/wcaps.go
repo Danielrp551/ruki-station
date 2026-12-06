@@ -90,6 +90,12 @@ func (c *wrun) capJobs(arrivals, removals []wjob, arriving map[string][]string) 
 			renames[k]--
 			continue
 		}
+		// The removal of a conflict copy is not counted: its content stays
+		// in its file's history, and deleting copies is how a person
+		// resolves them (design, step 10, revision item 13).
+		if s.isCopy(j.path, at.Content) {
+			continue
+		}
 		j.sender, j.counted = senderKey(o, known), tally{removed: 1}
 		count(j.sender).removed++
 	}
@@ -224,7 +230,7 @@ func (c *wrun) forgetChanges(planned map[string]*tally) error {
 // guarded is what the guards and the caps decided, as the state keeps it:
 // a cycle saves it before it acts on it, and only when it changed.
 func (s *session) guarded() string {
-	return fmt.Sprint(s.state.Vanished, s.state.Released, s.state.Capped, s.state.Through)
+	return fmt.Sprint(s.state.Vanished, s.state.Released, s.state.Capped, s.state.Through, s.state.CopiesSaid, s.state.CopiesLet)
 }
 
 // putSaid returns m with key at said, made if nil.

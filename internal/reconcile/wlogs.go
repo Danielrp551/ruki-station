@@ -138,9 +138,12 @@ func (s *session) applyWorkspace(r ledger.Record, plain []byte) error {
 //
 // taken says the versions were taken from this machine's disk: Local moves
 // to them. A merge or a conflict copy this machine made is not what its
-// disk holds, and Local stays until the writer puts it in place; it is kept
-// as coming from this machine's change, so the receivers' caps count it so
-// here too (design, step 10, revision items 1 and 7).
+// disk holds, and Local stays until the writer puts it in place (design,
+// step 10, revision item 1). Every version is kept as coming from this
+// machine's change: a merge's, so the caps count its writes here as that
+// change's, as at every receiver (revision item 7); any, so status names
+// this machine as the one that first published a conflict copy's content
+// (sub-step 10c).
 func (s *session) publish(ctx context.Context, groups [][]Version, cycle uint64, taken bool) error {
 	for _, g := range groups {
 		for _, v := range g {
@@ -186,9 +189,8 @@ func (s *session) publish(ctx context.Context, groups [][]Version, cycle uint64,
 			}
 			if taken {
 				s.state.Local[v.Path] = id
-			} else {
-				s.store.note(id, origin{Machine: s.m.Identity.Machine, Cycle: cycle})
 			}
+			s.store.note(id, origin{Machine: s.m.Identity.Machine, Cycle: cycle})
 		}
 		if err := s.store.flush(s.state, s.graph); err != nil {
 			return err

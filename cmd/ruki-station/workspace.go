@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/Danielrp551/ruki-station/internal/reconcile"
 	"github.com/Danielrp551/ruki-station/internal/station"
@@ -310,10 +311,39 @@ func workspaceStatus(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stdout, "  %s  (%s)\n", h.Path, h.Why)
 		}
 	}
+	printUnresolved(stdout, s.Copies, s.Marked)
 	if s.Unread > 0 {
 		fmt.Fprintf(stdout, "The last %d bytes of this machine's state could not be read: a cycle was writing them, or they are damaged. Run status again.\n", s.Unread)
 	}
 	return 0
+}
+
+// printUnresolved lists every conflict copy and every file with conflict
+// markers that waits to be resolved: each is a person's to do, so none is
+// left out (design, step 10, 10c item 3).
+func printUnresolved(w io.Writer, copies []reconcile.CopyStatus, marked []string) {
+	if len(copies) > 0 {
+		fmt.Fprintf(w, "Conflict copies to resolve (%d): keep what you need of each in its file, then delete the copy:\n", len(copies))
+		for _, c := range copies {
+			fmt.Fprintf(w, "  %s  (of %s, %s)\n", c.Path, c.Of, copyOrigin(c))
+		}
+	}
+	if len(marked) > 0 {
+		fmt.Fprintf(w, "Files with conflict markers to resolve (%d): keep what you need between the markers, then save:\n", len(marked))
+		for _, p := range marked {
+			fmt.Fprintf(w, "  %s\n", p)
+		}
+	}
+}
+
+// copyOrigin says where a conflict copy's content came from: the machine
+// that first published it, and that version's time.
+func copyOrigin(c reconcile.CopyStatus) string {
+	when := time.Unix(0, c.Time).Format(time.DateTime)
+	if c.Machine == "" {
+		return "of " + when
+	}
+	return "from machine " + c.Machine + ", of " + when
 }
 
 func workspaceLeave(args []string, stdout, stderr io.Writer) int {

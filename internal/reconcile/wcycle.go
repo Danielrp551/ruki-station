@@ -68,6 +68,14 @@ type WorkspacePolicy struct {
 	// LetThrough lets through, this cycle, the removals and overwrites of
 	// the other machines' cycles an earlier cycle said were held back.
 	LetThrough bool
+	// MaxNewCopies is the most conflict copies one cycle's merges make:
+	// past it, every merge of that cycle that makes one waits until let
+	// through (design, step 10, revision item 6). Zero is
+	// DefaultMaxNewCopies.
+	MaxNewCopies int
+	// LetCopies lets through, from this cycle, as many conflict copies as
+	// an earlier cycle said it held back.
+	LetCopies bool
 	// versions, when set, is the most versions a record and a batch hold:
 	// lowered by tests to make many of a few files.
 	versions int
@@ -175,6 +183,11 @@ type wrun struct {
 	// files until their blobs are stored (wmergecycle.go).
 	merging     bool
 	mergedFiles map[string]mergedFile
+	// copiesOf counts the conflict copies of each path the group keeps, as
+	// the merge phase began; copiesHeld are the paths whose merges the cap
+	// per cycle held back, said in one note (wcopies.go).
+	copiesOf   map[string]int
+	copiesHeld map[string]bool
 	// ruleTexts are the ignore file's versions this cycle's scan is judged
 	// by, kept with the scan for the next (wrules.go).
 	ruleTexts map[string][]byte
@@ -210,13 +223,18 @@ func workspaceCycle(ctx context.Context, m Machine, p WorkspacePolicy, crash fun
 		frozen: map[string]string{}, hold: map[string]string{}, files: map[string]workspace.File{},
 		held: map[string]string{}, quiet: map[string]bool{}, waiting: map[string]bool{},
 		vanished: map[string]string{}, arrived: map[string]bool{}, capped: map[string]string{},
-		mergedFiles: map[string]mergedFile{}}
+		mergedFiles: map[string]mergedFile{}, copiesHeld: map[string]bool{}}
 	defer c.dropMerged()
 	if crash == nil {
 		c.crash = func(string) error { return nil }
 	}
 	err = c.run(ctx)
 	if errors.Is(err, errCut) {
+		// What waits to be resolved is counted by a cut cycle too: found by
+		// the independent review of step 10c, a workspace whose cycles were
+		// all cut never said it.
+		c.learnMarkers()
+		c.sayUnresolved()
 		c.r.Cut = true
 		err = s.save()
 	}
@@ -228,7 +246,7 @@ func workspaceCycle(ctx context.Context, m Machine, p WorkspacePolicy, crash fun
 		_, held := c.held[path]
 		_, gone := c.vanished[path]
 		_, capped := c.capped[path]
-		if !held && !gone && !capped {
+		if !held && !gone && !capped && !c.copiesHeld[path] {
 			c.r.Frozen = append(c.r.Frozen, path)
 			c.r.Notes = append(c.r.Notes, path+": "+c.frozen[path])
 		}
@@ -290,6 +308,9 @@ func (c *wrun) run(ctx context.Context) error {
 	if c.p.LetThrough {
 		s.letThrough()
 	}
+	if c.p.LetCopies {
+		s.letCopies()
+	}
 	if err := s.save(); err != nil {
 		return err
 	}
@@ -345,6 +366,9 @@ func (c *wrun) run(ctx context.Context) error {
 	if err := c.write(ctx); err != nil {
 		return err
 	}
+	// What waits to be resolved, in sight (wcopies.go).
+	c.learnMarkers()
+	c.sayUnresolved()
 	if err := c.crash("save"); err != nil {
 		return err
 	}

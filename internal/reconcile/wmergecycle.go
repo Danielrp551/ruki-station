@@ -55,6 +55,14 @@ func (c *wrun) mergeAll(ctx context.Context) error {
 	s := c.s
 	// What a cycle stopped mid-merge left: one cycle runs at a time.
 	_ = os.RemoveAll(filepath.Join(s.m.State, "merges"))
+	guarded := s.guarded()
+	// A path let through that needs no merge now (merged elsewhere, or
+	// resolved) is let no more.
+	s.state.CopiesLet = slices.DeleteFunc(s.state.CopiesLet, func(p string) bool { return len(s.graph.Heads(p)) < 2 })
+	c.copiesOf = map[string]int{}
+	for _, cp := range s.copies() {
+		c.copiesOf[cp.Of]++
+	}
 	var groups [][]Version
 	var done []mergeDone
 	cut := false
@@ -73,6 +81,14 @@ func (c *wrun) mergeAll(ctx context.Context) error {
 		}
 		if group != nil {
 			groups, done = append(groups, group), append(done, d)
+		}
+	}
+	// The cap per cycle, and what it decided saved before anything is
+	// published on it (wcopies.go).
+	groups, done = c.capCopies(groups, done)
+	if s.guarded() != guarded {
+		if err := s.save(); err != nil {
+			return err
 		}
 	}
 	if len(groups) > 0 {
@@ -104,6 +120,7 @@ func (c *wrun) tell(done []mergeDone) {
 			continue
 		}
 		c.r.Merged = append(c.r.Merged, d.path)
+		c.s.state.CopiesLet = slices.DeleteFunc(c.s.state.CopiesLet, func(p string) bool { return p == d.path })
 		if d.conflicts {
 			c.r.Conflicts = append(c.r.Conflicts, d.path)
 		}
@@ -180,6 +197,14 @@ func (c *wrun) mergePath(ctx context.Context, path string, heads []string) ([]Ve
 			group = append(group, copyVersion)
 			d.copies = append(d.copies, copyPath)
 		}
+	}
+	// The cap per file: a merge that would take its path past maxCopies
+	// copies is not made (design, step 10, decision 8; found by the
+	// independent review of step 10c, a merge of three heads took a path of
+	// four copies to six). Markers are not capped.
+	if n := c.copiesOf[path]; len(d.copies) > 0 && n+len(d.copies) > maxCopies {
+		c.freeze(path, fmt.Sprintf("%d conflict copies of it wait: resolve them first", n))
+		return nil, mergeDone{}, nil
 	}
 	return group, d, nil
 }

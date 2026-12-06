@@ -38,6 +38,11 @@ type Status struct {
 	// this machine's rules or markers: kept on every machine, not
 	// synchronized here while so (design, step 9).
 	Held []HeldPath
+	// Copies are the workspace's conflict copies, and Marked the files
+	// whose merge here holds conflict markers, that wait to be resolved
+	// (design, step 10).
+	Copies []CopyStatus
+	Marked []string
 }
 
 // HeldPath is a path held here, and why.
@@ -104,8 +109,9 @@ func inspectStore(m Machine) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	s := &session{m: m, state: st, key: key, graph: g}
+	s := &session{m: m, state: st, key: key, graph: g, store: store}
 	status := s.status()
+	status.Copies, status.Marked = s.copies(), s.marked()
 	status.Unread = max(store.onDisk-store.size, 0)
 	// The holds the last scan saw, not those kept only for a file waiting to
 	// be let in; over every path the group keeps, this machine's or not
