@@ -387,6 +387,7 @@ func TestTwoNamesOfOneFoldAreLeftUntilOneIsGone(t *testing.T) {
 	t.Parallel()
 	laptop, pc := workspaceStations(t)
 	laptop.put(t, "Doc.md", "the laptop's\n")
+	laptop.put(t, "stays.md", "stays\n") // not every file goes: that waits (wguards.go)
 	pc.put(t, "doc.md", "the PC's\n")
 	before := logSeq(t, laptop.Machine, laptop.Identity.Machine)
 	laptop.cycle(t)
@@ -411,7 +412,7 @@ func TestTwoNamesOfOneFoldAreLeftUntilOneIsGone(t *testing.T) {
 		pc.cycle(t)
 	}
 	same(t, laptop, pc)
-	if got := pc.files(t); got["doc.md"] != "the PC's\n" || len(got) != 1 {
+	if got := pc.files(t); got["doc.md"] != "the PC's\n" || len(got) != 2 {
 		t.Errorf("the machines agree on %v", got)
 	}
 	for _, w := range []wstation{laptop, pc} {
@@ -471,6 +472,7 @@ func TestAPathTheCacheLostIsStillSeenGone(t *testing.T) {
 	t.Parallel()
 	laptop, pc := workspaceStations(t)
 	laptop.put(t, "a.md", "a\n")
+	laptop.put(t, "stays.md", "stays\n") // not every file goes: that waits (wguards.go)
 	laptop.cycle(t)
 	pc.cycle(t)
 	s := openSession(t, pc.Machine)

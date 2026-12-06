@@ -57,6 +57,15 @@ type state struct {
 	// Cycle counts the workspace's cycles, from 1, which its change records
 	// carry (a receiver's caps count by it, step 9). Unset for memory.
 	Cycle uint64 `json:"cycle,omitempty"`
+	// Vanished are the workspace's folders a cycle said had gone here
+	// whole, "" for the root when every file was to go, each with how many
+	// files: their deletions wait until let go, and only what was said is
+	// let go (design, step 9, revision item 7). Unset for memory.
+	Vanished map[string]int `json:"vanished,omitempty"`
+	// Released are the folders of Vanished a person let go, until their
+	// deletions are all published: a cycle stopped midway goes on with
+	// them (found by the independent review of step 9b2).
+	Released map[string]int `json:"released,omitempty"`
 }
 
 // departure is what a member's leave record says: where in its log, the

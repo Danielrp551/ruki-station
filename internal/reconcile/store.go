@@ -97,7 +97,18 @@ const (
 	opUnheld  byte = 9  // a path the last scan no longer holds
 	opRules   byte = 10 // a version of the ignore file the last scan was judged by: its content name and text
 	opNoRules byte = 11 // a version of the ignore file no longer among them
+	opOrigin  byte = 12 // a version read from another machine: its id, that machine, and the cycle it published it in (design, step 9)
 )
+
+// origin is where a version read from another machine came from: that
+// machine, and its cycle that published it. A rename's removal waits for
+// its arrival only when both came from one cycle (found by the independent
+// review of step 9b2: any head holding the content kept a removal waiting
+// for good), and a receiver's caps count by it (design, step 9).
+type origin struct {
+	Machine string
+	Cycle   uint64
+}
 
 // hold is a hold the last scan made, or kept: why, and whether it is kept
 // only for a file it covered that waits to be let in (design, step 9).
@@ -170,6 +181,9 @@ type store struct {
 	// so a rule written over goes only once a scan judged without it is
 	// kept (found by the independent review of step 9a).
 	rules map[string][]byte
+	// origins are where the versions read from other machines came from,
+	// by id; noted, those read since the last flush, written by it.
+	origins, noted map[string]origin
 }
 
 func newStore(path string) *store {
@@ -178,7 +192,29 @@ func newStore(path string) *store {
 		versions: map[string]Version{}, local: map[string]string{},
 		files: map[string]workspace.File{}, blobs: map[string]string{},
 		held: map[string]hold{}, rules: map[string][]byte{},
+		origins: map[string]origin{}, noted: map[string]origin{},
 	}
+}
+
+// note keeps where version id came from, written by the next flush; a
+// version known already keeps where it first came from.
+func (s *store) note(id string, o origin) {
+	if _, ok := s.origins[id]; ok {
+		return
+	}
+	if _, ok := s.noted[id]; !ok {
+		s.noted[id] = o
+	}
+}
+
+// originOf returns where version id came from, if it was read from another
+// machine since origins are kept.
+func (s *store) originOf(id string) (origin, bool) {
+	if o, ok := s.origins[id]; ok {
+		return o, true
+	}
+	o, ok := s.noted[id]
+	return o, ok
 }
 
 func storeExists(dir string) bool {
@@ -543,6 +579,15 @@ func (s *store) apply(p []byte) error {
 				s.live -= int64(len(name) + len(old))
 				delete(s.rules, name)
 			}
+		case opOrigin:
+			id, machine, cycle := r.str(), r.str(), r.int()
+			if r.err != nil {
+				break
+			}
+			if _, ok := s.origins[id]; !ok {
+				s.live += int64(len(id) + len(machine) + 4)
+			}
+			s.origins[id] = origin{Machine: machine, Cycle: uint64(cycle)} //nolint:gosec // G115: written from a uint64
 		case opUnheld:
 			path := r.str()
 			if _, ok := s.held[path]; ok {
@@ -645,6 +690,9 @@ func (s *store) flush(st *state, g *Graph) error {
 	if err != nil {
 		return err
 	}
+	for _, id := range slices.Sorted(maps.Keys(s.noted)) {
+		w.origin(id, s.noted[id])
+	}
 	if !bytes.Equal(head, s.head) {
 		w.headBytes(head)
 	}
@@ -652,6 +700,7 @@ func (s *store) flush(st *state, g *Graph) error {
 		return err
 	}
 	clear(g.fresh)
+	clear(s.noted)
 	return nil
 }
 
@@ -790,6 +839,9 @@ func (s *store) writeAll(out io.Writer) error {
 	}
 	for _, id := range s.order {
 		w.version(s.versions[id])
+		if o, ok := s.origins[id]; ok {
+			w.origin(id, o)
+		}
 		if err := flushFull(); err != nil {
 			return err
 		}
@@ -1066,6 +1118,14 @@ func (w *opWriter) held(path string, h hold) {
 	w.b = append(w.b, opHeld)
 	w.str(path)
 	w.int(h.code())
+	w.next()
+}
+
+func (w *opWriter) origin(id string, o origin) {
+	w.b = append(w.b, opOrigin)
+	w.str(id)
+	w.str(o.Machine)
+	w.int(int64(o.Cycle)) //nolint:gosec // G115: a cycle counts from 1, far below 2^63
 	w.next()
 }
 

@@ -118,9 +118,11 @@ func (s *session) applyWorkspace(r ledger.Record, plain []byte) error {
 		return fmt.Errorf("%w: record %d of %s: %w", ErrTampered, r.Seq, r.Machine, err)
 	}
 	for _, v := range body.Versions {
-		if _, err := s.graph.Add(v); err != nil {
+		id, err := s.graph.Add(v)
+		if err != nil {
 			return fmt.Errorf("%w: record %d of %s: %w", ErrTampered, r.Seq, r.Machine, err)
 		}
+		s.store.note(id, origin{Machine: r.Machine, Cycle: body.Cycle})
 	}
 	return nil
 }

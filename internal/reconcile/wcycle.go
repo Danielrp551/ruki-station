@@ -56,6 +56,10 @@ type WorkspacePolicy struct {
 	// in that the group does not track: without it they wait (design, step
 	// 9, revision item 4), as what goes up is never taken back.
 	LetIn bool
+	// LetGo lets go, this cycle, the deletions of the folders an earlier
+	// cycle said had vanished here, and of every file when one said so
+	// (design, step 9, revision item 7): without it they wait.
+	LetGo bool
 	// versions, when set, is the most versions a record and a batch hold:
 	// lowered by tests to make many of a few files.
 	versions int
@@ -94,6 +98,10 @@ type WorkspaceReport struct {
 	// Waiting are the files a change of rules or markers let in, which the
 	// group does not track: not published until let in (LetIn).
 	Waiting []string
+	// Vanished are the folders gone here whole, their files' deletions
+	// waiting until let go (LetGo); "" is the root, when every file this
+	// machine keeps would go.
+	Vanished []string
 	// Notes are what a person should know.
 	Notes []string
 	// Cut is set when the cycle stopped at its deadline: the next goes on.
@@ -135,6 +143,14 @@ type wrun struct {
 	// deletions wait with them (a file moved into a waiting folder).
 	waiting        map[string]bool
 	waitingContent map[string]bool
+	// vanished are the paths frozen as below a folder gone here whole, and
+	// that folder ("" for the root); newHolds, what this scan holds that
+	// the last did not, where such a folder may have gone (wguards.go).
+	vanished map[string]string
+	newHolds []string
+	// arrived are the contents written here this cycle: a rename's removal
+	// waits for its arrival (wguards.go).
+	arrived map[string]bool
 	// ruleTexts are the ignore file's versions this cycle's scan is judged
 	// by, kept with the scan for the next (wrules.go).
 	ruleTexts map[string][]byte
@@ -168,7 +184,8 @@ func workspaceCycle(ctx context.Context, m Machine, p WorkspacePolicy, crash fun
 	}
 	c := &wrun{s: s, p: p, crash: crash, start: time.Now(), disk: map[string]workspace.File{}, gone: map[string]bool{},
 		frozen: map[string]string{}, hold: map[string]string{}, files: map[string]workspace.File{},
-		held: map[string]string{}, quiet: map[string]bool{}, waiting: map[string]bool{}}
+		held: map[string]string{}, quiet: map[string]bool{}, waiting: map[string]bool{},
+		vanished: map[string]string{}, arrived: map[string]bool{}}
 	if crash == nil {
 		c.crash = func(string) error { return nil }
 	}
@@ -182,7 +199,9 @@ func workspaceCycle(ctx context.Context, m Machine, p WorkspacePolicy, crash fun
 	}
 	c.r.Held = slices.Sorted(maps.Keys(c.held))
 	for _, path := range slices.Sorted(maps.Keys(c.frozen)) {
-		if _, held := c.held[path]; !held {
+		_, held := c.held[path]
+		_, gone := c.vanished[path]
+		if !held && !gone {
 			c.r.Frozen = append(c.r.Frozen, path)
 			c.r.Notes = append(c.r.Notes, path+": "+c.frozen[path])
 		}
@@ -470,6 +489,12 @@ func (c *wrun) scan(ctx context.Context) error {
 	for _, path := range c.knownPaths() {
 		c.frozenHere(path, unknown, held, func(p string) string { return holds[coveringHold(p, heldBy)].Why.String() }, seen)
 	}
+	// Where a folder gone here whole may have gone (wguards.go).
+	for path, h := range holds {
+		if _, was := prev[path]; !was && h.Why != workspace.TooLarge {
+			c.newHolds = append(c.newHolds, path)
+		}
+	}
 
 	// A widening waits (design, step 9, revision item 4): a file this
 	// machine does not keep, which the last scan held (but by its size) and
@@ -700,6 +725,19 @@ func (c *wrun) local() error {
 		}
 		deletions = append(deletions, Version{Path: path, Parents: []string{at}})
 	}
+	// The files this machine keeps, once what another machine changed is
+	// adopted, but those left as they are: found by the independent review
+	// of step 9b2, counted before the adoptions and with paths held here,
+	// every file going was taken for some (wguards.go).
+	kept := 0
+	for path, id := range s.state.Local {
+		if _, frozen := c.frozen[path]; frozen {
+			continue
+		}
+		if v, ok := s.graph.Version(id); ok && v.Content != "" {
+			kept++
+		}
+	}
 	// A deletion and an arrival of the content it held are one rename, one
 	// to one (design, item 13).
 	byContent := map[string][]int{}
@@ -717,10 +755,14 @@ func (c *wrun) local() error {
 		}
 		c.groups = append(c.groups, []Version{a})
 	}
+	var alone []Version
 	for i, d := range deletions {
 		if !paired[i] {
-			c.groups = append(c.groups, []Version{d})
+			alone = append(alone, d)
 		}
+	}
+	for _, d := range c.guardDeletions(alone, kept) {
+		c.groups = append(c.groups, []Version{d})
 	}
 	return nil
 }
@@ -970,8 +1012,23 @@ func (c *wrun) write(ctx context.Context) error {
 			local[s.contentName(sum)] = path
 		}
 	}
+	// The contents to arrive here, by the sender's cycle that made them, at
+	// which paths: every head not here, of a path of two heads or frozen
+	// too. A rename's removal waits for its arrival (wguards.go).
+	arriving := map[string][]string{}
 	var arrivals, removals []wjob
 	for _, path := range c.paths {
+		for _, h := range s.graph.Heads(path) {
+			if h == s.state.Local[path] {
+				continue
+			}
+			if v, _ := s.graph.Version(h); v.Content != "" {
+				if o, ok := s.store.originOf(h); ok {
+					key := arrivalKey(v.Content, o)
+					arriving[key] = append(arriving[key], path)
+				}
+			}
+		}
 		if _, ok := c.frozen[path]; ok {
 			continue
 		}
@@ -1013,12 +1070,24 @@ func (c *wrun) write(ctx context.Context) error {
 	for i := range removals {
 		removals[i].dir = parentOf(removals[i].path)
 	}
-	for _, jobs := range [][]wjob{arrivals, removals} {
-		if err := c.work(ctx, jobs, local); err != nil {
-			return err
+	if err := c.work(ctx, arrivals, local); err != nil {
+		return err
+	}
+	// The contents the files here that stay hold: none this cycle removes
+	// or writes over, written or not.
+	replaced := map[string]bool{}
+	for _, j := range slices.Concat(arrivals, removals) {
+		if j.expect != workspace.Absent {
+			replaced[j.path] = true
 		}
 	}
-	return nil
+	staying := map[string]int{}
+	for path, f := range c.disk {
+		if sum, err := hexSum(f.Hash); err == nil && !replaced[path] {
+			staying[s.contentName(sum)]++
+		}
+	}
+	return c.work(ctx, c.awaitArrivals(removals, arriving, staying), local)
 }
 
 // wjob is a path to write or remove here.
@@ -1143,18 +1212,44 @@ func (c *wrun) do(ctx context.Context, w *workspace.Writer, j wjob, local map[st
 		}
 		return wdone{job: j}
 	}
-	data, closeData, err := c.content(ctx, j.v, local)
+	data, closeData, here, err := c.content(ctx, j.v, local)
+	if d, stop := contentFailed(j, err); stop {
+		return d
+	}
+	f, err := c.put(w, j, data, closeData)
+	// Copied from a file here that a write of this cycle changed meanwhile
+	// (two files swapped, a chain of renames): fetched instead. Found by the
+	// independent review of step 9b2: the write was refused, and the
+	// content was nowhere here until the next cycle.
+	if here && errors.Is(err, errNotItsContent) {
+		data, closeData, _, err = c.content(ctx, j.v, nil)
+		if d, stop := contentFailed(j, err); stop {
+			return d
+		}
+		f, err = c.put(w, j, data, closeData)
+	}
+	return wdone{job: j, file: f, err: err}
+}
+
+// contentFailed tells what a content that could not be had does to job j:
+// withheld, or the cycle stopped.
+func contentFailed(j wjob, err error) (wdone, bool) {
 	switch {
+	case err == nil:
+		return wdone{}, false
 	case errors.Is(err, fs.ErrNotExist):
-		return wdone{job: j, err: errNotArrived}
+		return wdone{job: j, err: errNotArrived}, true
 	case errors.Is(err, errBlobUnread) || errors.Is(err, remote.ErrTooLarge):
 		// Found by the independent review of the cycle: one blob a remote
 		// damaged stopped every cycle; it withholds one file, not every
 		// other (as memory's errUnusable).
-		return wdone{job: j, err: err}
-	case err != nil:
-		return wdone{job: j, fatal: err}
+		return wdone{job: j, err: err}, true
 	}
+	return wdone{job: j, fatal: err}, true
+}
+
+// put writes data, j's content, at j's path with w, checked to be it.
+func (c *wrun) put(w *workspace.Writer, j wjob, data io.Reader, closeData func() error) (workspace.File, error) {
 	s := c.s
 	f, err := w.Write(workspace.Put{Path: j.path, Data: data, Zone: j.v.Zone, Expect: j.expect, Time: j.v.Time,
 		Check: func(sum [sha256.Size]byte) error {
@@ -1166,7 +1261,7 @@ func (c *wrun) do(ctx context.Context, w *workspace.Writer, j wjob, local map[st
 	if cerr := closeData(); err == nil && cerr != nil {
 		err = cerr
 	}
-	return wdone{job: j, file: f, err: err}
+	return f, err
 }
 
 // finish keeps what a writer did: the path's version here and its file, in
@@ -1192,6 +1287,7 @@ func (c *wrun) finish(d wdone) error {
 		return c.wrote(d.job.path, d.job.head, nil)
 	}
 	c.r.Written = append(c.r.Written, d.job.path)
+	c.arrived[d.job.v.Content] = true
 	if d.file.Hash == "" {
 		return c.wrote(d.job.path, d.job.head, nil)
 	}
@@ -1214,18 +1310,18 @@ var errNotItsContent = errors.New("its content is not the one its version names"
 
 // content returns a reader of v's content: a file here that holds it,
 // copied, or its blob, fetched (design, item 8).
-func (c *wrun) content(ctx context.Context, v Version, local map[string]string) (io.Reader, func() error, error) {
+func (c *wrun) content(ctx context.Context, v Version, local map[string]string) (io.Reader, func() error, bool, error) {
 	if path, ok := local[v.Content]; ok {
 		f, err := atomicfile.OpenNow(filepath.Join(c.p.Root, filepath.FromSlash(c.disk[path].Path)))
 		if err == nil {
-			return f, f.Close, nil
+			return f, f.Close, true, nil
 		}
 	}
 	rc, _, err := c.s.openBlob(ctx, v.Blob, c.p.BlobLimit)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
-	return rc, rc.Close, nil
+	return rc, rc.Close, false, nil
 }
 
 // wrote keeps, in one entry, that path is now version id here and what its

@@ -224,6 +224,7 @@ func TestTheIgnoreFileWrittenFirstIsReported(t *testing.T) {
 	t.Parallel()
 	laptop, pc := workspaceStations(t)
 	laptop.put(t, ".rukiignore", "*.log\n")
+	laptop.put(t, "stays.md", "stays\n") // not every file goes: that waits (wguards.go)
 	laptop.cycle(t)
 	pc.cycle(t)
 	laptop.put(t, ".rukiignore", "*.log\nexports/\n")
