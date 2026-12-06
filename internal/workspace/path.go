@@ -69,7 +69,11 @@ func invisible(r rune) bool {
 // short 8.3 name (on a disk that keeps them, PROGRA~1 opens Program Files),
 // be ..namedfork (on macOS it opens a file's fork), hold a character legacy
 // code pages turn into path syntax or one that shows nothing, or not be
-// UTF-8; and the whole path is at most MaxPath long.
+// UTF-8; and the whole path is at most MaxPath long. A conflict copy's
+// name (CopyName), and the path it is in, may hold conflictRoom more, the
+// room kept for it: found by the independent review of step 10's design,
+// the copy of a file at the limits was refused, and its content was on no
+// machine's disk.
 func CheckPath(path string) error {
 	if path == "" {
 		return fmt.Errorf("%w: the path is empty", ErrPath)
@@ -81,10 +85,11 @@ func CheckPath(path string) error {
 	for _, r := range path {
 		n += utf16.RuneLen(r)
 	}
-	if n > MaxPath {
-		return fmt.Errorf("%w: %q is %d characters long, and at most %d are held", ErrPath, path, n, MaxPath)
+	names := strings.Split(path, "/")
+	if most := MaxPath + copyRoom(names[len(names)-1]); n > most {
+		return fmt.Errorf("%w: %q is %d characters long, and at most %d are held", ErrPath, path, n, most)
 	}
-	for _, name := range strings.Split(path, "/") {
+	for _, name := range names {
 		if problem := nameProblem(name); problem != "" {
 			return fmt.Errorf("%w: in %q, %q %s", ErrPath, path, name, problem)
 		}
@@ -99,8 +104,8 @@ func nameProblem(name string) string {
 		return "is empty: the path starts or ends with /, or holds //"
 	case name == "." || name == "..":
 		return "names a folder by its place, not its name"
-	case len(name) > maxComponent:
-		return fmt.Sprintf("is longer than %d bytes", maxComponent)
+	case len(name) > maxComponent+copyRoom(name):
+		return fmt.Sprintf("is longer than %d bytes", maxComponent+copyRoom(name))
 	case strings.ContainsAny(name, `\:*?"<>|`):
 		return `holds a character some system forbids in a name (\ : * ? " < > |)`
 	case strings.IndexFunc(name, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0:

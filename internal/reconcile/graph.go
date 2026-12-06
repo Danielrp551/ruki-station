@@ -325,6 +325,20 @@ func (g *Graph) Heads(path string) []string {
 // when the two share no ancestor, as when two machines made the same file
 // apart.
 func (g *Graph) Ancestor(a, b string) (string, bool) {
+	best := g.BestAncestors(a, b)
+	if len(best) == 0 {
+		return "", false
+	}
+	return best[0], true
+}
+
+// BestAncestors returns, sorted, every best common ancestor of versions a
+// and b: one both descend from that is not itself an ancestor of another
+// such. There are several after a criss-cross, as when two machines each
+// merged one conflict from different views: the workspace's merge then
+// merges them first, as git's recursive strategy does (design, step 10,
+// revision item 3). None when the two share no ancestor.
+func (g *Graph) BestAncestors(a, b string) []string {
 	ofA, ofB := g.ancestors(a), g.ancestors(b)
 	var common []string
 	for id := range ofA {
@@ -333,7 +347,7 @@ func (g *Graph) Ancestor(a, b string) (string, bool) {
 		}
 	}
 	if len(common) == 0 {
-		return "", false
+		return nil
 	}
 	// A common ancestor is worse than another when the other descends from
 	// it: those are exactly the ancestors of the common ancestors' parents.
@@ -348,7 +362,8 @@ func (g *Graph) Ancestor(a, b string) (string, bool) {
 			best = append(best, c)
 		}
 	}
-	return slices.Min(best), true
+	slices.Sort(best)
+	return best
 }
 
 // ancestors returns the versions given and every version they descend from.
