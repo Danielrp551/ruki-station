@@ -68,6 +68,17 @@ type WorkspacePolicy struct {
 	// LetThrough lets through, this cycle, the removals and overwrites of
 	// the other machines' cycles an earlier cycle said were held back.
 	LetThrough bool
+	// MaxEdits, MaxRestored, MaxNewFiles, MaxDeleted and MaxNewBytes are
+	// the most edits, files put back as an older version was, new files,
+	// deletions and bytes of new contents one change of this machine sends;
+	// DayNewBytes and DayVersions, the most bytes of new contents and
+	// versions it sends in a day: past them, what passes waits until let
+	// through (design, step 11). Zero is the Default of each.
+	MaxEdits, MaxRestored, MaxNewFiles, MaxDeleted, DayVersions int
+	MaxNewBytes, DayNewBytes                                    int64
+	// LetSend lets go, from this cycle, what an earlier cycle held back past
+	// the sender's caps, as it was then.
+	LetSend bool
 	// MaxNewCopies is the most conflict copies one cycle's merges make:
 	// past it, every merge of that cycle that makes one waits until let
 	// through (design, step 10, revision item 6). Zero is
@@ -121,6 +132,9 @@ type WorkspaceReport struct {
 	// Capped are the other machines' cycles whose removals or overwrites are
 	// held back here, past the caps, as "machine/cycle".
 	Capped []string
+	// NotSent are the paths whose changes here wait, unsent, past this
+	// machine's caps (design, step 11).
+	NotSent []string
 	// Merged are the paths whose heads made apart this cycle merged;
 	// Conflicts, those of them left with conflicts between markers; Copies,
 	// the conflict copies the merges put beside their files (design, step
@@ -188,6 +202,11 @@ type wrun struct {
 	// per cycle held back, said in one note (wcopies.go).
 	copiesOf   map[string]int
 	copiesHeld map[string]bool
+	// sendHeld are the paths the sender's caps held back, said in one note;
+	// sendCounts, what each group they let go sends, by its first path
+	// (wsend.go).
+	sendHeld   map[string]bool
+	sendCounts map[string]sendCount
 	// ruleTexts are the ignore file's versions this cycle's scan is judged
 	// by, kept with the scan for the next (wrules.go).
 	ruleTexts map[string][]byte
@@ -223,7 +242,8 @@ func workspaceCycle(ctx context.Context, m Machine, p WorkspacePolicy, crash fun
 		frozen: map[string]string{}, hold: map[string]string{}, files: map[string]workspace.File{},
 		held: map[string]string{}, quiet: map[string]bool{}, waiting: map[string]bool{},
 		vanished: map[string]string{}, arrived: map[string]bool{}, capped: map[string]string{},
-		mergedFiles: map[string]mergedFile{}, copiesHeld: map[string]bool{}}
+		mergedFiles: map[string]mergedFile{}, copiesHeld: map[string]bool{}, sendHeld: map[string]bool{},
+		sendCounts: map[string]sendCount{}}
 	defer c.dropMerged()
 	if crash == nil {
 		c.crash = func(string) error { return nil }
@@ -246,7 +266,7 @@ func workspaceCycle(ctx context.Context, m Machine, p WorkspacePolicy, crash fun
 		_, held := c.held[path]
 		_, gone := c.vanished[path]
 		_, capped := c.capped[path]
-		if !held && !gone && !capped && !c.copiesHeld[path] {
+		if !held && !gone && !capped && !c.copiesHeld[path] && !c.sendHeld[path] {
 			c.r.Frozen = append(c.r.Frozen, path)
 			c.r.Notes = append(c.r.Notes, path+": "+c.frozen[path])
 		}
@@ -310,6 +330,11 @@ func (c *wrun) run(ctx context.Context) error {
 	}
 	if c.p.LetCopies {
 		s.letCopies()
+	}
+	if c.p.LetSend {
+		if err := s.letSend(); err != nil {
+			return err
+		}
 	}
 	if err := s.save(); err != nil {
 		return err
@@ -846,7 +871,17 @@ func (c *wrun) local() error {
 	for _, d := range c.guardDeletions(alone, kept) {
 		c.groups = append(c.groups, []Version{d})
 	}
-	s.state.Settling = false
+	// The sender's caps, before the first blob is stored (wsend.go).
+	if err := c.sendCaps(); err != nil {
+		return err
+	}
+	// A first synchronization ends once nothing it made waits: found by the
+	// independent review of step 11a, a file made again there, held by the
+	// caps, was taken the next cycle for the deleted version it held, and
+	// removed.
+	if len(c.r.NotSent) == 0 {
+		s.state.Settling = false
+	}
 	return nil
 }
 
@@ -959,6 +994,10 @@ func (c *wrun) publish(ctx context.Context) error {
 			}
 		}
 	}
+	sent := map[string]bool{} // contents the group held before: none charged
+	for content := range blobs {
+		sent[content] = true
+	}
 	// One change, one number, however many cycles it takes to publish
 	// (state.Change).
 	if len(c.groups) > 0 && !s.state.Publishing {
@@ -1002,6 +1041,9 @@ func (c *wrun) publish(ctx context.Context) error {
 		}
 		if err := c.crash("blob"); err != nil {
 			return err
+		}
+		if !c.merging {
+			c.countSent(ready, sent)
 		}
 		if err := s.publish(ctx, ready, s.state.Change, !c.merging); err != nil {
 			return err

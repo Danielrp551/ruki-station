@@ -73,6 +73,12 @@ type state struct {
 	// item 6).
 	CopiesSaid []string `json:"copiesSaid,omitempty"`
 	CopiesLet  []string `json:"copiesLet,omitempty"`
+	// SendUsed is what the change under way admitted past the sender's
+	// caps' count; SendDay, what each cycle admitted in the last day
+	// (design, step 11, R2, R3). What was admitted and what waits are the
+	// store's, by identity (store.going, store.said).
+	SendUsed sendUsed  `json:"sendUsed,omitzero"`
+	SendDay  []sendDay `json:"sendDay,omitempty"`
 	// Vanished are the workspace's folders a cycle said had gone here
 	// whole, "" for the root when every file was to go, each with how many
 	// files: their deletions wait until let go, and only what was said is

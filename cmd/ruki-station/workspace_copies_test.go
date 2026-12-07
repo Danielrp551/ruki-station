@@ -49,3 +49,25 @@ func TestEveryCopyAndMarkedFileIsListed(t *testing.T) {
 		t.Errorf("with nothing to resolve it says %q", out.String())
 	}
 }
+
+// What waits unsent is said with the first paths and how many more.
+func TestWhatWaitsUnsentIsListed(t *testing.T) {
+	t.Parallel()
+	var paths []string
+	for i := range 12 {
+		paths = append(paths, fmt.Sprintf("docs/f%02d.md", i))
+	}
+	var out strings.Builder
+	printNotSent(&out, paths)
+	got := out.String()
+	for _, want := range []string{"Changed here, not sent: held back past this machine's caps until let through, or kept out by a .rukiignore rule (12)", "  docs/f09.md\n", "  and 2 more\n"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the list lacks %q:\n%s", want, got)
+		}
+	}
+	out.Reset()
+	printNotSent(&out, nil)
+	if out.Len() != 0 {
+		t.Errorf("with nothing unsent it says %q", out.String())
+	}
+}

@@ -312,6 +312,7 @@ func workspaceStatus(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	printUnresolved(stdout, s.Copies, s.Marked)
+	printNotSent(stdout, s.NotSent)
 	if s.Unread > 0 {
 		fmt.Fprintf(stdout, "The last %d bytes of this machine's state could not be read: a cycle was writing them, or they are damaged. Run status again.\n", s.Unread)
 	}
@@ -333,6 +334,22 @@ func printUnresolved(w io.Writer, copies []reconcile.CopyStatus, marked []string
 		for _, p := range marked {
 			fmt.Fprintf(w, "  %s\n", p)
 		}
+	}
+}
+
+// printNotSent lists the paths whose changes here wait, unsent, past this
+// machine's caps (design, step 11): the first of them, and how many more.
+func printNotSent(w io.Writer, paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	fmt.Fprintf(w, "Changed here, not sent: held back past this machine's caps until let through, or kept out by a .rukiignore rule (%d):\n", len(paths))
+	for i, p := range paths {
+		if i == listed {
+			fmt.Fprintf(w, "  and %d more\n", len(paths)-listed)
+			break
+		}
+		fmt.Fprintf(w, "  %s\n", p)
 	}
 }
 

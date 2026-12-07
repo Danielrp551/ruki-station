@@ -43,6 +43,9 @@ type Status struct {
 	// (design, step 10).
 	Copies []CopyStatus
 	Marked []string
+	// NotSent are the workspace's paths whose changes here wait, unsent,
+	// past this machine's caps, as the last cycle said (design, step 11).
+	NotSent []string
 }
 
 // HeldPath is a path held here, and why.
@@ -112,6 +115,7 @@ func inspectStore(m Machine) (Status, error) {
 	s := &session{m: m, state: st, key: key, graph: g, store: store}
 	status := s.status()
 	status.Copies, status.Marked = s.copies(), s.marked()
+	status.NotSent = slices.Sorted(maps.Keys(store.said))
 	status.Unread = max(store.onDisk-store.size, 0)
 	// The holds the last scan saw, not those kept only for a file waiting to
 	// be let in; over every path the group keeps, this machine's or not

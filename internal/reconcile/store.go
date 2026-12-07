@@ -100,6 +100,8 @@ const (
 	opOrigin  byte = 12 // a version read from another machine: its id, that machine, and the cycle it published it in (design, step 9)
 	opDone    byte = 13 // a file one sender cycle removed or wrote over here: the cycle, and how many of each more (design, step 9)
 	opUndone  byte = 14 // a sender cycle no longer counted
+	opSend    byte = 15 // a version admitted to a change (Going) or held back past the sender's caps (Said): its set, path, content and size (design, step 11)
+	opUnsend  byte = 16 // a path no longer in that set
 )
 
 // origin is where a version read from another machine came from: that
@@ -190,7 +192,24 @@ type store struct {
 	// and wrote over here, kept with each file written: what a receiver's
 	// caps count (wcaps.go).
 	done map[string]tally
+	// going are the versions this machine admitted to a change, by path,
+	// which go on until published; said, those the last cycle held back
+	// past the sender's caps (wsend.go). By identity, not counts.
+	going, said map[string]sendEntry
 }
+
+// sendEntry is a version of a path the sender's caps admitted or held: its
+// content ("" for a deletion) and size.
+type sendEntry struct {
+	Content string
+	Size    int64
+}
+
+// The sets of sendEntry the store keeps.
+const (
+	sendGoing byte = 1
+	sendSaid  byte = 2
+)
 
 func newStore(path string) *store {
 	return &store{
@@ -199,8 +218,27 @@ func newStore(path string) *store {
 		files: map[string]workspace.File{}, blobs: map[string]string{},
 		held: map[string]hold{}, rules: map[string][]byte{},
 		origins: map[string]origin{}, noted: map[string]origin{},
-		done: map[string]tally{},
+		done: map[string]tally{}, going: map[string]sendEntry{}, said: map[string]sendEntry{},
 	}
+}
+
+// sendSetOf returns the set an entry names by n, if it is one.
+func sendSetOf(n int64) (byte, bool) {
+	switch n {
+	case int64(sendGoing):
+		return sendGoing, true
+	case int64(sendSaid):
+		return sendSaid, true
+	}
+	return 0, false
+}
+
+// sendSet returns the store's set named by set.
+func (s *store) sendSet(set byte) map[string]sendEntry {
+	if set == sendSaid {
+		return s.said
+	}
+	return s.going
 }
 
 // note keeps where version id came from, written by the next flush; a
@@ -617,6 +655,35 @@ func (s *store) apply(p []byte) error {
 				s.live -= heldSize(path)
 				delete(s.held, path)
 			}
+		case opSend:
+			n, path, content, size := r.int(), r.str(), r.str(), r.int()
+			if r.err != nil {
+				break
+			}
+			set, ok := sendSetOf(n)
+			if !ok {
+				return fmt.Errorf("a set of the sender's caps, %d, that this program does not know", n)
+			}
+			m := s.sendSet(set)
+			if old, ok := m[path]; ok {
+				s.live -= sendSize(path, old)
+			}
+			m[path] = sendEntry{Content: content, Size: size}
+			s.live += sendSize(path, m[path])
+		case opUnsend:
+			n, path := r.int(), r.str()
+			if r.err != nil {
+				break
+			}
+			set, ok := sendSetOf(n)
+			if !ok {
+				return fmt.Errorf("a set of the sender's caps, %d, that this program does not know", n)
+			}
+			m := s.sendSet(set)
+			if old, ok := m[path]; ok {
+				s.live -= sendSize(path, old)
+				delete(m, path)
+			}
 		default:
 			return fmt.Errorf("an entry of kind %d, which this program does not know: is the state of a newer version?", kind)
 		}
@@ -640,6 +707,8 @@ func fileSize(f workspace.File) int64 { return int64(1 + len(f.Path) + len(f.Has
 func blobSize(sum, name string) int64 { return int64(3 + len(sum) + len(name)) }
 
 func heldSize(path string) int64 { return int64(3 + len(path)) }
+
+func sendSize(path string, e sendEntry) int64 { return int64(4 + len(path) + len(e.Content) + 8) }
 
 // writable says why nothing can be written to the store, if anything does.
 func (s *store) writable() error {
@@ -905,6 +974,15 @@ func (s *store) writeAll(out io.Writer) error {
 	for _, key := range slices.Sorted(maps.Keys(s.done)) {
 		w.counted(key, s.done[key])
 	}
+	for _, set := range []byte{sendGoing, sendSaid} {
+		m := s.sendSet(set)
+		for _, path := range slices.Sorted(maps.Keys(m)) {
+			w.send(set, path, m[path])
+			if err := flushFull(); err != nil {
+				return err
+			}
+		}
+	}
 	w.headBytes(s.head)
 	for _, p := range w.frames() {
 		if err := put(p); err != nil {
@@ -946,6 +1024,30 @@ func (s *store) lastScan() workspace.Scan {
 		scan.Files = append(scan.Files, s.files[path])
 	}
 	return scan
+}
+
+// keepSend makes the store's sets of the sender's caps going and said: an
+// entry for each path that changed. A stop between them leaves some of
+// them, which the next cycle judges again.
+func (s *store) keepSend(going, said map[string]sendEntry) error {
+	var w opWriter
+	for _, set := range []byte{sendGoing, sendSaid} {
+		now, was := going, s.going
+		if set == sendSaid {
+			now, was = said, s.said
+		}
+		for _, path := range slices.Sorted(maps.Keys(now)) {
+			if old, ok := was[path]; !ok || old != now[path] {
+				w.send(set, path, now[path])
+			}
+		}
+		for _, path := range slices.Sorted(maps.Keys(was)) {
+			if _, ok := now[path]; !ok {
+				w.unsend(set, path)
+			}
+		}
+	}
+	return s.append(&w)
 }
 
 // lastHolds returns what the last scan held, and why.
@@ -1198,6 +1300,22 @@ func (w *opWriter) rules(name string, text []byte) {
 func (w *opWriter) noRules(name string) {
 	w.b = append(w.b, opNoRules)
 	w.str(name)
+	w.next()
+}
+
+func (w *opWriter) send(set byte, path string, e sendEntry) {
+	w.b = append(w.b, opSend)
+	w.int(int64(set))
+	w.str(path)
+	w.str(e.Content)
+	w.int(e.Size)
+	w.next()
+}
+
+func (w *opWriter) unsend(set byte, path string) {
+	w.b = append(w.b, opUnsend)
+	w.int(int64(set))
+	w.str(path)
 	w.next()
 }
 
