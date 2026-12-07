@@ -313,6 +313,7 @@ func workspaceStatus(args []string, stdout, stderr io.Writer) int {
 	}
 	printUnresolved(stdout, s.Copies, s.Marked)
 	printNotSent(stdout, s.NotSent)
+	printRewriting(stdout, s.Rewriting)
 	if s.Unread > 0 {
 		fmt.Fprintf(stdout, "The last %d bytes of this machine's state could not be read: a cycle was writing them, or they are damaged. Run status again.\n", s.Unread)
 	}
@@ -334,6 +335,23 @@ func printUnresolved(w io.Writer, copies []reconcile.CopyStatus, marked []string
 		for _, p := range marked {
 			fmt.Fprintf(w, "  %s\n", p)
 		}
+	}
+}
+
+// printRewriting lists the paths rewritten here in each of the last cycles
+// that wait to settle (design, step 11b): the first of them, and how many
+// more.
+func printRewriting(w io.Writer, paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	fmt.Fprintf(w, "Rewritten here in each of the last cycles, waiting to settle: each goes once a cycle finds it unchanged, or once the wait has passed since its last version (%d):\n", len(paths))
+	for i, p := range paths {
+		if i == listed {
+			fmt.Fprintf(w, "  and %d more\n", len(paths)-listed)
+			break
+		}
+		fmt.Fprintf(w, "  %s\n", p)
 	}
 }
 

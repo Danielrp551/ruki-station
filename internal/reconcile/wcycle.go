@@ -79,6 +79,12 @@ type WorkspacePolicy struct {
 	// LetSend lets go, from this cycle, what an earlier cycle held back past
 	// the sender's caps, as it was then.
 	LetSend bool
+	// RewriteWait is how long a file changed here in each of the last
+	// cycles waits at most, from its last version here (design, step 11b);
+	// zero is DefaultRewriteWait. NoWait sends such files at once: a cycle
+	// a person runs.
+	RewriteWait time.Duration
+	NoWait      bool
 	// MaxNewCopies is the most conflict copies one cycle's merges make:
 	// past it, every merge of that cycle that makes one waits until let
 	// through (design, step 10, revision item 6). Zero is
@@ -133,8 +139,9 @@ type WorkspaceReport struct {
 	// held back here, past the caps, as "machine/cycle".
 	Capped []string
 	// NotSent are the paths whose changes here wait, unsent, past this
-	// machine's caps (design, step 11).
-	NotSent []string
+	// machine's caps (design, step 11); Rewriting, those rewritten here in
+	// each of the last cycles, waiting to settle (step 11b).
+	NotSent, Rewriting []string
 	// Merged are the paths whose heads made apart this cycle merged;
 	// Conflicts, those of them left with conflicts between markers; Copies,
 	// the conflict copies the merges put beside their files (design, step
@@ -207,6 +214,10 @@ type wrun struct {
 	// (wsend.go).
 	sendHeld   map[string]bool
 	sendCounts map[string]sendCount
+	// rewrites are the paths changed here lately, as this cycle leaves
+	// them; rewriting, those waiting to settle (wrewrite.go).
+	rewrites  map[string]rewrite
+	rewriting map[string]bool
 	// ruleTexts are the ignore file's versions this cycle's scan is judged
 	// by, kept with the scan for the next (wrules.go).
 	ruleTexts map[string][]byte
@@ -243,7 +254,7 @@ func workspaceCycle(ctx context.Context, m Machine, p WorkspacePolicy, crash fun
 		held: map[string]string{}, quiet: map[string]bool{}, waiting: map[string]bool{},
 		vanished: map[string]string{}, arrived: map[string]bool{}, capped: map[string]string{},
 		mergedFiles: map[string]mergedFile{}, copiesHeld: map[string]bool{}, sendHeld: map[string]bool{},
-		sendCounts: map[string]sendCount{}}
+		sendCounts: map[string]sendCount{}, rewriting: map[string]bool{}}
 	defer c.dropMerged()
 	if crash == nil {
 		c.crash = func(string) error { return nil }
@@ -256,7 +267,7 @@ func workspaceCycle(ctx context.Context, m Machine, p WorkspacePolicy, crash fun
 		c.learnMarkers()
 		c.sayUnresolved()
 		c.r.Cut = true
-		err = s.save()
+		err = errors.Join(c.keepRewritten(), s.save())
 	}
 	for path, why := range c.hold {
 		c.freeze(path, why)
@@ -266,7 +277,7 @@ func workspaceCycle(ctx context.Context, m Machine, p WorkspacePolicy, crash fun
 		_, held := c.held[path]
 		_, gone := c.vanished[path]
 		_, capped := c.capped[path]
-		if !held && !gone && !capped && !c.copiesHeld[path] && !c.sendHeld[path] {
+		if !held && !gone && !capped && !c.copiesHeld[path] && !c.sendHeld[path] && !c.rewriting[path] {
 			c.r.Frozen = append(c.r.Frozen, path)
 			c.r.Notes = append(c.r.Notes, path+": "+c.frozen[path])
 		}
@@ -394,6 +405,9 @@ func (c *wrun) run(ctx context.Context) error {
 	// What waits to be resolved, in sight (wcopies.go).
 	c.learnMarkers()
 	c.sayUnresolved()
+	if err := c.keepRewritten(); err != nil {
+		return err
+	}
 	if err := c.crash("save"); err != nil {
 		return err
 	}
@@ -871,6 +885,8 @@ func (c *wrun) local() error {
 	for _, d := range c.guardDeletions(alone, kept) {
 		c.groups = append(c.groups, []Version{d})
 	}
+	// Files rewritten often wait, before the caps count (wrewrite.go).
+	c.waitRewrites()
 	// The sender's caps, before the first blob is stored (wsend.go).
 	if err := c.sendCaps(); err != nil {
 		return err
@@ -1044,6 +1060,16 @@ func (c *wrun) publish(ctx context.Context) error {
 		}
 		if !c.merging {
 			c.countSent(ready, sent)
+			// Each version sent is its path's change of this look, kept
+			// with its records: a stop after them keeps when it went.
+			for _, g := range ready {
+				for _, v := range g {
+					c.rewritten(v.Path, v.Content, true)
+				}
+			}
+			if err := c.keepRewritten(); err != nil {
+				return err
+			}
 		}
 		if err := s.publish(ctx, ready, s.state.Change, !c.merging); err != nil {
 			return err
@@ -1492,6 +1518,7 @@ func (c *wrun) finish(d wdone) error {
 		return err
 	}
 	var f *workspace.File
+	c.rewritten(d.job.path, d.job.v.Content, false)
 	if d.job.v.Content == "" {
 		if d.job.expect != workspace.Absent {
 			c.r.Removed = append(c.r.Removed, d.job.path)

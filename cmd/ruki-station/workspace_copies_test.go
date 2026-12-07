@@ -71,3 +71,25 @@ func TestWhatWaitsUnsentIsListed(t *testing.T) {
 		t.Errorf("with nothing unsent it says %q", out.String())
 	}
 }
+
+// What waits to settle is said with the first paths and how many more.
+func TestWhatWaitsToSettleIsListed(t *testing.T) {
+	t.Parallel()
+	var paths []string
+	for i := range 11 {
+		paths = append(paths, fmt.Sprintf("logs/l%02d.log", i))
+	}
+	var out strings.Builder
+	printRewriting(&out, paths)
+	got := out.String()
+	for _, want := range []string{"waiting to settle", "(11)", "  logs/l09.log\n", "  and 1 more\n"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the list lacks %q:\n%s", want, got)
+		}
+	}
+	out.Reset()
+	printRewriting(&out, nil)
+	if out.Len() != 0 {
+		t.Errorf("with nothing waiting it says %q", out.String())
+	}
+}

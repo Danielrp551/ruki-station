@@ -43,8 +43,11 @@ func markedStation(t *testing.T, m Machine) wstation {
 	return w
 }
 
+// policy is w's: cycles a test runs back to back are a person's, not a
+// program rewriting a file, so they send what changed at once (NoWait); the
+// wait for files rewritten often is tested on its own (wrewrite_test.go).
 func (w wstation) policy() WorkspacePolicy {
-	return WorkspacePolicy{Root: w.root, BlobLimit: 64 << 20}
+	return WorkspacePolicy{Root: w.root, BlobLimit: 64 << 20, NoWait: true}
 }
 
 // cycle runs a cycle that must succeed.

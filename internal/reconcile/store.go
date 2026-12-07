@@ -86,22 +86,24 @@ const (
 
 // The kinds of entry.
 const (
-	opHead    byte = 1  // the state but its versions and Local: JSON
-	opVersion byte = 2  // a version
-	opLocal   byte = 3  // a path and the version it is here, "" for none
-	opFile    byte = 4  // a file as the scan cache keeps it
-	opGone    byte = 5  // a path the scan cache no longer keeps
-	opStarted byte = 6  // when the scan cached began, Unix nanoseconds
-	opBlob    byte = 7  // a content's SHA-256 and where this machine stored it
-	opHeld    byte = 8  // a path the last scan held, why, and whether a waiting file keeps it (design, step 9)
-	opUnheld  byte = 9  // a path the last scan no longer holds
-	opRules   byte = 10 // a version of the ignore file the last scan was judged by: its content name and text
-	opNoRules byte = 11 // a version of the ignore file no longer among them
-	opOrigin  byte = 12 // a version read from another machine: its id, that machine, and the cycle it published it in (design, step 9)
-	opDone    byte = 13 // a file one sender cycle removed or wrote over here: the cycle, and how many of each more (design, step 9)
-	opUndone  byte = 14 // a sender cycle no longer counted
-	opSend    byte = 15 // a version admitted to a change (Going) or held back past the sender's caps (Said): its set, path, content and size (design, step 11)
-	opUnsend  byte = 16 // a path no longer in that set
+	opHead      byte = 1  // the state but its versions and Local: JSON
+	opVersion   byte = 2  // a version
+	opLocal     byte = 3  // a path and the version it is here, "" for none
+	opFile      byte = 4  // a file as the scan cache keeps it
+	opGone      byte = 5  // a path the scan cache no longer keeps
+	opStarted   byte = 6  // when the scan cached began, Unix nanoseconds
+	opBlob      byte = 7  // a content's SHA-256 and where this machine stored it
+	opHeld      byte = 8  // a path the last scan held, why, and whether a waiting file keeps it (design, step 9)
+	opUnheld    byte = 9  // a path the last scan no longer holds
+	opRules     byte = 10 // a version of the ignore file the last scan was judged by: its content name and text
+	opNoRules   byte = 11 // a version of the ignore file no longer among them
+	opOrigin    byte = 12 // a version read from another machine: its id, that machine, and the cycle it published it in (design, step 9)
+	opDone      byte = 13 // a file one sender cycle removed or wrote over here: the cycle, and how many of each more (design, step 9)
+	opUndone    byte = 14 // a sender cycle no longer counted
+	opSend      byte = 15 // a version admitted to a change (Going) or held back past the sender's caps (Said): its set, path, content and size (design, step 11)
+	opUnsend    byte = 16 // a path no longer in that set
+	opRewrite   byte = 17 // a path changed lately here: when, in what cycle, how many cycles in a row, from where, what it waited holding (design, step 11b)
+	opNoRewrite byte = 18 // a path no longer kept so
 )
 
 // origin is where a version read from another machine came from: that
@@ -196,6 +198,9 @@ type store struct {
 	// which go on until published; said, those the last cycle held back
 	// past the sender's caps (wsend.go). By identity, not counts.
 	going, said map[string]sendEntry
+	// rewrites are the paths changed here lately, as the wait for files
+	// rewritten often counts them (wrewrite.go).
+	rewrites map[string]rewrite
 }
 
 // sendEntry is a version of a path the sender's caps admitted or held: its
@@ -219,6 +224,7 @@ func newStore(path string) *store {
 		held: map[string]hold{}, rules: map[string][]byte{},
 		origins: map[string]origin{}, noted: map[string]origin{},
 		done: map[string]tally{}, going: map[string]sendEntry{}, said: map[string]sendEntry{},
+		rewrites: map[string]rewrite{},
 	}
 }
 
@@ -655,6 +661,23 @@ func (s *store) apply(p []byte) error {
 				s.live -= heldSize(path)
 				delete(s.held, path)
 			}
+		case opRewrite:
+			path, at, cycle, streak, from, seen, waited := r.str(), r.int(), r.int(), r.int(), r.int(), r.str(), r.str()
+			if r.err != nil {
+				break
+			}
+			if old, ok := s.rewrites[path]; ok {
+				s.live -= rewriteSize(path, old)
+			}
+			e := rewrite{At: at, Cycle: uint64(cycle), Streak: int(streak), Here: from&1 != 0, There: from&2 != 0, Seen: seen, Waited: waited} //nolint:gosec // G115: written from a uint64 and an int
+			s.rewrites[path] = e
+			s.live += rewriteSize(path, e)
+		case opNoRewrite:
+			path := r.str()
+			if old, ok := s.rewrites[path]; ok {
+				s.live -= rewriteSize(path, old)
+				delete(s.rewrites, path)
+			}
 		case opSend:
 			n, path, content, size := r.int(), r.str(), r.str(), r.int()
 			if r.err != nil {
@@ -709,6 +732,10 @@ func blobSize(sum, name string) int64 { return int64(3 + len(sum) + len(name)) }
 func heldSize(path string) int64 { return int64(3 + len(path)) }
 
 func sendSize(path string, e sendEntry) int64 { return int64(4 + len(path) + len(e.Content) + 8) }
+
+func rewriteSize(path string, e rewrite) int64 {
+	return int64(4 + len(path) + len(e.Seen) + len(e.Waited) + 24)
+}
 
 // writable says why nothing can be written to the store, if anything does.
 func (s *store) writable() error {
@@ -983,6 +1010,12 @@ func (s *store) writeAll(out io.Writer) error {
 			}
 		}
 	}
+	for _, path := range slices.Sorted(maps.Keys(s.rewrites)) {
+		w.rewrite(path, s.rewrites[path])
+		if err := flushFull(); err != nil {
+			return err
+		}
+	}
 	w.headBytes(s.head)
 	for _, p := range w.frames() {
 		if err := put(p); err != nil {
@@ -1045,6 +1078,23 @@ func (s *store) keepSend(going, said map[string]sendEntry) error {
 			if _, ok := now[path]; !ok {
 				w.unsend(set, path)
 			}
+		}
+	}
+	return s.append(&w)
+}
+
+// keepRewrites makes the store's paths changed lately m: an entry for each
+// that changed.
+func (s *store) keepRewrites(m map[string]rewrite) error {
+	var w opWriter
+	for _, path := range slices.Sorted(maps.Keys(m)) {
+		if old, ok := s.rewrites[path]; !ok || old != m[path] {
+			w.rewrite(path, m[path])
+		}
+	}
+	for _, path := range slices.Sorted(maps.Keys(s.rewrites)) {
+		if _, ok := m[path]; !ok {
+			w.noRewrite(path)
 		}
 	}
 	return s.append(&w)
@@ -1309,6 +1359,31 @@ func (w *opWriter) send(set byte, path string, e sendEntry) {
 	w.str(path)
 	w.str(e.Content)
 	w.int(e.Size)
+	w.next()
+}
+
+func (w *opWriter) rewrite(path string, e rewrite) {
+	w.b = append(w.b, opRewrite)
+	w.str(path)
+	w.int(e.At)
+	w.int(int64(e.Cycle)) //nolint:gosec // G115: a cycle's number, far below
+	w.int(int64(e.Streak))
+	var from int64
+	if e.Here {
+		from |= 1
+	}
+	if e.There {
+		from |= 2
+	}
+	w.int(from)
+	w.str(e.Seen)
+	w.str(e.Waited)
+	w.next()
+}
+
+func (w *opWriter) noRewrite(path string) {
+	w.b = append(w.b, opNoRewrite)
+	w.str(path)
 	w.next()
 }
 

@@ -63,6 +63,10 @@ type state struct {
 	// version, a stale one (design, step 10, revision item 5); after, a
 	// person made it, and it is published (step 7).
 	Settling bool `json:"settling,omitempty"`
+	// Looks counts the cycles that looked at the root's files here (local):
+	// the wait for files rewritten often counts its streaks by it, so a
+	// cycle cut before it looked breaks none (design, step 11b).
+	Looks uint64 `json:"looks,omitempty"`
 	// Markers says, of each content of a merge of a markers type this
 	// machine holds, whether it holds conflict markers (design, step 10,
 	// revision item 10): learned once, as a content never changes.
