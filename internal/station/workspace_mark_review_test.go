@@ -42,6 +42,9 @@ func TestALeaveFinishedAfterAStopTakesTheMarkerAway(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, p := range ws.leftParts() {
+		if !present(p) {
+			continue // a part never made, as a preview's
+		}
 		if err := os.Rename(p, filepath.Join(mark.Dir, filepath.Base(p))); err != nil {
 			t.Fatal(err)
 		}

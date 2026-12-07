@@ -138,7 +138,7 @@ func TestEachGroupHasItsOwnLock(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, memErr := laptop.Sync(ctx, DefaultPolicy(), false)
-		_, workErr := laptop.workspaceSync(ctx)
+		_, workErr := laptop.WorkspaceSync(ctx, WorkspaceOptions{Unattended: true}) // as the task runs it: it does not wait
 		if err := l.Release(); err != nil {
 			t.Fatal(err)
 		}
@@ -173,10 +173,16 @@ func TestLeavingOneGroupLeavesTheOther(t *testing.T) {
 	if _, err := laptop.Sync(ctx, DefaultPolicy(), false); err != nil {
 		t.Errorf("memory on the laptop: %v", err)
 	}
+	var there []string
+	for _, part := range laptop.Workspace().leftParts() {
+		if present(part) {
+			there = append(there, part)
+		}
+	}
 	if _, _, err := laptop.Leave(ctx, nil, "", false); err != nil {
 		t.Fatal(err)
 	}
-	for _, part := range laptop.Workspace().leftParts() {
+	for _, part := range there {
 		if _, err := os.Stat(part); err != nil {
 			t.Errorf("memory's leave took the workspace's %s: %v", filepath.Base(part), err)
 		}

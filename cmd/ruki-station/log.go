@@ -114,8 +114,23 @@ func parseRepeated(digest, line string) repeated {
 	return r
 }
 
-// record writes what the cycle that ended at now did.
+// logEntry is what a cycle's entry says: its report, and words for the
+// entry's first line apart from its notes, whose repeats the log counts
+// (found by the independent review of step 12c: a count among the notes
+// wrote them all again each cycle).
+type logEntry struct {
+	reconcile.Report
+	header string
+}
+
+// record writes what the memory cycle that ended at now did.
 func (l cycleLog) record(now time.Time, r reconcile.Report, cycleErr error) error {
+	return l.recordEntry(now, logEntry{Report: r}, cycleErr)
+}
+
+// recordEntry writes what the cycle that ended at now did.
+func (l cycleLog) recordEntry(now time.Time, e logEntry, cycleErr error) error {
+	r := e.Report
 	notes := slices.Sorted(slices.Values(r.Notes))
 	errText := ""
 	if cycleErr != nil {
@@ -150,7 +165,7 @@ func (l cycleLog) record(now time.Time, r reconcile.Report, cycleErr error) erro
 		after.notes = before.notes
 	}
 	if acted || newNotes || newErr {
-		if err := l.write(now, r, notes, newNotes, cycleErr, newErr, before.notes, before.err); err != nil {
+		if err := l.write(now, r, e.header, notes, newNotes, cycleErr, newErr, before.notes, before.err); err != nil {
 			return err
 		}
 	}
@@ -168,10 +183,10 @@ func (l cycleLog) record(now time.Time, r reconcile.Report, cycleErr error) erro
 // write appends one entry: what the cycle did, its notes if they are new,
 // with how long the notes before were said, and its error, or that there is
 // none now, with how long the error before was said.
-func (l cycleLog) write(now time.Time, r reconcile.Report, notes []string, newNotes bool, cycleErr error, newErr bool, notesBefore, errBefore repeated) error {
+func (l cycleLog) write(now time.Time, r reconcile.Report, header string, notes []string, newNotes bool, cycleErr error, newErr bool, notesBefore, errBefore repeated) error {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s  read %d, published %d, written %d, removed %d, merged %d, conflicts %d\n",
-		now.Format(time.DateTime), r.Read, r.Published, len(r.Written), len(r.Removed), len(r.Merged), len(r.Conflicts))
+	fmt.Fprintf(&b, "%s  read %d, published %d, written %d, removed %d, merged %d, conflicts %d%s\n",
+		now.Format(time.DateTime), r.Read, r.Published, len(r.Written), len(r.Removed), len(r.Merged), len(r.Conflicts), header)
 	for _, part := range []struct {
 		what  string
 		paths []string

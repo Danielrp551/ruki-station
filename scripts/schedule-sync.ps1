@@ -1,7 +1,8 @@
 <#
 .SYNOPSIS
-Runs ruki-station sync every few minutes in this user's session, with no
-window, and logs what each cycle did.
+Runs ruki-station sync, or with -Workspace the workspace group's cycle, every
+few minutes in this user's session, with no window, and logs what each cycle
+did.
 
 .DESCRIPTION
 Registers, or replaces, a scheduled task of the user running it, named
@@ -18,25 +19,48 @@ nothing: the log is where a failure shows. A run still going after ten
 minutes is stopped; a run is not started while another runs; laptops run it
 on battery too.
 
+With -Workspace it registers a second task, 'ruki-station workspace sync',
+that runs `ruki-station workspace sync --unattended`: it gives way to a
+person's command waiting for the workspace's lock, and files a program keeps
+rewriting wait to settle. Register it only once that machine's first preview
+is approved (ruki-station workspace preview, then workspace sync --approve):
+before that every run stops, logged. A workspace cycle stops itself within
+its eight minutes, a first synchronization going on over many runs.
+
 To remove it:
     Unregister-ScheduledTask -TaskName 'ruki-station sync' -Confirm:$false
+    Unregister-ScheduledTask -TaskName 'ruki-station workspace sync' -Confirm:$false
 
 .EXAMPLE
 powershell -ExecutionPolicy Bypass -File schedule-sync.ps1 -Exe "$env:LOCALAPPDATA\Programs\ruki-station\ruki-station.exe"
+
+.EXAMPLE
+powershell -ExecutionPolicy Bypass -File schedule-sync.ps1 -Workspace -Exe "$env:LOCALAPPDATA\Programs\ruki-station\ruki-station.exe"
 #>
 param(
     [Parameter(Mandatory = $true)] [string] $Exe,
     [ValidateRange(1, 1440)] [int] $Minutes = 5,
-    [string] $Log = (Join-Path $env:USERPROFILE '.ruki-station\sync\sync.log')
+    [switch] $Workspace,
+    [string] $Log = ''
 )
 
 $ErrorActionPreference = 'Stop'
-$name = 'ruki-station sync'
+if ($Workspace) {
+    $name = 'ruki-station workspace sync'
+    $verb = 'workspace sync --unattended'
+    $what = 'Keeps the workspace files under the root the same on every machine (ruki-station workspace sync).'
+    if ($Log -eq '') { $Log = Join-Path $env:USERPROFILE '.ruki-station\workspace\sync.log' }
+} else {
+    $name = 'ruki-station sync'
+    $verb = 'sync'
+    $what = 'Keeps Claude Code memory the same on every machine (ruki-station sync).'
+    if ($Log -eq '') { $Log = Join-Path $env:USERPROFILE '.ruki-station\sync\sync.log' }
+}
 $exePath = (Resolve-Path -LiteralPath $Exe).Path
 $user = "$env:USERDOMAIN\$env:USERNAME"
 
 $action = New-ScheduledTaskAction -Execute (Join-Path $env:WINDIR 'System32\conhost.exe') `
-    -Argument ('--headless "{0}" sync --log "{1}"' -f $exePath, $Log)
+    -Argument ('--headless "{0}" {1} --log "{2}"' -f $exePath, $verb, $Log)
 
 # Every few minutes from a minute from now, indefinitely (a repetition with no
 # duration does not end), and once at logon, so a cycle runs as soon as the
@@ -53,7 +77,7 @@ $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -Ru
 
 Register-ScheduledTask -TaskName $name -Action $action -Trigger @($atLogon, $fromNow) `
     -Settings $settings -Principal $principal -Force `
-    -Description 'Keeps Claude Code memory the same on every machine (ruki-station sync).' | Out-Null
+    -Description $what | Out-Null
 
 $task = Get-ScheduledTask -TaskName $name
 "Registered '$name' for $user."

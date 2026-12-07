@@ -50,7 +50,13 @@ func (s Station) RestoreWorkspace(ctx context.Context, p, version, to string) (r
 		}
 		policy.To = abs
 	}
-	return reconcile.Restore(ctx, m, policy, rel, version)
+	var r reconcile.RestoreReport
+	err = s.asPerson(ctx, nil, func() error {
+		var err error
+		r, err = reconcile.Restore(ctx, m, policy, rel, version)
+		return err
+	})
+	return r, err
 }
 
 // RestoreHeldWorkspace puts back this machine's versions over the files
@@ -60,7 +66,13 @@ func (s Station) RestoreHeldWorkspace(ctx context.Context, folder string) (recon
 	if err != nil {
 		return reconcile.RestoreReport{}, err
 	}
-	return reconcile.RestoreHeld(ctx, m, policy, rel)
+	var r reconcile.RestoreReport
+	err = s.asPerson(ctx, nil, func() error {
+		var err error
+		r, err = reconcile.RestoreHeld(ctx, m, policy, rel)
+		return err
+	})
+	return r, err
 }
 
 // RestoreDeletedWorkspace brings back the files below folder whose versions
@@ -70,7 +82,13 @@ func (s Station) RestoreDeletedWorkspace(ctx context.Context, folder string) (re
 	if err != nil {
 		return reconcile.RestoreReport{}, err
 	}
-	return reconcile.RestoreDeleted(ctx, m, policy, rel)
+	var r reconcile.RestoreReport
+	err = s.asPerson(ctx, nil, func() error {
+		var err error
+		r, err = reconcile.RestoreDeleted(ctx, m, policy, rel)
+		return err
+	})
+	return r, err
 }
 
 // restoring returns this machine's workspace member, the policy of a restore

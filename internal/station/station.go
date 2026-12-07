@@ -25,6 +25,12 @@ type Station struct {
 	Home string
 	// UserHome is the folder Claude Code's profiles are in.
 	UserHome string
+	// Release is this program's version, which the workspace's changes
+	// carry ("" is "dev").
+	Release string
+	// Waiting, when set, is called once when a person's command waits for
+	// a workspace cycle it asked to stop (restore, mark, leave, sync).
+	Waiting func()
 	// group is the group of files this station is for: memory, the zero
 	// value, or the workspace (Workspace).
 	group group

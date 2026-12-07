@@ -286,6 +286,7 @@ type wrun struct {
 	preview         bool
 	made            [][]Version
 	kinds           map[string]string
+	stored          map[string]bool
 	apart           []PlannedApart
 	capsHold        []string
 	scanned         workspace.Scan
@@ -1053,10 +1054,18 @@ func (c *wrun) local() error {
 		return err
 	}
 	if c.preview {
-		c.kinds = map[string]string{}
+		c.kinds, c.stored = map[string]string{}, map[string]bool{}
+		held := map[string]bool{} // the contents the group holds, or a version before carries
+		for _, m := range []map[string]Version{s.graph.versions, s.graph.waiting} {
+			for _, v := range m {
+				held[v.Content] = true
+			}
+		}
 		for _, g := range c.made {
 			for _, v := range g {
 				c.kinds[v.Path] = s.kindMade(g, v)
+				c.stored[v.Path] = v.Content == "" || held[v.Content]
+				held[v.Content] = true
 			}
 		}
 		c.capsHold, c.r.NotSent, c.r.Notes, c.groups = c.r.NotSent, nil, c.r.Notes[:notes], c.made

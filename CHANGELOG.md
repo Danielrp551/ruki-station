@@ -8,10 +8,23 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- The workspace group's synchronisation, behind a preview a person approves:
+  `workspace preview` (also `--root <folder>` before any group) runs the next
+  cycle on a copy of the state, sending and writing nothing, and says what it
+  would send, keep out, write, merge and cost; `workspace sync --approve
+  <code>` approves exactly that list and runs the cycle, and no cycle runs on
+  a machine never approved. `workspace sync` takes the caps and the lets as
+  flags, `--unattended` and `--every` for the scheduled task, and `--log`;
+  `scripts/schedule-sync.ps1 -Workspace` registers that task. A person's
+  `sync`, `restore`, `mark` and `leave` ask a running workspace cycle to stop
+  and wait for it. `workspace versions` and `workspace restore` (with
+  `--to`, `--held`, `--deleted`) list and bring back a file's versions.
+- A workspace cycle is bounded by its deadline and by the bytes of a batch;
+  a first synchronisation ends only after a whole scan; workspace change
+  records carry when they were published and by which release.
 - The workspace group, set up beside memory's: `workspace init`, `request`,
   `enroll`, `join` (with the group's code), `status` (read without the lock)
-  and `leave`, each with its own remote, state, lock and root; nothing in it
-  is synchronised yet. Its remote is marked so that no older version takes it
+  and `leave`, each with its own remote, state, lock and root. Its remote is marked so that no older version takes it
   for memory's, its membership records name their group, and a root is judged
   with every folder above it.
 - Synchronisation of Claude Code's auto memory between machines through a

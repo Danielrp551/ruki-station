@@ -57,6 +57,9 @@ type PlannedVersion struct {
 	Size int64
 	// Zone is its Mark of the Web, 0 for none.
 	Zone int
+	// Stored is set when its content needs no storing: the group holds it
+	// already, or a version before it in the list carries it.
+	Stored bool
 }
 
 // PlannedWrite is a file a preview's cycle would write here.
@@ -227,8 +230,18 @@ func WorkspacePreview(ctx context.Context, m Machine, p WorkspacePolicy) (Worksp
 	for _, pr := range c.scanned.Problems {
 		plan.Problems = append(plan.Problems, pr.Path+": "+pr.Problem)
 	}
+	// A folder held here whose files the group keeps is not "never sent":
+	// the report's Held says it (found by the independent review of step
+	// 12c).
+	var kept []string
+	for _, p := range c.paths {
+		if c.tracked(p) {
+			kept = append(kept, workspace.Fold(p))
+		}
+	}
+	slices.Sort(kept)
 	for _, h := range c.scanned.Held {
-		if c.tracked(h.Path) || h.Path == workspace.RootMarker {
+		if c.tracked(h.Path) || h.Path == workspace.RootMarker || anyBelow(kept, workspace.Fold(h.Path)) {
 			continue
 		}
 		k := KeptOut{Path: h.Path, Why: h.Why.String()}
@@ -244,7 +257,7 @@ func WorkspacePreview(ctx context.Context, m Machine, p WorkspacePolicy) (Worksp
 		Made: time.Now().Unix(), Whole: !c.r.Cut}
 	for _, g := range c.made {
 		for _, v := range g {
-			plan.Send = append(plan.Send, PlannedVersion{Path: v.Path, Kind: c.kinds[v.Path], Size: v.Size, Zone: v.Zone})
+			plan.Send = append(plan.Send, PlannedVersion{Path: v.Path, Kind: c.kinds[v.Path], Size: v.Size, Zone: v.Zone, Stored: c.stored[v.Path]})
 			plan.Manifest.Entries = append(plan.Manifest.Entries, ManifestEntry{Path: v.Path, Content: v.Content, Size: v.Size})
 		}
 	}

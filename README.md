@@ -259,31 +259,58 @@ deleted meanwhile comes back: nothing is lost. An older version of this
 program stops at a leave record, saying it was written by a newer version:
 update every machine before one leaves.
 
-### The workspace group (being built)
+### The workspace group
 
-The files under a root folder, outside git repositories, are to be kept the
-same in a second group beside memory's, with a remote of its own: another
-folder, or another prefix of the bucket. Its group can be set up already,
-with memory's verbs after `workspace` and the root named with the remote:
+The files under a root folder, outside git repositories, are kept the same in
+a second group beside memory's, with a remote of its own: another folder, or
+another prefix of the bucket. Its commands are memory's verbs after
+`workspace`, the root named with the remote:
 
 ```
+ruki-station workspace preview --root <folder>    before any group: what a first synchronisation would send
 ruki-station workspace init    --remote <remote> --root <folder>
 ruki-station workspace request --remote <remote> --root <folder>
 ruki-station workspace enroll  [<machine> --fingerprint <fingerprint>]
 ruki-station workspace join    --fingerprint <fingerprint> --group <group code>
+ruki-station workspace preview [--verbose] [--deep] [caps]
+ruki-station workspace sync    [--approve <code>] [--every <duration>] [--log <file>] [--unattended] [--verbose] [--deep] [lets] [caps]
 ruki-station workspace status
+ruki-station workspace mark    [--force]
 ruki-station workspace leave   [--remove <machine>]... [--note <text>] [--offline]
+ruki-station workspace versions <path>
+ruki-station workspace restore  <path> <id> [--to <file>] | --held [<folder>] | --deleted <folder>
 ```
 
-Nothing in it is synchronised yet: that comes with a preview of what a first
-synchronisation would send, to approve before anything goes. Its formats are
-not final either, so set it up only on a remote that can be thrown away. A
-root is a plain folder in no repository, holding neither this program's
-folder, nor Claude Code's, nor a remote. `join` takes the group code the
-enrolling machine shows beside its fingerprint: the same machines may have
-other groups, such as a test one, and the code tells them apart. Each group
-has its own lock, so memory's cycle never waits for the workspace's; a leave
-that takes a machine away from one group says whether the other still has it.
+What a cycle sends stays on the remote for good, so a machine runs no cycle
+before a person approves a preview of it. `workspace preview` runs the next
+cycle on a copy of this machine's state, sending nothing and writing
+nothing, and says what it would send (largest folders, files and types
+first, files that run, files from the internet, folders programs write
+passing files in), what is kept out and why (every secret by name), what it
+would write here, the files changed on two machines apart and what their
+merge makes, and what it costs to keep; then it gives a code.
+`workspace sync --approve <code>` approves exactly that list, within a day,
+and runs the cycle: what was approved goes out of the caps until sent, and
+anything else goes through them. A first synchronisation takes many cycles,
+each stopping within eight minutes; the scheduled task carries it on:
+
+```
+powershell -ExecutionPolicy Bypass -File scripts\schedule-sync.ps1 -Workspace -Exe "$env:LOCALAPPDATA\Programs\ruki-station\ruki-station.exe"
+```
+
+The caps hold back, said, what one change or one day of a machine would
+send past them (edits, files put back as they were, new files, deletions,
+new bytes, versions), what another machine's change would remove or write
+over here, and conflict copies past a hundred a cycle; `sync` with a
+`--let-...` flag lets what was said through, once. A person's `sync`,
+`restore`, `mark` and `leave` ask a cycle that is running to stop and wait
+for it. The group's formats are not final: set it up only on a remote that
+can be thrown away. A root is a plain folder in no repository, holding
+neither this program's folder, nor Claude Code's, nor a remote. `join`
+takes the group code the enrolling machine shows beside its fingerprint:
+the same machines may have other groups, such as a test one, and the code
+tells them apart. Each group has its own lock, so memory's cycle never waits
+for the workspace's.
 
 ## Install
 

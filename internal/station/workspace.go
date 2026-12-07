@@ -78,7 +78,13 @@ func (s Station) MarkWorkspace(ctx context.Context, force bool) (reconcile.MarkR
 	if _, err := ws.checkRoot(root, ws.recordedFolders()...); err != nil {
 		return reconcile.MarkReport{}, err
 	}
-	return reconcile.MarkRoot(ctx, m, root, force)
+	var r reconcile.MarkReport
+	err = s.asPerson(ctx, nil, func() error {
+		var err error
+		r, err = reconcile.MarkRoot(ctx, m, root, force)
+		return err
+	})
+	return r, err
 }
 
 // RequestWorkspace asks to let this machine into the workspace group whose
@@ -141,33 +147,6 @@ func (s Station) folders(w Where) []string {
 		dirs = append(dirs, c.Folder)
 	}
 	return dirs
-}
-
-// workspaceSync runs one cycle of the workspace group. It stays unexported,
-// and no command runs it, until step 12 gives it the approval of a preview
-// of what a first cycle would send (09 K): the bucket never deletes. Found
-// by the independent review of step 8's design: exported, nothing but the
-// commands wired kept a first upload from happening.
-func (s Station) workspaceSync(ctx context.Context) (reconcile.WorkspaceReport, error) {
-	ws := s.Workspace()
-	m, err := ws.member()
-	if err != nil {
-		return reconcile.WorkspaceReport{}, err
-	}
-	root, err := s.Root()
-	if err != nil {
-		return reconcile.WorkspaceReport{}, err
-	}
-	// The root as init judged it, each cycle: a folder above it may have
-	// become a repository, a profile may lead into it (found by the
-	// independent review of step 8b). The scan judges the folders above it
-	// again, and this machine's folders it does not know.
-	if _, err := ws.checkRoot(root, ws.recordedFolders()...); err != nil {
-		return reconcile.WorkspaceReport{}, err
-	}
-	// The ignore file's rules are the cycle's to read: every version of it
-	// this machine knows holds (design, step 9).
-	return reconcile.WorkspaceCycle(ctx, m, reconcile.WorkspacePolicy{Root: root, BlobLimit: WorkspaceBlobLimit, Deadline: WorkspaceDeadline})
 }
 
 // WorkspaceStatus is what this machine knows of its workspace group.

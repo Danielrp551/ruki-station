@@ -5,6 +5,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
+	"os/signal"
 	"strings"
 	"time"
 
@@ -147,7 +149,9 @@ func workspaceRestore(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
-	ctx := context.Background()
+	st.Waiting = waitingSaid(stdout)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
 	var r reconcile.RestoreReport
 	switch {
 	case *held && !*deleted && *to == "" && len(rest) <= 1:

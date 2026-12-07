@@ -48,6 +48,23 @@ var ErrLeaving = errors.New("station: a leave stopped midway; run leave again to
 // one that took this machine away: the members that stay are not told, so it
 // takes no machine away.
 func (s Station) Leave(ctx context.Context, removed []string, note string, offline bool) (taken []string, kept string, err error) {
+	if s.group != workspaceGroup {
+		return s.leave(ctx, removed, note, offline, leavePatiently)
+	}
+	// The workspace's cycle holds the lock for minutes: a leave asks it to
+	// stop and waits as a person's command does, no scheduled cycle starting
+	// until the state is moved aside; offline too (design, step 12, R6).
+	err = s.asPerson(ctx, nil, func() error {
+		var err error
+		taken, kept, err = s.leave(ctx, removed, note, offline, reconcile.Leave)
+		return err
+	})
+	return taken, kept, err
+}
+
+// leave is Leave, reaching the remote through leaveOn.
+func (s Station) leave(ctx context.Context, removed []string, note string, offline bool,
+	leaveOn func(context.Context, reconcile.Machine, []string, string) ([]string, error)) (taken []string, kept string, err error) {
 	if mark, ok, err := s.leaving(); err != nil || ok {
 		if err != nil {
 			return nil, "", err
@@ -71,11 +88,25 @@ func (s Station) Leave(ctx context.Context, removed []string, note string, offli
 		if err != nil {
 			return nil, "", s.leaveFailed(err)
 		}
-		if taken, err = leavePatiently(ctx, m, removed, note); err != nil {
+		if taken, err = leaveOn(ctx, m, removed, note); err != nil {
+			if errors.Is(err, lockfile.ErrHeld) {
+				return nil, "", err
+			}
 			return nil, "", s.leaveFailed(err)
 		}
 	case len(removed) > 0:
 		return nil, "", errors.New("station: this machine never joined its remote, so it takes no machine away there")
+	}
+	// Offline, no cycle may be running: the lock is taken a moment, so a
+	// leave asked as a person waits for it.
+	if offline && s.group == workspaceGroup {
+		l, err := lockfile.Acquire(filepath.Join(s.stateDir(), "lock"))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, "", err
+		}
+		if err == nil {
+			_ = l.Release()
+		}
 	}
 	mark, err := s.newLeaving(taken)
 	if err != nil {
@@ -219,7 +250,8 @@ func (s Station) newLeaving(taken []string) (leaving, error) {
 func (s Station) leftParts() []string {
 	parts := []string{s.stateDir(), s.configPath(), s.secretPath()}
 	if s.group == workspaceGroup {
-		parts = append(parts, s.rootPath())
+		manifest, text := s.PreviewPaths()
+		parts = append(parts, s.rootPath(), manifest, text)
 	}
 	return parts
 }
@@ -229,6 +261,13 @@ func (s Station) leftParts() []string {
 func (s Station) moveAside(mark leaving) (string, error) {
 	if err := os.MkdirAll(mark.Dir, 0o700); err != nil {
 		return "", fmt.Errorf("station: %w", err)
+	}
+	// What previews left beside the state is nothing of the group's, gone
+	// as far as it may: a preview running holds its copy open, and swept
+	// it once a day old (found by the independent review of step 12c: a
+	// failure here stopped the leave).
+	for _, c := range s.previewCopies() {
+		_ = os.RemoveAll(c)
 	}
 	for _, p := range s.leftParts() {
 		to := filepath.Join(mark.Dir, filepath.Base(p))

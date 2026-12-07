@@ -76,7 +76,7 @@ func newStation() (station.Station, error) {
 	if ruki == "" {
 		ruki = filepath.Join(home, ".ruki-station")
 	}
-	return station.Station{Home: ruki, UserHome: home}, nil
+	return station.Station{Home: ruki, UserHome: home, Release: version}, nil
 }
 
 func syncInit(args []string, stdout, stderr io.Writer) int {

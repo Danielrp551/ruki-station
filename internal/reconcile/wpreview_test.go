@@ -539,3 +539,34 @@ func TestAnApprovalLetsGoOfWhatARuleHoldsInACutCycle(t *testing.T) {
 		t.Errorf("approved after a cut cycle with held.log held: %v", s.store.approved)
 	}
 }
+
+// A preview says which versions store nothing new: a move, a content the
+// group holds, one a version before it in the list carries; and a folder
+// held here whose files the group keeps is not said kept out.
+func TestAPreviewSaysWhatStoresNothingNew(t *testing.T) {
+	t.Parallel()
+	laptop, _ := workspaceStations(t)
+	laptop.put(t, "a.md", "moved\n")
+	laptop.put(t, "lib/x.md", "kept\n")
+	laptop.cycle(t)
+	if err := os.Mkdir(filepath.Join(laptop.root, "to"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	laptop.rename(t, "a.md", "to/a.md")
+	laptop.put(t, "c.md", "twice\n")
+	laptop.put(t, "d.md", "twice\n")
+	laptop.put(t, ".rukiignore", "lib/\n")
+	plan := laptop.preview(t, laptop.gated())
+	stored := map[string]bool{}
+	for _, v := range plan.Send {
+		stored[v.Path] = v.Stored
+	}
+	if !stored["a.md"] || !stored["to/a.md"] || stored["c.md"] == stored["d.md"] || stored[".rukiignore"] {
+		t.Errorf("stored: %v", stored)
+	}
+	for _, k := range plan.KeptOut {
+		if k.Path == "lib" {
+			t.Errorf("a folder whose files the group keeps is said kept out: %+v", k)
+		}
+	}
+}

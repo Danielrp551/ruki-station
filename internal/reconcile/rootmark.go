@@ -222,7 +222,7 @@ func MarkRoot(ctx context.Context, m Machine, root string, force bool) (MarkRepo
 		r.Doubts = append(r.Doubts, fmt.Sprintf("of the %d files this machine last saw there, %d are as it saw them, %d missing, %d changed: an empty folder, another one, or one restored from a backup", r.Cached, r.Here, r.Missing, r.Changed))
 	}
 	if len(r.Doubts) > 0 && !force {
-		return r, fmt.Errorf("%w: %s: %s. Look at it; once sure it is this machine's root to synchronize as it is, mark it with force: what it holds then goes to every machine", ErrMarkDoubt, root, strings.Join(r.Doubts, "; "))
+		return r, fmt.Errorf("%w: %s: %s. Look at it; once sure it is this machine's root to synchronize as it is, mark it with force: what it holds then goes to every machine, once a new preview of it is approved", ErrMarkDoubt, root, strings.Join(r.Doubts, "; "))
 	}
 	// A root in doubt, marked all the same, is no root an approval was
 	// given for: its preview is to be approved again.

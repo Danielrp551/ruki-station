@@ -6,6 +6,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
+	"os/signal"
 	"strings"
 	"time"
 
@@ -13,28 +15,61 @@ import (
 	"github.com/Danielrp551/ruki-station/internal/station"
 )
 
-// workspaceUsage is the help for the workspace group (design, step 8).
-const workspaceUsage = `
-The workspace group will keep the files under a root folder, outside git,
-the same on every machine, in a group of its own beside memory's, through a
+// workspaceUsage is the help for the workspace group (design, steps 8 and
+// 12); the caps' defaults are the engine's, read from where they are set.
+var workspaceUsage = fmt.Sprintf(workspaceHelp, reconcile.DefaultMaxEdits, reconcile.DefaultMaxRestored, reconcile.DefaultMaxNewFiles,
+	reconcile.DefaultMaxDeleted, reconcile.DefaultMaxNewBytes, reconcile.DefaultDayNewBytes, reconcile.DefaultDayVersions,
+	reconcile.DefaultMaxRemoved, reconcile.DefaultMaxOverwritten, reconcile.DefaultMaxNewCopies, reconcile.DefaultRewriteWait)
+
+const workspaceHelp = `
+The workspace group keeps the files under a root folder, outside git, the
+same on every machine, in a group of its own beside memory's, through a
 remote of its own: another folder, or another prefix of the bucket. Its
 commands are memory's, after "workspace", and a root is named where the
 remote is:
 
+  ruki-station workspace preview --root <folder>                     before any group: what a first synchronization would send
   ruki-station workspace init    --remote <remote> --root <folder>   on the first machine
   ruki-station workspace request --remote <remote> --root <folder>   on each other machine
   ruki-station workspace enroll  [<machine> --fingerprint <fingerprint>]
   ruki-station workspace join    --fingerprint <fingerprint> --group <group code>
+  ruki-station workspace preview [--verbose] [--deep] [caps]
+  ruki-station workspace sync    [--approve <code>] [--every <duration>] [--log <file>] [--unattended] [--verbose] [--deep] [lets] [caps]
   ruki-station workspace status
   ruki-station workspace mark    [--force]
   ruki-station workspace leave   [--remove <machine>]... [--note <text>] [--offline]
   ruki-station workspace versions <path>
   ruki-station workspace restore  <path> <id> [--to <file>] | --held [<folder>] | --deleted <folder>
 
-Nothing is synchronized yet: synchronizing a workspace comes with a preview
-of what a first synchronization would send, to approve before anything goes.
-The group's formats are not final either: set it up only on a remote that
-can be thrown away, never on a bucket that keeps everything.
+What a cycle sends stays on the remote for good: a machine runs no cycle
+before a person approves a preview of what it would send. preview shows what
+the next cycle would send, what is kept out and why (every secret by name),
+what it would write here and merge, and gives a code; sync --approve <code>
+approves exactly that list, within a day, and runs the cycle. What was
+approved goes out of the caps until sent or changed; anything else goes
+through them. A later preview is approved the same way: a large change the
+caps hold, previewed and sent as seen.
+
+sync runs one cycle. A person's run asks a cycle that is running to stop,
+waits for it (up to 11 minutes), and sends what changed at once; restore,
+mark and leave wait the same way. --unattended is the scheduled task's run:
+it gives way to a person's command, and files a program keeps rewriting
+wait to settle. --every runs cycles at that interval, unattended. --log
+appends what each cycle did to a file, saying a note or an error once.
+
+The caps, past which what passes waits, said, until let through. Of one
+change of this machine, or of a day: --max-edits %d, --max-restored %d,
+--max-new-files %d, --max-deleted %d, --max-new-bytes %d, --day-new-bytes
+%d, --day-versions %d. Of what another machine's change removes or writes
+over here: --max-removed %d, --max-overwritten %d. Of the conflict copies a
+cycle makes: --max-new-copies %d. A file rewritten in each of the last
+cycles waits up to --rewrite-wait %v. The lets, each for one cycle a person
+runs: --let-send (what this machine's caps held), --let-through (another
+machine's change held here), --let-in (files a change of rules let in),
+--let-go (the deletions of a folder gone here whole), --let-copies.
+
+The group's formats are not final: set it up only on a remote that can be
+thrown away, never on a bucket that keeps everything.
 
 A root is a plain folder, in no repository, holding neither this program's
 folder, nor Claude Code's, nor a remote. join takes, beside the fingerprint
@@ -47,7 +82,7 @@ a cycle stops at a root not marked so, or marked by another machine or
 another group, or restored from a backup, before it writes or sends
 anything. mark compares the root with what this machine last saw there and
 marks it; --force marks a root that may not be this machine's as it was,
-whose files then go to every machine.
+whose files then go to every machine once a new preview is approved.
 `
 
 func workspaceRun(args []string, stdout, stderr io.Writer) int {
@@ -71,6 +106,10 @@ func workspaceRun(args []string, stdout, stderr io.Writer) int {
 			return workspaceVersions(args[1:], stdout, stderr)
 		case "restore":
 			return workspaceRestore(args[1:], stdout, stderr)
+		case "preview":
+			return workspacePreview(args[1:], stdout, stderr)
+		case "sync":
+			return workspaceSync(args[1:], stdout, stderr)
 		}
 	}
 	fmt.Fprint(stderr, workspaceUsage)
@@ -90,6 +129,8 @@ func workspaceFail(stderr io.Writer, err error) int {
 		fmt.Fprintln(stderr, "ruki-station: this machine has not joined its workspace group: ruki-station workspace status says what it waits for")
 	case errors.Is(err, reconcile.ErrNotARemote):
 		fmt.Fprintf(stderr, "ruki-station: %v\n(for the workspace group: ruki-station workspace init there on the first machine)\n", err)
+	case errors.Is(err, reconcile.ErrNotApproved):
+		fmt.Fprintf(stderr, "ruki-station: %v\nSee what a cycle would send, changing nothing, and approve it by its code:\n  ruki-station workspace preview\n  ruki-station workspace sync --approve <code>\n", err)
 	default:
 		return fail(stderr, err)
 	}
@@ -125,7 +166,7 @@ func workspaceInit(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "This machine is the first member of the workspace group at %s, for the files under %s.\n", w, s.Root)
 	fmt.Fprintf(stdout, "Fingerprint: %s\nGroup code:  %s\n\n", fp, s.Group)
 	fmt.Fprintf(stdout, "To let another machine in, run on it:\n  ruki-station workspace request %s --root <its workspace root>\n\n", requestArgs(w))
-	fmt.Fprintln(stdout, "Nothing is synchronized yet: that comes with a preview to approve first.")
+	fmt.Fprintln(stdout, "Nothing is sent before a preview is approved. See what the first synchronization would send, changing nothing:\n  ruki-station workspace preview")
 	return markDoubt(stderr, unmarked)
 }
 
@@ -153,7 +194,10 @@ func workspaceMark(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
-	r, err := st.MarkWorkspace(context.Background(), *force)
+	st.Waiting = waitingSaid(stdout)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	r, err := st.MarkWorkspace(ctx, *force)
 	if r.Cached > 0 {
 		fmt.Fprintf(stdout, "Of the %d files this machine last saw in its root, %d are as it saw them, %d missing, %d changed.\n", r.Cached, r.Here, r.Missing, r.Changed)
 	}
@@ -164,6 +208,11 @@ func workspaceMark(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "Marked with force, though %s.\n", d)
 	}
 	fmt.Fprintln(stdout, "The workspace root is marked as this machine's.")
+	// Said: no cycle runs from now until a new preview is approved (found by
+	// the independent review of step 12c: it was not).
+	if r.Unapproved {
+		fmt.Fprintln(stdout, "Its approval was taken back: what the root holds now was never previewed. No cycle runs, the scheduled task's neither, before a new preview is approved:\n  ruki-station workspace preview\n  ruki-station workspace sync --approve <code>")
+	}
 	return 0
 }
 
@@ -273,7 +322,7 @@ func workspaceJoin(args []string, stdout, stderr io.Writer) int {
 	case err != nil && !errors.Is(err, reconcile.ErrMarkDoubt):
 		return workspaceFail(stderr, err)
 	}
-	fmt.Fprintln(stdout, "This machine has joined the workspace group.\nNothing is synchronized yet: that comes with a preview to approve first.\nSee what this machine knows of the group:\n  ruki-station workspace status")
+	fmt.Fprintln(stdout, "This machine has joined the workspace group.\nNothing is sent or written here before a preview is approved. See what the first synchronization would do, changing nothing:\n  ruki-station workspace preview")
 	return markDoubt(stderr, err)
 }
 
@@ -301,6 +350,11 @@ func workspaceStatus(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, memberLine(m))
 	}
 	fmt.Fprintf(stdout, "Files: %d. Versions: %d, %d waiting for a parent.\n", s.Files, s.Versions, s.Waiting)
+	if s.Approved == "" {
+		fmt.Fprintln(stdout, "Approval: none: no cycle runs before a preview is approved (ruki-station workspace preview).")
+	} else {
+		fmt.Fprintf(stdout, "Approval: %s, %s; %d of the versions it named still to send.\n", s.Approved, s.ApprovedAt.Format(time.DateTime), s.ApprovedLeft)
+	}
 	if len(s.Unmerged) > 0 {
 		fmt.Fprintf(stdout, "Changed apart on two machines (%d):\n", len(s.Unmerged))
 		for _, p := range s.Unmerged {
@@ -404,7 +458,10 @@ func workspaceLeave(args []string, stdout, stderr io.Writer) int {
 	}
 	ws := st.Workspace()
 	name := ws.RemoteName()
-	taken, kept, err := ws.Leave(context.Background(), removed, *note, *offline)
+	st.Waiting = waitingSaid(stdout)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	taken, kept, err := ws.Leave(ctx, removed, *note, *offline)
 	if err != nil {
 		return workspaceFail(stderr, err)
 	}
@@ -415,6 +472,7 @@ func workspaceLeave(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "The group's record, this machine's state for it and its root are kept in %s; the workspace's files are left as they are.\n", kept)
 	fmt.Fprint(stdout, takenAway(removed, taken))
 	fmt.Fprint(stdout, alsoIn(st, "memory", "ruki-station leave", taken))
+	fmt.Fprint(stdout, "If a scheduled task runs workspace sync here, remove it: each run now stops, logged.\n  Unregister-ScheduledTask -TaskName 'ruki-station workspace sync' -Confirm:$false\n")
 	fmt.Fprint(stdout, "\nStart a new workspace group here:\n  ruki-station workspace init --remote <new remote> --root <folder>\nor join one another machine started:\n  ruki-station workspace request --remote <that remote> --root <folder>\n")
 	switch {
 	case len(taken) > 0:
