@@ -316,7 +316,8 @@ func TestAnIDMustNameOneVersion(t *testing.T) {
 	t.Parallel()
 	laptop, _ := workspaceStations(t)
 	laptop.put(t, "one.md", "only\n")
-	for i := range 24 {
+	// Ids are hex: of 17 versions, two begin with the same character.
+	for i := range 17 {
 		laptop.put(t, "a.md", fmt.Sprintf("version %d\n", i))
 		laptop.cycle(t)
 	}
@@ -334,7 +335,7 @@ func TestAnIDMustNameOneVersion(t *testing.T) {
 		seen[v.ID[:1]] = true
 	}
 	if shared == "" {
-		t.Skip("no two of 24 versions share a first character")
+		t.Fatal("no two of 17 versions share a first character")
 	}
 	if _, err := Restore(ctx, laptop.Machine, p, "a.md", shared); !errors.Is(err, ErrRestore) || !strings.Contains(err.Error(), "names") {
 		t.Errorf("a prefix of two versions: %v", err)
