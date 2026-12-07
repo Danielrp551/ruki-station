@@ -225,7 +225,12 @@ func plural(n int, one, many string) string {
 // through let through any later wave as large, unsaid; a stop while the
 // merges were published lost it, and a cycle cut at its deadline spent it on
 // part of the wave.
-func (c *wrun) capCopies(groups [][]Version, done []mergeDone) ([][]Version, []mergeDone) {
+//
+// whole says the merge phase looked at every path to merge: one cut before
+// it did keeps what an earlier cycle said, which it cannot have judged
+// (found by the independent review of step 12a: a stop before the first
+// merge said none, and the let a person ran let nothing).
+func (c *wrun) capCopies(groups [][]Version, done []mergeDone, whole bool) ([][]Version, []mergeDone) {
 	s := c.s
 	most := c.p.MaxNewCopies
 	if most <= 0 {
@@ -245,7 +250,9 @@ func (c *wrun) capCopies(groups [][]Version, done []mergeDone) ([][]Version, []m
 		c.r.Notes = append(c.r.Notes, plural(letting, "conflict copy", "conflict copies")+" held back before let through")
 	}
 	if total <= most {
-		s.state.CopiesSaid = nil
+		if whole {
+			s.state.CopiesSaid = nil
+		}
 		return groups, done
 	}
 	var keptGroups [][]Version

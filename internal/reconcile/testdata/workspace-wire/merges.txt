@@ -1,0 +1,35 @@
+== notes/plan.md
+delete false lines false conflicts 0
+keep 4dd66f4f53db277353d88a1b3fb6fb46ab10ed7bbec9f8b695e67516e8d820ff
+copy notes/plan.conflict-c015c822.md c015c822be0875918762bdf0b28ffc64f41134a9d4de07adf6955df5dd8e2cbd
+== notes/plan.md
+delete false lines true conflicts 0
+keep "one\nTWO\nthree\nFOUR\nfive\n"
+== notes/plan.md
+delete false lines true conflicts 1
+keep "a\n<<<<<<< content 3924436b\nB there\n||||||| content 18bb5048\nb\n=======\nB here\n>>>>>>> content 3b591830\nc\n"
+== tools/run.sh
+delete false lines false conflicts 0
+keep 08d8c63fa65c6b73b273e055774d81085e6f704e812685e9a605bc76e450fe1f
+copy tools/run.conflict-d79b9df4.sh d79b9df4bd855add64b14fc155dfd07916d1bcdccacb4d84c393e7e0b5a50da8
+== app/settings.json
+delete false lines true conflicts 0
+keep "{\n  \"a\": 10,\n  \"b\": 2,\n  \"c\": 30\n}\n"
+== data/rows.csv
+delete false lines true conflicts 0
+keep "id,name\n1,A\n2,b\n3,C\n"
+== app/config.ini
+delete false lines false conflicts 0
+keep 18fa8f98800a13b0ba472e56c6d898c2f124ec4372633881e7025be5f245a796
+copy app/config.conflict-c7249fa0.ini c7249fa01f680227aa48f59e6e6b6dcc11ba125457f922c7024725294ca067f8
+== .rukiignore
+delete false lines true conflicts 0
+keep "*.tmp\nbuild/\n*.log\ndist/\n"
+== images/logo.png
+delete false lines false conflicts 0
+keep 5e45bd5764378969ac15bf933a7f012a77623af0c2e43b824ba0375151ca16ac
+copy images/logo.conflict-8be9fab4.png 8be9fab44f60db364786b1be502c9e75996caa54d2f785a2e3f34463c6b0e950
+== notes/new.md
+delete false lines false conflicts 0
+keep 839f2e2ada51f8bdc6adfb07ae15087bb3cde43b5e9f02b7fb0dd111227b5bdb
+copy notes/new.conflict-e7c64d5c.md e7c64d5c11bc5905906fa6d8940d284d6891a16cbe345d14d392203c9eef4868

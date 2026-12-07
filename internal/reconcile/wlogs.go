@@ -10,7 +10,9 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"regexp"
 	"slices"
+	"time"
 
 	"github.com/Danielrp551/ruki-station/internal/atomicfile"
 	"github.com/Danielrp551/ruki-station/internal/ledger"
@@ -34,8 +36,13 @@ const (
 
 // workspaceBodyFormat is the format of a workspace change record's body. A
 // body of another is refused, never read in part: a field a later version
-// adds (a detach, step 9) read as nothing would be a deletion.
-const workspaceBodyFormat = 1
+// adds (a detach, step 9) read as nothing would be a deletion. Format 2 adds
+// the time the sender published it and the release it ran (design, step 12,
+// R12); a body of format 1 is still read.
+const workspaceBodyFormat = 2
+
+// releaseName is what a release is named by: a version, a commit, "dev".
+var releaseName = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$`)
 
 // maxZone is the highest zone a Mark of the Web names (internal/workspace).
 const maxZone = 4
@@ -44,8 +51,13 @@ const maxZone = 4
 // sealed: its format, the cycle of the machine that made it, which a
 // receiver's caps count by (step 9), and the versions.
 type workspaceBody struct {
-	Format   int       `json:"format"`
-	Cycle    uint64    `json:"cycle"`
+	Format int    `json:"format"`
+	Cycle  uint64 `json:"cycle"`
+	// Time is when its sender published it, in Unix seconds, and Release
+	// the program's version it ran: what a later prune, and a person
+	// looking for which release sent what, read (format 2).
+	Time     int64     `json:"time,omitempty"`
+	Release  string    `json:"release,omitempty"`
 	Versions []Version `json:"versions"`
 }
 
@@ -76,10 +88,16 @@ func decodeWorkspaceBody(plain []byte) (workspaceBody, error) {
 		return b, errors.New("its body holds more than one value")
 	}
 	switch {
-	case b.Format != workspaceBodyFormat:
+	case b.Format != 1 && b.Format != workspaceBodyFormat:
 		return b, fmt.Errorf("its body is of no format (%d)", b.Format)
 	case b.Cycle == 0:
 		return b, errors.New("its body names no cycle")
+	case b.Format == 1 && (b.Time != 0 || b.Release != ""):
+		return b, errors.New("its body of format 1 holds a time or a release")
+	case b.Format >= 2 && b.Time <= 0:
+		return b, errors.New("its body names no time")
+	case b.Format >= 2 && !releaseName.MatchString(b.Release):
+		return b, fmt.Errorf("its body names no release (%q)", b.Release)
 	}
 	for _, v := range b.Versions {
 		if err := checkWorkspaceVersion(v); err != nil {
@@ -160,7 +178,7 @@ func (s *session) publish(ctx context.Context, groups [][]Version, cycle uint64,
 		var versions []Version
 		for {
 			versions = slices.Concat(groups[:n]...)
-			body, err := json.Marshal(workspaceBody{Format: workspaceBodyFormat, Cycle: cycle, Versions: versions})
+			body, err := json.Marshal(workspaceBody{Format: workspaceBodyFormat, Cycle: cycle, Time: time.Now().Unix(), Release: s.workspaceRelease(), Versions: versions})
 			if err != nil {
 				return fmt.Errorf("reconcile: %w", err)
 			}

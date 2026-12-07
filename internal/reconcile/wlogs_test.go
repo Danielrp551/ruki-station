@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Danielrp551/ruki-station/internal/ledger"
 	"github.com/Danielrp551/ruki-station/internal/remote"
@@ -165,7 +166,11 @@ func TestAWorkspaceBodyIsReadStrictly(t *testing.T) {
 	}{
 		{"a field not known", `{"format":1,"cycle":1,"versions":[],"detach":true}`, false},
 		{"a version's field not known", `{"format":1,"cycle":1,"versions":[{"path":"a","detached":true}]}`, false},
-		{"a newer format", `{"format":2,"cycle":1,"versions":[]}`, true},
+		{"a newer format", `{"format":3,"cycle":1,"versions":[]}`, true},
+		{"format 2 with no time", `{"format":2,"cycle":1,"release":"v1","versions":[]}`, false},
+		{"format 2 with no release", `{"format":2,"cycle":1,"time":5,"versions":[]}`, false},
+		{"format 2 with a release of a space", `{"format":2,"cycle":1,"time":5,"release":"v 1","versions":[]}`, false},
+		{"format 1 with a time", `{"format":1,"cycle":1,"time":5,"versions":[]}`, false},
 		{"no format", `{"cycle":1,"versions":[` + v + `]}`, false},
 		{"no cycle", `{"format":1,"versions":[` + v + `]}`, false},
 		{"two values", `{"format":1,"cycle":1,"versions":[]} {}`, false},
@@ -178,6 +183,10 @@ func TestAWorkspaceBodyIsReadStrictly(t *testing.T) {
 	if b, err := decodeWorkspaceBody([]byte(`{"format":1,"cycle":7,"versions":[` + v + `]}`)); err != nil ||
 		b.Cycle != 7 || len(b.Versions) != 1 || b.Versions[0].Zone != 3 {
 		t.Fatalf("a whole body = %+v, %v", b, err)
+	}
+	if b, err := decodeWorkspaceBody([]byte(`{"format":2,"cycle":7,"time":1765000000,"release":"10cde48","versions":[` + v + `]}`)); err != nil ||
+		b.Time != 1765000000 || b.Release != "10cde48" || len(b.Versions) != 1 {
+		t.Fatalf("a whole body of format 2 = %+v, %v", b, err)
 	}
 	for _, c := range cases {
 		_, err := decodeWorkspaceBody([]byte(c.body))
@@ -193,7 +202,7 @@ func TestAWorkspaceBodyIsReadStrictly(t *testing.T) {
 		reason error
 		newer  bool
 	}{
-		{`{"format":2,"cycle":1,"versions":[]}`, errNewerBody, true},
+		{`{"format":3,"cycle":1,"versions":[]}`, errNewerBody, true},
 		{`{"format":1,"cycle":1,"versions":[],"detach":true}`, ErrTampered, false},
 	} {
 		laptop, pc, _ := workspacePair(t)
@@ -615,8 +624,12 @@ func TestAWorkspaceBodyCarriesItsCycle(t *testing.T) {
 	if err := json.Unmarshal(plain, &body); err != nil {
 		t.Fatal(err)
 	}
-	if string(body["format"]) != "1" || string(body["cycle"]) != "42" {
-		t.Errorf("the body holds format %s and cycle %s", body["format"], body["cycle"])
+	// Format 2: when it was published and by which release (design, step
+	// 12, R12).
+	var at int64
+	if err := json.Unmarshal(body["time"], &at); err != nil || time.Since(time.Unix(at, 0)).Abs() > time.Hour ||
+		string(body["format"]) != "2" || string(body["cycle"]) != "42" || string(body["release"]) != `"dev"` {
+		t.Errorf("the body holds format %s, cycle %s, time %s, release %s", body["format"], body["cycle"], body["time"], body["release"])
 	}
 }
 

@@ -260,6 +260,9 @@ type session struct {
 	// by tests; maxVersions, the most versions a workspace change record
 	// holds.
 	maxRecord, maxVersions int
+	// release is the program's version a workspace cycle sends with its
+	// changes (design, step 12, R12); "" is "dev".
+	release string
 	// store is the workspace class's state on disk; nil for memory, whose
 	// state is state.json.
 	store *store
@@ -834,4 +837,12 @@ func eachEnrollment(ctx context.Context, r remote.Remote, machine string, limit 
 		}
 	}
 	return nil
+}
+
+// workspaceRelease is the program's version the session's changes carry.
+func (s *session) workspaceRelease() string {
+	if s.release == "" {
+		return "dev"
+	}
+	return s.release
 }

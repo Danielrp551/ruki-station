@@ -147,7 +147,7 @@ func TestMachinesThatPublishOneVersionAgreeOnItsZoneAndTime(t *testing.T) {
 		if _, err := mv.s.graph.Add(mv.v); err != nil {
 			t.Fatal(err)
 		}
-		body, err := json.Marshal(workspaceBody{Format: workspaceBodyFormat, Cycle: 1, Versions: []Version{mv.v}})
+		body, err := json.Marshal(workspaceBody{Format: 1, Cycle: 1, Versions: []Version{mv.v}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -234,7 +234,7 @@ func TestMemoryKeepsNoWorkspaceFieldInItsState(t *testing.T) {
 		t.Fatal(err)
 	}
 	me := laptop.Identity.Machine
-	body, err := json.Marshal(workspaceBody{Format: workspaceBodyFormat, Cycle: 1, Versions: []Version{{Path: notesPath, Content: "c1", Blob: "blobs/" + me + "/c1", Size: 5}}})
+	body, err := json.Marshal(workspaceBody{Format: 1, Cycle: 1, Versions: []Version{{Path: notesPath, Content: "c1", Blob: "blobs/" + me + "/c1", Size: 5}}})
 	if err != nil {
 		t.Fatal(err)
 	}

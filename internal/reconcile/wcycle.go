@@ -1,6 +1,7 @@
 package reconcile
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -17,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Danielrp551/ruki-station/internal/atomicfile"
@@ -93,9 +95,24 @@ type WorkspacePolicy struct {
 	// LetCopies lets through, from this cycle, as many conflict copies as
 	// an earlier cycle said it held back.
 	LetCopies bool
+	// StopFile, when set, is where a person's command asks this cycle to
+	// stop (wstop.go): it is read once a second, and the cycle stops at its
+	// next check as at its deadline. Scheduled says the cycle is a scheduled
+	// one, which does not start while such a request holds (design, step 12,
+	// revision R6).
+	StopFile  string
+	Scheduled bool
+	// Release is this program's version, which each change record carries
+	// (design, step 12, R12); "" is "dev".
+	Release string
 	// versions, when set, is the most versions a record and a batch hold:
-	// lowered by tests to make many of a few files.
-	versions int
+	// lowered by tests to make many of a few files; batchBytes, the most
+	// bytes of new contents a batch stores.
+	versions   int
+	batchBytes int64
+	// stopPoll, when set, is how often the stop request is read, in place
+	// of once a second: a test's way to see it at once.
+	stopPoll time.Duration
 	// scanBy, when set, is when the scan stops reading, from the cycle's
 	// start, in place of six tenths of Deadline: a test's way to cut a scan
 	// without the cycle running late.
@@ -110,9 +127,24 @@ func (p WorkspacePolicy) check() error {
 		return errors.New("reconcile: the policy keeps no file of any size")
 	case p.Deadline < 0:
 		return errors.New("reconcile: the policy's deadline is past before it starts")
+	case !releaseName.MatchString(p.release()):
+		return fmt.Errorf("reconcile: %q names no release", p.Release)
 	}
 	return nil
 }
+
+// release is the program's version the policy names.
+func (p WorkspacePolicy) release() string {
+	if p.Release == "" {
+		return "dev"
+	}
+	return p.Release
+}
+
+// batchBytes is the most bytes of new contents one batch stores (design,
+// step 12, R5): with its 4,000 versions alone, one batch of a first
+// synchronization put for longer than the cycle may run.
+const batchBytes = 512 << 20
 
 // WorkspaceReport is what a workspace cycle did.
 type WorkspaceReport struct {
@@ -224,6 +256,17 @@ type wrun struct {
 	// mark is the root's marker as the cycle last read or wrote it
 	// (rootmark.go).
 	mark rootMark
+	// stop is set once a person's command asks the cycle to stop
+	// (wstop.go). whole is set when the scan was cut by no deadline nor
+	// stop, and could tell every path the group knows; settle, when local()
+	// then left nothing unsent; storeFailed, when a content of this
+	// machine's could not be stored. A first synchronization ends only with
+	// whole and settle set and everything local() made published (design,
+	// step 12, R1).
+	stop        atomic.Bool
+	whole       bool
+	settle      bool
+	storeFailed bool
 	// groups are the versions made here, those that go together in one
 	// group; files, the file each made content is read from.
 	groups [][]Version
@@ -241,6 +284,17 @@ func workspaceCycle(ctx context.Context, m Machine, p WorkspacePolicy, crash fun
 	if m.Class != ledger.Workspace {
 		return WorkspaceReport{}, fmt.Errorf("reconcile: this cycle synchronizes workspaces, not the %s", className(m.Class))
 	}
+	// A scheduled cycle gives way to a person's command waiting for the
+	// lock (design, step 12, R6): a command stopped hard leaves its request,
+	// which lapses.
+	if asked, _ := StopAsked(p.StopFile, time.Now()); asked && p.Scheduled {
+		if r, err := readStop(p.StopFile); err == nil {
+			at := time.Unix(r.At, 0)
+			return WorkspaceReport{}, fmt.Errorf("%w (asked at %s; a request no command withdraws lapses at %s)", ErrStopAsked,
+				at.Format(time.TimeOnly), at.Add(StopWait).Format(time.TimeOnly))
+		}
+		return WorkspaceReport{}, ErrStopAsked
+	}
 	s, err := open(m)
 	if err != nil {
 		return WorkspaceReport{}, err
@@ -249,6 +303,7 @@ func workspaceCycle(ctx context.Context, m Machine, p WorkspacePolicy, crash fun
 	if p.versions > 0 {
 		s.maxVersions = p.versions
 	}
+	s.release = p.release()
 	c := &wrun{s: s, p: p, crash: crash, start: time.Now(), disk: map[string]workspace.File{}, gone: map[string]bool{},
 		frozen: map[string]string{}, hold: map[string]string{}, files: map[string]workspace.File{},
 		held: map[string]string{}, quiet: map[string]bool{}, waiting: map[string]bool{},
@@ -258,6 +313,21 @@ func workspaceCycle(ctx context.Context, m Machine, p WorkspacePolicy, crash fun
 	defer c.dropMerged()
 	if crash == nil {
 		c.crash = func(string) error { return nil }
+	}
+	if p.StopFile != "" {
+		// Read once before the cycle starts, so one asked to stop before it
+		// began stops at its first check; then once a second. A request
+		// passed by is said.
+		asked, stale := StopAsked(p.StopFile, time.Now())
+		if asked {
+			c.stop.Store(true)
+		}
+		if stale != "" {
+			c.r.Notes = append(c.r.Notes, stale)
+		}
+		watching := make(chan struct{})
+		defer close(watching)
+		go c.watchStop(p.StopFile, cmp.Or(p.stopPoll, time.Second), watching)
 	}
 	err = c.run(ctx)
 	if errors.Is(err, errCut) {
@@ -386,6 +456,13 @@ func (c *wrun) run(ctx context.Context) error {
 	if err := c.publish(ctx); err != nil {
 		return err
 	}
+	// A first synchronization ends once a whole scan left nothing unsent,
+	// and what it made is published: found by the independent review of
+	// step 12a, ended before its publish was cut, the next cycle took a
+	// file made again for the version the group had deleted, and removed it.
+	if c.settle && !c.storeFailed {
+		s.state.Settling = false
+	}
 	// What two machines changed apart, merged (wmergecycle.go).
 	if err := c.mergeAll(ctx); err != nil {
 		return err
@@ -414,9 +491,10 @@ func (c *wrun) run(ctx context.Context) error {
 	return s.save()
 }
 
-// late tells whether the cycle is past its deadline.
+// late tells whether the cycle is past its deadline, or asked to stop: it
+// is read from the writers' goroutines too.
 func (c *wrun) late() bool {
-	return c.p.Deadline > 0 && time.Since(c.start) > c.p.Deadline
+	return c.stop.Load() || c.p.Deadline > 0 && time.Since(c.start) > c.p.Deadline
 }
 
 // freeze leaves path as it is this cycle, saying why.
@@ -443,7 +521,7 @@ func (c *wrun) scan(ctx context.Context) error {
 			last.Files = append(last.Files, workspace.File{Path: path})
 		}
 	}
-	scanner := workspace.Scanner{Root: c.p.Root, Rules: c.rules, MaxSize: c.p.BlobLimit, Deep: c.p.Deep}
+	scanner := workspace.Scanner{Root: c.p.Root, Rules: c.rules, MaxSize: c.p.BlobLimit, Deep: c.p.Deep, Stop: c.stop.Load}
 	switch {
 	case c.p.scanBy != 0:
 		scanner.Until = c.start.Add(c.p.scanBy)
@@ -456,7 +534,11 @@ func (c *wrun) scan(ctx context.Context) error {
 	}
 	if scan.Cut {
 		c.r.Cut = true
-		c.r.Notes = append(c.r.Notes, "the scan ran out of time: what it did not read is read next cycle")
+		why := "the scan ran out of time"
+		if c.stop.Load() {
+			why = "the scan was asked to stop"
+		}
+		c.r.Notes = append(c.r.Notes, why+": what it did not read is read next cycle")
 	}
 	for _, n := range scan.Problems {
 		c.r.Notes = append(c.r.Notes, n.Path+": "+n.Problem)
@@ -539,6 +621,18 @@ func (c *wrun) scan(ctx context.Context) error {
 		unknownSorted = append(unknownSorted, f)
 	}
 	slices.Sort(unknownSorted)
+	// Whole when the scan was not cut and told every path the group knows:
+	// what it could not tell elsewhere (a link, a junction, a folder it may
+	// not list) is no file of the group's. Found by the independent review
+	// of step 12a: every Unknown counted, the 22 links and junctions of the
+	// real root kept every first synchronization from ending.
+	c.whole = !scan.Cut
+	for _, path := range c.paths {
+		if within(path, unknown) {
+			c.whole = false
+			break
+		}
+	}
 	prev := s.store.lastHolds()
 	holds := map[string]hold{}
 	for _, h := range scan.Held {
@@ -894,10 +988,12 @@ func (c *wrun) local() error {
 	// A first synchronization ends once nothing it made waits: found by the
 	// independent review of step 11a, a file made again there, held by the
 	// caps, was taken the next cycle for the deleted version it held, and
-	// removed.
-	if len(c.r.NotSent) == 0 {
-		s.state.Settling = false
-	}
+	// removed. And only once a scan read the whole root: found by the
+	// independent review of step 12's design, a first scan cut at its
+	// deadline ended it, and from the next cycle a stale copy went up as a
+	// conflict and a file made again was removed. It ends once what this
+	// cycle made is published (run).
+	c.settle = len(c.r.NotSent) == 0 && c.whole
 	return nil
 }
 
@@ -1020,20 +1116,27 @@ func (c *wrun) publish(ctx context.Context) error {
 		s.state.Change++
 		s.state.Publishing = true
 	}
+	limit := cmp.Or(c.p.batchBytes, batchBytes)
 	for len(c.groups) > 0 {
 		// The merges a cycle made before its deadline are published past it
-		// (wmergecycle.go, mergeAll).
-		if c.late() && !c.merging {
+		// (wmergecycle.go, mergeAll); not past a person's stop.
+		if c.late() && (!c.merging || c.stop.Load()) {
 			return errCut
 		}
 		n, count := 0, 0
-		for n < len(c.groups) && (n == 0 || count+len(c.groups[n]) <= s.maxVersions) {
+		var size int64
+		for n < len(c.groups) {
+			more := groupBytes(c.groups[n], blobs)
+			if n > 0 && (count+len(c.groups[n]) > s.maxVersions || size+more > limit) {
+				break
+			}
 			count += len(c.groups[n])
+			size += more
 			n++
 		}
 		batch := c.groups[:n]
 		c.groups = c.groups[n:]
-		failed, err := c.storeAll(ctx, batch, blobs)
+		failed, untried, err := c.storeAll(ctx, batch, blobs)
 		if err != nil {
 			return err
 		}
@@ -1044,8 +1147,17 @@ func (c *wrun) publish(ctx context.Context) error {
 				if v.Content == "" {
 					continue
 				}
+				// A content not stored before the cycle's time ran out: its
+				// group goes next cycle, whole (design, step 12, R5).
+				if untried[v.Content] {
+					ok = false
+					break
+				}
 				if why, bad := failed[v.Content]; bad {
 					c.freeze(v.Path, why)
+					// A merge's too: the first synchronization's end is decided
+					// before the merges (run).
+					c.storeFailed = true
 					ok = false
 					break
 				}
@@ -1080,6 +1192,8 @@ func (c *wrun) publish(ctx context.Context) error {
 		if err := c.crash("record"); err != nil {
 			return err
 		}
+		// What was not tried goes next cycle: the loop's first check ends
+		// this one.
 		if err := s.store.commit(); err != nil {
 			return err
 		}
@@ -1088,15 +1202,28 @@ func (c *wrun) publish(ctx context.Context) error {
 	return nil
 }
 
+// groupBytes is how many bytes of contents no blob holds yet group stores.
+func groupBytes(group []Version, blobs map[string]string) int64 {
+	var n int64
+	for _, v := range group {
+		if _, known := blobs[v.Content]; v.Content != "" && !known {
+			n += v.Size
+		}
+	}
+	return n
+}
+
 // puts is how many contents a cycle seals and puts at once (design, item
 // 9): one at a time, the laptop put 2,000 small files in 30 s.
 const puts = 8
 
 // storeAll stores, puts at once, the contents of batch that no blob of
 // this group holds yet, each once, and keeps their names in blobs; it
-// returns why each content it could not store was not, and stops at an
-// error that stops the cycle.
-func (c *wrun) storeAll(ctx context.Context, batch [][]Version, blobs map[string]string) (map[string]string, error) {
+// returns why each content it could not store was not, the contents it did
+// not try because the cycle's time ran out or a person asked it to stop
+// (merges go past the deadline, not past a stop: design, step 12, R5), and
+// stops at an error that stops the cycle.
+func (c *wrun) storeAll(ctx context.Context, batch [][]Version, blobs map[string]string) (map[string]string, map[string]bool, error) {
 	var todo []string
 	for _, group := range batch {
 		for _, v := range group {
@@ -1114,8 +1241,16 @@ func (c *wrun) storeAll(ctx context.Context, batch [][]Version, blobs map[string
 	defer stop()
 	slots := make(chan struct{}, puts)
 	var wg sync.WaitGroup
+	untried := map[string]bool{}
 	for i, content := range todo {
 		slots <- struct{}{}
+		if c.late() && (!c.merging || c.stop.Load()) {
+			<-slots
+			for _, rest := range todo[i:] {
+				untried[rest] = true
+			}
+			break
+		}
 		wg.Go(func() {
 			defer func() { <-slots }()
 			var blob string
@@ -1138,6 +1273,8 @@ func (c *wrun) storeAll(ctx context.Context, batch [][]Version, blobs map[string
 	var stopped error
 	for _, r := range results {
 		switch {
+		case r.content == "":
+			// Not tried.
 		case r.err == nil:
 			blobs[r.content] = r.blob
 		case errors.Is(r.err, ledger.ErrChangedWhileRead) || errors.Is(r.err, fs.ErrNotExist):
@@ -1159,9 +1296,9 @@ func (c *wrun) storeAll(ctx context.Context, batch [][]Version, blobs map[string
 		}
 	}
 	if stopped != nil {
-		return nil, stopped
+		return nil, nil, stopped
 	}
-	return failed, nil
+	return failed, untried, nil
 }
 
 // pathOnlyStore tells whether err, storing a content, stops only that

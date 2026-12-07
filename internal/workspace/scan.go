@@ -91,6 +91,9 @@ type Scanner struct {
 	// (design, finding 5) keeps what its scan read, and reads the rest
 	// next time. The root is always listed.
 	Until time.Time
+	// Stop, when set, tells the scan to stop reading as at its Until: a
+	// person's command asked the cycle to stop (design, step 12, R6).
+	Stop func() bool
 }
 
 // racy is how long before a scan a file's time must be for the scan's hash
@@ -210,7 +213,8 @@ func readHead(path string, n int64) ([]byte, error) {
 
 // late tells whether the scan is past its Until, and notes it cut.
 func (w *walk) late() bool {
-	if w.until.IsZero() || time.Now().Before(w.until) {
+	stopped := w.s.Stop != nil && w.s.Stop()
+	if !stopped && (w.until.IsZero() || time.Now().Before(w.until)) {
 		return false
 	}
 	w.out.Cut = true

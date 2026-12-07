@@ -85,7 +85,7 @@ func (c *wrun) mergeAll(ctx context.Context) error {
 	}
 	// The cap per cycle, and what it decided saved before anything is
 	// published on it (wcopies.go).
-	groups, done = c.capCopies(groups, done)
+	groups, done = c.capCopies(groups, done, !cut)
 	if s.guarded() != guarded {
 		if err := s.save(); err != nil {
 			return err
@@ -100,10 +100,14 @@ func (c *wrun) mergeAll(ctx context.Context) error {
 		c.groups, c.merging = groups, true
 		err := c.publish(ctx)
 		c.merging = false
+		// The merges published before a stop are said: found by the
+		// independent review of step 12a, they were not.
+		if err == nil || errors.Is(err, errCut) {
+			c.tell(done)
+		}
 		if err != nil {
 			return err
 		}
-		c.tell(done)
 	}
 	if cut {
 		return errCut

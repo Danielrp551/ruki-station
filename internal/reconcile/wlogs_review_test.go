@@ -92,7 +92,7 @@ func changeOf(t *testing.T, c ledger.Class, v Version) []byte {
 	t.Helper()
 	var body any = changeBody{Versions: []Version{v}}
 	if c == ledger.Workspace {
-		body = workspaceBody{Format: workspaceBodyFormat, Cycle: 1, Versions: []Version{v}}
+		body = workspaceBody{Format: 1, Cycle: 1, Versions: []Version{v}}
 	}
 	b, err := json.Marshal(body)
 	if err != nil {
@@ -190,9 +190,9 @@ func TestAReadingStoppedShortKeepsNothingAMachineTakenAwayWrote(t *testing.T) {
 func TestANewerBodyThatAddsAFieldIsReadAsNewer(t *testing.T) {
 	t.Parallel()
 	for _, body := range []string{
-		`{"format":2,"cycle":1,"versions":[],"detach":["a"]}`,
-		`{"format":2,"cycle":1,"versions":[{"path":"a","content":"c","blob":"b","mode":7}]}`,
-		`{"detach":["a"],"format":2,"cycle":1,"versions":[]}`,
+		`{"format":3,"cycle":1,"versions":[],"detach":["a"]}`,
+		`{"format":3,"cycle":1,"versions":[{"path":"a","content":"c","blob":"b","mode":7}]}`,
+		`{"detach":["a"],"format":3,"cycle":1,"versions":[]}`,
 	} {
 		if _, err := decodeWorkspaceBody([]byte(body)); !errors.Is(err, errNewerBody) {
 			t.Errorf("%s = %v, want errNewerBody", body, err)
@@ -208,7 +208,7 @@ func TestANewerBodyThatAddsAFieldIsReadAsNewer(t *testing.T) {
 	if err := s.readLogs(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.append(ctx, ledger.Change, []byte(`{"format":2,"cycle":1,"versions":[],"detach":["a.md"]}`)); err != nil {
+	if err := s.append(ctx, ledger.Change, []byte(`{"format":3,"cycle":1,"versions":[],"detach":["a.md"]}`)); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.save(); err != nil {

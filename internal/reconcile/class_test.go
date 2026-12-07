@@ -125,7 +125,7 @@ func TestALogOfAnotherClassIsNotTakenIn(t *testing.T) {
 			me := laptop.Identity.Machine
 			pos, epoch, key := s.state.Logs[me], s.state.Epoch, s.key
 			s.close()
-			body, err := json.Marshal(workspaceBody{Format: workspaceBodyFormat, Cycle: 1, Versions: []Version{{Path: "planted", Content: "c", Blob: "blobs/" + me + "/c"}}})
+			body, err := json.Marshal(workspaceBody{Format: 1, Cycle: 1, Versions: []Version{{Path: "planted", Content: "c", Blob: "blobs/" + me + "/c"}}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -206,7 +206,7 @@ func TestAWorkspaceChangeIsReadByTheOtherMachine(t *testing.T) {
 	if err := ls.readLogs(ctx); err != nil {
 		t.Fatal(err)
 	}
-	body, err := json.Marshal(workspaceBody{Format: workspaceBodyFormat, Cycle: 1, Versions: []Version{v}})
+	body, err := json.Marshal(workspaceBody{Format: 1, Cycle: 1, Versions: []Version{v}})
 	if err != nil {
 		t.Fatal(err)
 	}

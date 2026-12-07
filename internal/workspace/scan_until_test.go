@@ -66,3 +66,34 @@ func TestAScanPastItsTimeLeavesTheRestUnknown(t *testing.T) {
 		t.Errorf("a scan within its Until: cut %v, gone %q, read %q, unknown %q", all.Cut, all.Gone, all.Read, all.Unknown)
 	}
 }
+
+// A scan told to stop stops as at its Until: what it had not listed or read
+// is Unknown, never gone; told nothing, it reads all.
+func TestAScanToldToStopLeavesTheRestUnknown(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	old := time.Now().Add(-time.Hour)
+	for _, p := range []string{"a.md", "d1/x.md"} {
+		full := put(t, root, p, p+"\n")
+		if err := os.Chtimes(full, time.Time{}, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := Scanner{Root: root, MaxSize: 1 << 20, Stop: func() bool { return false }}
+	last, err := s.Scan(t.Context(), Scan{})
+	if err != nil || last.Cut || len(last.Files) != 2 {
+		t.Fatalf("a scan told nothing: %+v, %v", last, err)
+	}
+	if err := os.Remove(filepath.Join(root, "d1", "x.md")); err != nil {
+		t.Fatal(err)
+	}
+	put(t, root, "b.md", "new\n")
+	s.Stop = func() bool { return true }
+	got, err := s.Scan(t.Context(), last)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Cut || !slices.Equal(got.Unknown, []string{"b.md", "d1/"}) || len(got.Gone) != 0 || len(got.Read) != 0 {
+		t.Errorf("a scan told to stop: cut %v, unknown %q, gone %q, read %q", got.Cut, got.Unknown, got.Gone, got.Read)
+	}
+}

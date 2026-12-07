@@ -1057,7 +1057,7 @@ func TestAWorkspaceSessionSavesThroughItsStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	v := Version{Path: "a/b", Content: "c", Blob: "blobs/x/y", Size: 5, Zone: 3, Time: 9}
-	body, err := json.Marshal(workspaceBody{Format: workspaceBodyFormat, Cycle: 1, Versions: []Version{v}})
+	body, err := json.Marshal(workspaceBody{Format: 1, Cycle: 1, Versions: []Version{v}})
 	if err != nil {
 		t.Fatal(err)
 	}
