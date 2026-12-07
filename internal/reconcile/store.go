@@ -198,6 +198,9 @@ type store struct {
 	// which go on until published; said, those the last cycle held back
 	// past the sender's caps (wsend.go). By identity, not counts.
 	going, said map[string]sendEntry
+	// approved, the versions a person approved in a preview, which go out of
+	// the sender's caps until sent or changed (wpreview.go).
+	approved map[string]sendEntry
 	// rewrites are the paths changed here lately, as the wait for files
 	// rewritten often counts them (wrewrite.go).
 	rewrites map[string]rewrite
@@ -212,8 +215,9 @@ type sendEntry struct {
 
 // The sets of sendEntry the store keeps.
 const (
-	sendGoing byte = 1
-	sendSaid  byte = 2
+	sendGoing    byte = 1
+	sendSaid     byte = 2
+	sendApproved byte = 3
 )
 
 func newStore(path string) *store {
@@ -223,7 +227,7 @@ func newStore(path string) *store {
 		files: map[string]workspace.File{}, blobs: map[string]string{},
 		held: map[string]hold{}, rules: map[string][]byte{},
 		origins: map[string]origin{}, noted: map[string]origin{},
-		done: map[string]tally{}, going: map[string]sendEntry{}, said: map[string]sendEntry{},
+		done: map[string]tally{}, going: map[string]sendEntry{}, said: map[string]sendEntry{}, approved: map[string]sendEntry{},
 		rewrites: map[string]rewrite{},
 	}
 }
@@ -235,14 +239,19 @@ func sendSetOf(n int64) (byte, bool) {
 		return sendGoing, true
 	case int64(sendSaid):
 		return sendSaid, true
+	case int64(sendApproved):
+		return sendApproved, true
 	}
 	return 0, false
 }
 
 // sendSet returns the store's set named by set.
 func (s *store) sendSet(set byte) map[string]sendEntry {
-	if set == sendSaid {
+	switch set {
+	case sendSaid:
 		return s.said
+	case sendApproved:
+		return s.approved
 	}
 	return s.going
 }
@@ -685,7 +694,7 @@ func (s *store) apply(p []byte) error {
 			}
 			set, ok := sendSetOf(n)
 			if !ok {
-				return fmt.Errorf("a set of the sender's caps, %d, that this program does not know", n)
+				return fmt.Errorf("a set of the sender's caps, %d, that this program does not know: a newer version of it wrote this machine's state; update it", n)
 			}
 			m := s.sendSet(set)
 			if old, ok := m[path]; ok {
@@ -1001,7 +1010,7 @@ func (s *store) writeAll(out io.Writer) error {
 	for _, key := range slices.Sorted(maps.Keys(s.done)) {
 		w.counted(key, s.done[key])
 	}
-	for _, set := range []byte{sendGoing, sendSaid} {
+	for _, set := range []byte{sendGoing, sendSaid, sendApproved} {
 		m := s.sendSet(set)
 		for _, path := range slices.Sorted(maps.Keys(m)) {
 			w.send(set, path, m[path])
@@ -1078,6 +1087,23 @@ func (s *store) keepSend(going, said map[string]sendEntry) error {
 			if _, ok := now[path]; !ok {
 				w.unsend(set, path)
 			}
+		}
+	}
+	return s.append(&w)
+}
+
+// keepApproved makes the store's set of what an approval admits m: an
+// entry for each path that changed (design, step 12, R8).
+func (s *store) keepApproved(m map[string]sendEntry) error {
+	var w opWriter
+	for _, path := range slices.Sorted(maps.Keys(m)) {
+		if old, ok := s.approved[path]; !ok || old != m[path] {
+			w.send(sendApproved, path, m[path])
+		}
+	}
+	for _, path := range slices.Sorted(maps.Keys(s.approved)) {
+		if _, ok := m[path]; !ok {
+			w.unsend(sendApproved, path)
 		}
 	}
 	return s.append(&w)

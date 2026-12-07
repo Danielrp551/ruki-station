@@ -63,6 +63,11 @@ type state struct {
 	// version, a stale one (design, step 10, revision item 5); after, a
 	// person made it, and it is published (step 7).
 	Settling bool `json:"settling,omitempty"`
+	// Approved is the code of the last preview a person approved here, ""
+	// for none: a workspace machine never approved runs no cycle; and
+	// ApprovedAt when, in Unix nanoseconds (design, step 12, decision 5).
+	Approved   string `json:"approved,omitempty"`
+	ApprovedAt int64  `json:"approvedAt,omitempty"`
 	// Looks counts the cycles that looked at the root's files here (local):
 	// the wait for files rewritten often counts its streaks by it, so a
 	// cycle cut before it looked breaks none (design, step 11b).

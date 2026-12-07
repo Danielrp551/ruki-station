@@ -263,6 +263,9 @@ type session struct {
 	// release is the program's version a workspace cycle sends with its
 	// changes (design, step 12, R12); "" is "dev".
 	release string
+	// dry is set on a preview's session: it puts nothing on the remote
+	// (wpreview.go).
+	dry bool
 	// store is the workspace class's state on disk; nil for memory, whose
 	// state is state.json.
 	store *store

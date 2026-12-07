@@ -166,6 +166,12 @@ func (c *wrun) sendCaps() error {
 	}
 	counts := make([]sendCount, len(c.groups))
 	admittedBefore := make([]bool, len(c.groups))
+	// What a person approved in a preview goes as it is, out of the caps
+	// altogether: neither judged, nor counted against the other groups, the
+	// change or the day (design, step 12, R3). Found by the independent
+	// review of step 12's design: counted, a first synchronization approved
+	// whole held every other change made while it went.
+	approved := make([]bool, len(c.groups))
 	var total sendCount // what the change would hold: going and new
 	counted := map[string]bool{}
 	for i, g := range c.groups {
@@ -176,7 +182,9 @@ func (c *wrun) sendCaps() error {
 			}
 		}
 		counts[i] = s.countGroup(g, known, counted)
-		total.add(counts[i])
+		if approved[i] = s.approvedGroup(g); !approved[i] {
+			total.add(counts[i])
+		}
 	}
 	used := s.state.SendUsed
 	var dayBytes int64
@@ -213,6 +221,11 @@ func (c *wrun) sendCaps() error {
 	var keep [][]Version
 	var folders []string
 	for i, g := range c.groups {
+		if approved[i] {
+			keep = append(keep, g)
+			c.approvedSend[g[0].Path] = true
+			continue
+		}
 		if goes := !waits(i) && (admittedBefore[i] || !anyWaits || counts[i].deleted == 0); goes {
 			keep = append(keep, g)
 			c.sendCounts[g[0].Path] = counts[i]
@@ -302,6 +315,14 @@ func (c *wrun) countSent(groups [][]Version, known map[string]bool) {
 	s := c.s
 	var n sendCount
 	for _, g := range groups {
+		if c.approvedSend[g[0].Path] {
+			// Sent as approved: not counted, its contents known for the rest.
+			for _, v := range g {
+				known[v.Content] = true
+			}
+			c.r.Approved += len(g)
+			continue
+		}
 		cnt := c.sendCounts[g[0].Path]
 		cnt.newBytes = 0
 		for _, v := range g {

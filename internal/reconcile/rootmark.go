@@ -121,10 +121,18 @@ func (s *session) doubt(m rootMark, found bool, err error) string {
 func (c *wrun) checkRoot() error {
 	s := c.s
 	m, found, err := readRootMark(c.p.Root)
+	// A preview runs on a copy of the state, beside cycles that go on: a
+	// marker of this machine and group a cycle moved past the copy is the
+	// root as it is (found by the independent review of step 12b: it was
+	// taken for a root restored, or a state).
+	if c.preview && c.aheadOfCopy(m, found, err, s.state.Cycle) {
+		c.mark = m
+		return nil
+	}
 	if why := s.doubt(m, found, err); why != "" {
 		return fmt.Errorf("%w: %s: %s. Nothing was written or published. If it is this machine's root as it was, `ruki-station workspace mark` compares it with what this machine last saw there, and marks it", ErrRoot, c.p.Root, why)
 	}
-	if m.Cycle != s.state.Cycle {
+	if m.Cycle != s.state.Cycle && !c.preview {
 		m.Cycle = s.state.Cycle
 		if err := writeRootMark(c.p.Root, m); err != nil {
 			return err
@@ -139,6 +147,9 @@ func (c *wrun) checkRoot() error {
 // ran (a drive changed, a folder put in its place) stops it.
 func (c *wrun) rootStill() error {
 	m, found, err := readRootMark(c.p.Root)
+	if c.preview && c.aheadOfCopy(m, found, err, c.mark.Cycle) {
+		return nil
+	}
 	if err != nil || !found || m != c.mark {
 		return fmt.Errorf("%w: %s: its marker %s changed while the cycle ran. Nothing more was written or published", ErrRoot, c.p.Root, workspace.RootMarker)
 	}
@@ -156,6 +167,10 @@ type MarkReport struct {
 	Doubts []string
 	// Marked is set when the marker was written.
 	Marked bool
+	// Unapproved is set when a root marked with force, in doubt, took back
+	// the approval this machine had: what it holds is to be previewed and
+	// approved again before a cycle runs (design, step 12, R14).
+	Unapproved bool
 }
 
 // MarkRoot writes the marker of root, this machine's workspace root, once
@@ -209,6 +224,18 @@ func MarkRoot(ctx context.Context, m Machine, root string, force bool) (MarkRepo
 	if len(r.Doubts) > 0 && !force {
 		return r, fmt.Errorf("%w: %s: %s. Look at it; once sure it is this machine's root to synchronize as it is, mark it with force: what it holds then goes to every machine", ErrMarkDoubt, root, strings.Join(r.Doubts, "; "))
 	}
+	// A root in doubt, marked all the same, is no root an approval was
+	// given for: its preview is to be approved again.
+	if len(r.Doubts) > 0 && s.state.Approved != "" {
+		if err := s.store.keepApproved(nil); err != nil {
+			return r, err
+		}
+		s.state.Approved, s.state.ApprovedAt = "", 0
+		if err := s.save(); err != nil {
+			return r, err
+		}
+		r.Unapproved = true
+	}
 	if err := writeRootMark(root, rootMark{Format: 1, Group: s.ownGroup(), Machine: m.Identity.Machine, Cycle: s.state.Cycle}); err != nil {
 		return r, err
 	}
@@ -227,4 +254,11 @@ func UnmarkRoot(root, machine string) error {
 		return fmt.Errorf("reconcile: the workspace root's marker cannot be removed: %w", err)
 	}
 	return nil
+}
+
+// aheadOfCopy tells, in a preview, whether the root's marker is this
+// machine's and group's, of a cycle at or past cycle: a cycle that ran
+// beside the preview moved it on.
+func (c *wrun) aheadOfCopy(m rootMark, found bool, err error, cycle uint64) bool {
+	return err == nil && found && m.Format == 1 && m.Group == c.s.ownGroup() && m.Machine == c.s.m.Identity.Machine && m.Cycle >= cycle
 }

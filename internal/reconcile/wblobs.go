@@ -67,6 +67,11 @@ func (s *session) storeBlob(ctx context.Context, full string, size int64, sum [s
 	if ok {
 		return name, nil
 	}
+	// A preview's session puts nothing, and names the blob as the first
+	// try would (wpreview.go).
+	if s.dry {
+		return ledger.BlobNameV2(s.m.Identity.Machine, s.key, sum, ""), nil
+	}
 	for try := range ledger.BlobTries + 1 {
 		// Found by the independent review: sealing up to the largest file
 		// for a cycle already stopped is not done.

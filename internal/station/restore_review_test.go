@@ -29,6 +29,7 @@ func TestARestoreIsNeverWrittenIntoMemorysFoldersOrARemote(t *testing.T) {
 	if _, err := s.InitWorkspace(ctx, Folder(remoteDir), root); err != nil {
 		t.Fatal(err)
 	}
+	approved(t, s)
 	file := filepath.Join(root, "a.md")
 	if err := os.WriteFile(file, []byte("one\n"), 0o600); err != nil {
 		t.Fatal(err)

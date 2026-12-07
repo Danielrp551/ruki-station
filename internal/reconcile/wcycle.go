@@ -113,6 +113,9 @@ type WorkspacePolicy struct {
 	// stopPoll, when set, is how often the stop request is read, in place
 	// of once a second: a test's way to see it at once.
 	stopPoll time.Duration
+	// ungated runs a cycle on a machine whose preview no person approved:
+	// the tests' cycles, whose roots hold what each test put there.
+	ungated bool
 	// scanBy, when set, is when the scan stops reading, from the cycle's
 	// start, in place of six tenths of Deadline: a test's way to cut a scan
 	// without the cycle running late.
@@ -181,6 +184,9 @@ type WorkspaceReport struct {
 	Merged, Conflicts, Copies []string
 	// Notes are what a person should know.
 	Notes []string
+	// Approved is how many versions it sent as a person approved them,
+	// out of the sender's caps (design, step 12, R3).
+	Approved int
 	// Cut is set when the cycle stopped at its deadline: the next goes on.
 	Cut bool
 }
@@ -267,6 +273,24 @@ type wrun struct {
 	whole       bool
 	settle      bool
 	storeFailed bool
+	// scanCut is set when the scan was cut; heldHere and unknownHere are the
+	// folds of what it held and could not tell; approvedSend, the groups an
+	// approval sends, by their first path (wpreview.go).
+	scanCut               bool
+	heldHere, unknownHere map[string]bool
+	approvedSend          map[string]bool
+	// preview is set in a preview's cycle (wpreview.go): made are the groups
+	// local made, capsHold the paths the caps would hold without an
+	// approval, scanned the scan, plannedWrites and plannedRemovals what the
+	// write phase would do.
+	preview         bool
+	made            [][]Version
+	kinds           map[string]string
+	apart           []PlannedApart
+	capsHold        []string
+	scanned         workspace.Scan
+	plannedWrites   []PlannedWrite
+	plannedRemovals []string
 	// groups are the versions made here, those that go together in one
 	// group; files, the file each made content is read from.
 	groups [][]Version
@@ -300,20 +324,17 @@ func workspaceCycle(ctx context.Context, m Machine, p WorkspacePolicy, crash fun
 		return WorkspaceReport{}, err
 	}
 	defer s.close()
+	// A machine's first synchronization waits for a person to approve its
+	// preview: the bucket never deletes (design, step 12, decision 5).
+	if s.state.Approved == "" && !p.ungated {
+		return WorkspaceReport{}, ErrNotApproved
+	}
 	if p.versions > 0 {
 		s.maxVersions = p.versions
 	}
 	s.release = p.release()
-	c := &wrun{s: s, p: p, crash: crash, start: time.Now(), disk: map[string]workspace.File{}, gone: map[string]bool{},
-		frozen: map[string]string{}, hold: map[string]string{}, files: map[string]workspace.File{},
-		held: map[string]string{}, quiet: map[string]bool{}, waiting: map[string]bool{},
-		vanished: map[string]string{}, arrived: map[string]bool{}, capped: map[string]string{},
-		mergedFiles: map[string]mergedFile{}, copiesHeld: map[string]bool{}, sendHeld: map[string]bool{},
-		sendCounts: map[string]sendCount{}, rewriting: map[string]bool{}}
+	c := newRun(s, p, crash)
 	defer c.dropMerged()
-	if crash == nil {
-		c.crash = func(string) error { return nil }
-	}
 	if p.StopFile != "" {
 		// Read once before the cycle starts, so one asked to stop before it
 		// began stops at its first check; then once a second. A request
@@ -339,6 +360,27 @@ func workspaceCycle(ctx context.Context, m Machine, p WorkspacePolicy, crash fun
 		c.r.Cut = true
 		err = errors.Join(c.keepRewritten(), s.save())
 	}
+	c.closeReport()
+	return c.r, err
+}
+
+// newRun makes a cycle of s under p.
+func newRun(s *session, p WorkspacePolicy, crash func(string) error) *wrun {
+	c := &wrun{s: s, p: p, crash: crash, start: time.Now(), disk: map[string]workspace.File{}, gone: map[string]bool{},
+		frozen: map[string]string{}, hold: map[string]string{}, files: map[string]workspace.File{},
+		held: map[string]string{}, quiet: map[string]bool{}, waiting: map[string]bool{},
+		vanished: map[string]string{}, arrived: map[string]bool{}, capped: map[string]string{},
+		mergedFiles: map[string]mergedFile{}, copiesHeld: map[string]bool{}, sendHeld: map[string]bool{},
+		sendCounts: map[string]sendCount{}, rewriting: map[string]bool{}, approvedSend: map[string]bool{},
+		heldHere: map[string]bool{}, unknownHere: map[string]bool{}}
+	if crash == nil {
+		c.crash = func(string) error { return nil }
+	}
+	return c
+}
+
+// closeReport says, in the report, what the cycle left as it is and why.
+func (c *wrun) closeReport() {
 	for path, why := range c.hold {
 		c.freeze(path, why)
 	}
@@ -366,7 +408,6 @@ func workspaceCycle(ctx context.Context, m Machine, p WorkspacePolicy, crash fun
 	if n := len(c.r.Waiting); n > 0 {
 		c.r.Notes = append(c.r.Notes, fmt.Sprintf("%d files kept out until now are let in by a change of rules or markers (%s): they wait until let in, as what goes up stays", n, strings.Join(sortedFirst(c.r.Waiting, 3), ", ")))
 	}
-	return c.r, err
 }
 
 func (c *wrun) run(ctx context.Context) error {
@@ -462,6 +503,15 @@ func (c *wrun) run(ctx context.Context) error {
 	// file made again for the version the group had deleted, and removed it.
 	if c.settle && !c.storeFailed {
 		s.state.Settling = false
+	}
+	// What an approval named and this cycle sent goes from it now.
+	if err := c.pruneApproved(); err != nil {
+		return err
+	}
+	// A preview says, of each path changed apart, its sides before they are
+	// merged.
+	if c.preview {
+		c.sayApart()
 	}
 	// What two machines changed apart, merged (wmergecycle.go).
 	if err := c.mergeAll(ctx); err != nil {
@@ -742,6 +792,15 @@ func (c *wrun) scan(ctx context.Context) error {
 	if err := s.store.saveScan(saved, holds, c.ruleTexts); err != nil {
 		return err
 	}
+	c.scanCut = scan.Cut
+	for _, h := range scan.Held {
+		c.heldHere[workspace.Fold(h.Path)] = true
+	}
+	maps.Copy(c.unknownHere, unknown)
+	if c.preview {
+		c.scanned = scan
+		return nil // a stopped cycle's temps in the root are left as they are
+	}
 	c.sweep(scan)
 	return nil
 }
@@ -981,9 +1040,30 @@ func (c *wrun) local() error {
 	}
 	// Files rewritten often wait, before the caps count (wrewrite.go).
 	c.waitRewrites()
-	// The sender's caps, before the first blob is stored (wsend.go).
+	// What an approval admits no more goes (wpreview.go).
+	if err := c.pruneApproved(); err != nil {
+		return err
+	}
+	// The sender's caps, before the first blob is stored (wsend.go). A
+	// preview says what they would hold without an approval, and goes on as
+	// an approved cycle would: with every group made.
+	notes := len(c.r.Notes)
+	c.made = slices.Clone(c.groups)
 	if err := c.sendCaps(); err != nil {
 		return err
+	}
+	if c.preview {
+		c.kinds = map[string]string{}
+		for _, g := range c.made {
+			for _, v := range g {
+				c.kinds[v.Path] = s.kindMade(g, v)
+			}
+		}
+		c.capsHold, c.r.NotSent, c.r.Notes, c.groups = c.r.NotSent, nil, c.r.Notes[:notes], c.made
+		for path := range c.sendHeld {
+			delete(c.frozen, path)
+		}
+		c.sendHeld = map[string]bool{}
 	}
 	// A first synchronization ends once nothing it made waits: found by the
 	// independent review of step 11a, a file made again there, held by the
@@ -1408,6 +1488,18 @@ func (c *wrun) write(ctx context.Context) error {
 		if err := s.save(); err != nil {
 			return err
 		}
+	}
+	if c.preview {
+		for _, j := range arrivals {
+			c.plannedWrites = append(c.plannedWrites, PlannedWrite{Path: j.path, Size: j.v.Size, Over: j.expect != workspace.Absent})
+		}
+		// A removal of a path with no file here removes nothing.
+		for _, j := range removals {
+			if j.expect != workspace.Absent {
+				c.plannedRemovals = append(c.plannedRemovals, j.path)
+			}
+		}
+		return nil
 	}
 	for i := range arrivals {
 		if c.late() {

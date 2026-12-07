@@ -76,6 +76,8 @@ func bothGroups(t *testing.T, laptop, pc Station) (remote.S3Config, string, stri
 	if err := pc.JoinWorkspace(ctx, laptopFP, st.Group); err != nil {
 		t.Fatal(err)
 	}
+	approved(t, laptop)
+	approved(t, pc)
 	return c, laptopRoot, pcRoot
 }
 
@@ -338,6 +340,7 @@ func TestARuleNotTakenStopsTheWorkspaceCycle(t *testing.T) {
 	if _, err := s.InitWorkspace(ctx, Folder(t.TempDir()), root); err != nil {
 		t.Fatal(err)
 	}
+	approved(t, s)
 	if err := os.WriteFile(filepath.Join(root, ".rukiignore"), []byte("*.csv\n!keep.csv\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -508,6 +511,7 @@ func TestAWorkspaceCycleJudgesItsRootAgain(t *testing.T) {
 	if _, err := s.InitWorkspace(ctx, Folder(t.TempDir()), root); err != nil {
 		t.Fatal(err)
 	}
+	approved(t, s)
 	if _, err := s.workspaceSync(ctx); err != nil {
 		t.Fatalf("the first cycle: %v", err)
 	}
@@ -537,6 +541,7 @@ func TestAnIgnoreFileTooLargeStopsTheWorkspaceCycle(t *testing.T) {
 	if _, err := s.InitWorkspace(ctx, Folder(t.TempDir()), root); err != nil {
 		t.Fatal(err)
 	}
+	approved(t, s)
 	if err := os.WriteFile(filepath.Join(root, ".rukiignore"), bytes.Repeat([]byte("# a comment\n"), (1<<20)/12+1), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -563,5 +568,28 @@ func TestAMachineThatLeftIsNotListed(t *testing.T) {
 	}
 	if has, err := laptop.Lists(id.Machine); err != nil || has {
 		t.Errorf("memory's group lists the PC that left: %v, %v", has, err)
+	}
+}
+
+// approved previews s's workspace and approves the preview by its code, as
+// a person does before a machine's first synchronization (design, step 12):
+// what the root holds then goes as approved, anything later through the
+// caps.
+func approved(t *testing.T, s Station) {
+	t.Helper()
+	m, err := s.Workspace().member()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := s.Root()
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := reconcile.WorkspacePreview(ctx, m, reconcile.WorkspacePolicy{Root: root, BlobLimit: WorkspaceBlobLimit})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcile.Approve(m, root, plan.Manifest, plan.Manifest.Code()); err != nil {
+		t.Fatal(err)
 	}
 }

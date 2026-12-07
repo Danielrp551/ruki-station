@@ -58,7 +58,7 @@ func TestAWideningHeldBySizeStillWaitsOnceTheFileShrinks(t *testing.T) {
 	p.BlobLimit = 100
 	run := func(w wstation) WorkspaceReport {
 		t.Helper()
-		r, err := WorkspaceCycle(ctx, w.Machine, WorkspacePolicy{Root: w.root, BlobLimit: p.BlobLimit})
+		r, err := WorkspaceCycle(ctx, w.Machine, WorkspacePolicy{Root: w.root, BlobLimit: p.BlobLimit, ungated: true})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -285,7 +285,10 @@ func (s *session) append(ctx context.Context, kind ledger.Kind, body []byte) err
 	if len(object) > s.maxRecord {
 		return recordTooLarge{len(object), s.maxRecord}
 	}
-	err = remote.Store(ctx, s.m.Remote, ledger.Name(me, r.Seq), object)
+	// A preview's session puts nothing (wpreview.go).
+	if !s.dry {
+		err = remote.Store(ctx, s.m.Remote, ledger.Name(me, r.Seq), object)
+	}
 	if errors.Is(err, remote.ErrConflict) {
 		return fmt.Errorf("%w (%s)", ErrCopied, ledger.Name(me, r.Seq))
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/Danielrp551/ruki-station/internal/identity"
 	"github.com/Danielrp551/ruki-station/internal/ledger"
@@ -48,6 +49,12 @@ type Status struct {
 	// Rewriting, those rewritten here in each of the last cycles, waiting to
 	// settle (step 11b).
 	NotSent, Rewriting []string
+	// Approved is the code of the preview a person last approved here, ""
+	// for none (no cycle runs before one); ApprovedAt, when; ApprovedLeft,
+	// how many versions it named are still to be sent (design, step 12).
+	Approved     string
+	ApprovedAt   time.Time
+	ApprovedLeft int
 }
 
 // HeldPath is a path held here, and why.
@@ -118,6 +125,10 @@ func inspectStore(m Machine) (Status, error) {
 	status := s.status()
 	status.Copies, status.Marked = s.copies(), s.marked()
 	status.NotSent = slices.Sorted(maps.Keys(store.said))
+	status.Approved, status.ApprovedLeft = st.Approved, len(store.approved)
+	if st.ApprovedAt != 0 {
+		status.ApprovedAt = time.Unix(0, st.ApprovedAt)
+	}
 	for path, e := range store.rewrites {
 		if e.Waited != "" {
 			status.Rewriting = append(status.Rewriting, path)

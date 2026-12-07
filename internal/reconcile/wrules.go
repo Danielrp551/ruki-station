@@ -59,7 +59,7 @@ func (c *wrun) takeRules(ctx context.Context) (workspace.Rules, error) {
 	paths := c.ignorePaths()
 	// Written first only when the group knows one name of it: two names of
 	// one fold are one file to Windows, and the union holds by both.
-	if len(paths) == 1 {
+	if len(paths) == 1 && !c.preview {
 		if err := c.ignoreFirst(ctx, paths[0]); err != nil {
 			return rules, err
 		}
