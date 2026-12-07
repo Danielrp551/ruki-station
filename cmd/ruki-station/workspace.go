@@ -68,8 +68,8 @@ runs: --let-send (what this machine's caps held), --let-through (another
 machine's change held here), --let-in (files a change of rules let in),
 --let-go (the deletions of a folder gone here whole), --let-copies.
 
-The group's formats are not final: set it up only on a remote that can be
-thrown away, never on a bucket that keeps everything.
+The group's formats are final: what its records and blobs hold is read by
+every later version of this program.
 
 A root is a plain folder, in no repository, holding neither this program's
 folder, nor Claude Code's, nor a remote. join takes, beside the fingerprint

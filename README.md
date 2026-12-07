@@ -304,8 +304,8 @@ new bytes, versions), what another machine's change would remove or write
 over here, and conflict copies past a hundred a cycle; `sync` with a
 `--let-...` flag lets what was said through, once. A person's `sync`,
 `restore`, `mark` and `leave` ask a cycle that is running to stop and wait
-for it. The group's formats are not final: set it up only on a remote that
-can be thrown away. A root is a plain folder in no repository, holding
+for it. The group's formats are final: its records and blobs are read by
+every later version. A root is a plain folder in no repository, holding
 neither this program's folder, nor Claude Code's, nor a remote. `join`
 takes the group code the enrolling machine shows beside its fingerprint:
 the same machines may have other groups, such as a test one, and the code

@@ -19,6 +19,9 @@ All notable changes to this project are recorded here. The format follows
   `sync`, `restore`, `mark` and `leave` ask a running workspace cycle to stop
   and wait for it. `workspace versions` and `workspace restore` (with
   `--to`, `--held`, `--deleted`) list and bring back a file's versions.
+- The workspace group's formats are final: its marks, membership records,
+  change records (format 2), version ids, blobs, merges and conflict copies'
+  names are pinned by tests and read by every later version.
 - A workspace cycle is bounded by its deadline and by the bytes of a batch;
   a first synchronisation ends only after a whole scan; workspace change
   records carry when they were published and by which release.
