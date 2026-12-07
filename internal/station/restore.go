@@ -1,0 +1,126 @@
+package station
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path"
+	"path/filepath"
+	"strings"
+
+	"github.com/Danielrp551/ruki-station/internal/claudestate"
+	"github.com/Danielrp551/ruki-station/internal/reconcile"
+)
+
+// Versions and restore of the workspace (design, step 11, sub-step 11c).
+
+// WorkspaceVersions returns what this machine knows of the versions of p, a
+// path below the workspace root as the group names it, or a file below it
+// as the operating system does; read from its state without the lock, as
+// status is.
+func (s Station) WorkspaceVersions(p string) (reconcile.PathVersions, error) {
+	ws := s.Workspace()
+	id, err := ws.identity(false)
+	if err != nil {
+		return reconcile.PathVersions{}, err
+	}
+	root, err := s.Root()
+	if err != nil {
+		return reconcile.PathVersions{}, err
+	}
+	rel, err := belowRoot(root, p)
+	if err != nil {
+		return reconcile.PathVersions{}, err
+	}
+	return reconcile.Versions(id, ws.stateDir(), rel, WorkspaceBlobLimit)
+}
+
+// RestoreWorkspace writes the version of p whose id begins with version: in
+// place, or to the file to when it is set (reconcile.Restore), after the
+// root's checks.
+func (s Station) RestoreWorkspace(ctx context.Context, p, version, to string) (reconcile.RestoreReport, error) {
+	m, policy, rel, err := s.restoring(p)
+	if err != nil {
+		return reconcile.RestoreReport{}, err
+	}
+	if to != "" {
+		abs, err := filepath.Abs(to)
+		if err != nil {
+			return reconcile.RestoreReport{}, err
+		}
+		policy.To = abs
+	}
+	return reconcile.Restore(ctx, m, policy, rel, version)
+}
+
+// RestoreHeldWorkspace puts back this machine's versions over the files
+// below folder ("" for the root) the caps held (reconcile.RestoreHeld).
+func (s Station) RestoreHeldWorkspace(ctx context.Context, folder string) (reconcile.RestoreReport, error) {
+	m, policy, rel, err := s.restoring(folder)
+	if err != nil {
+		return reconcile.RestoreReport{}, err
+	}
+	return reconcile.RestoreHeld(ctx, m, policy, rel)
+}
+
+// RestoreDeletedWorkspace brings back the files below folder whose versions
+// end in deletions (reconcile.RestoreDeleted).
+func (s Station) RestoreDeletedWorkspace(ctx context.Context, folder string) (reconcile.RestoreReport, error) {
+	m, policy, rel, err := s.restoring(folder)
+	if err != nil {
+		return reconcile.RestoreReport{}, err
+	}
+	return reconcile.RestoreDeleted(ctx, m, policy, rel)
+}
+
+// restoring returns this machine's workspace member, the policy of a restore
+// into its root once the root's checks pass, and p below the root.
+func (s Station) restoring(p string) (reconcile.Machine, reconcile.RestorePolicy, string, error) {
+	ws := s.Workspace()
+	m, err := ws.member()
+	if err != nil {
+		return reconcile.Machine{}, reconcile.RestorePolicy{}, "", err
+	}
+	root, err := s.Root()
+	if err != nil {
+		return reconcile.Machine{}, reconcile.RestorePolicy{}, "", err
+	}
+	// The root as a cycle judges it: a folder above it may have become a
+	// repository, a profile may lead into it (step 8b).
+	if _, err := ws.checkRoot(root, ws.recordedFolders()...); err != nil {
+		return reconcile.Machine{}, reconcile.RestorePolicy{}, "", err
+	}
+	rel, err := belowRoot(root, p)
+	if err != nil {
+		return reconcile.Machine{}, reconcile.RestorePolicy{}, "", err
+	}
+	// Never into this program's folders, memory's or a remote's, each judged
+	// by where it finally leads, through junctions (found by the independent
+	// review of step 11c: only this program's was refused, and a --to
+	// through a junction into the root was taken for one outside it).
+	return m, reconcile.RestorePolicy{Root: root, BlobLimit: WorkspaceBlobLimit, Refused: s.ownFolders(ws.recordedFolders()...),
+		RealPath: claudestate.RealPath}, rel, nil
+}
+
+// errNotBelowRoot is a path asked for that is not below the workspace root.
+var errNotBelowRoot = errors.New("station: not below the workspace root")
+
+// belowRoot returns p as the group names a path below root: p itself, with
+// "/", when it is relative; an absolute p must be root or below it.
+func belowRoot(root, p string) (string, error) {
+	if filepath.IsAbs(p) {
+		rel, err := filepath.Rel(root, p)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return "", fmt.Errorf("%w: %s (the root is %s)", errNotBelowRoot, p, root)
+		}
+		p = rel
+	}
+	p = path.Clean(filepath.ToSlash(p))
+	if p == "." {
+		return "", nil
+	}
+	if p == ".." || strings.HasPrefix(p, "../") {
+		return "", fmt.Errorf("%w: %s", errNotBelowRoot, p)
+	}
+	return p, nil
+}

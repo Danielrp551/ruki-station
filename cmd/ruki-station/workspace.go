@@ -28,6 +28,8 @@ remote is:
   ruki-station workspace status
   ruki-station workspace mark    [--force]
   ruki-station workspace leave   [--remove <machine>]... [--note <text>] [--offline]
+  ruki-station workspace versions <path>
+  ruki-station workspace restore  <path> <id> [--to <file>] | --held [<folder>] | --deleted <folder>
 
 Nothing is synchronized yet: synchronizing a workspace comes with a preview
 of what a first synchronization would send, to approve before anything goes.
@@ -65,6 +67,10 @@ func workspaceRun(args []string, stdout, stderr io.Writer) int {
 			return workspaceMark(args[1:], stdout, stderr)
 		case "leave":
 			return workspaceLeave(args[1:], stdout, stderr)
+		case "versions":
+			return workspaceVersions(args[1:], stdout, stderr)
+		case "restore":
+			return workspaceRestore(args[1:], stdout, stderr)
 		}
 	}
 	fmt.Fprint(stderr, workspaceUsage)

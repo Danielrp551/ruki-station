@@ -110,26 +110,34 @@ func (s Station) checkRoot(root string, others ...string) (string, error) {
 	if err := workspace.CheckRoot(root); err != nil {
 		return "", fmt.Errorf("station: %w", err)
 	}
-	clear := append([]string{s.Home}, others...)
-	// The folders memory's group really keeps, where profiles lead to them:
-	// found by the independent review of step 8b, a root holding the folder
-	// a profile's projects junction leads to was taken.
-	if profiles, err := claudestate.Profiles(s.UserHome); err == nil {
-		clear = append(clear, claudestate.ProjectsDirs(profiles)...)
-	}
-	if entries, err := os.ReadDir(s.UserHome); err == nil {
-		for _, e := range entries {
-			if name := e.Name(); name == ".claude" || strings.HasPrefix(name, ".claude-") {
-				clear = append(clear, filepath.Join(s.UserHome, name))
-			}
-		}
-	}
-	for _, other := range clear {
+	for _, other := range s.ownFolders(others...) {
 		if other != "" && overlaps(root, other) {
 			return "", fmt.Errorf("station: the workspace root %s and %s hold one another: the root must hold neither this program's folder, nor Claude Code's, nor a remote", root, other)
 		}
 	}
 	return root, nil
+}
+
+// ownFolders returns the folders a workspace root holds none of, nor lies
+// in, and a restore never writes into: this program's folder, the Claude
+// Code folders of this user whose files memory's group keeps, and others
+// (the folder remotes).
+func (s Station) ownFolders(others ...string) []string {
+	own := append([]string{s.Home}, others...)
+	// The folders memory's group really keeps, where profiles lead to them:
+	// found by the independent review of step 8b, a root holding the folder
+	// a profile's projects junction leads to was taken.
+	if profiles, err := claudestate.Profiles(s.UserHome); err == nil {
+		own = append(own, claudestate.ProjectsDirs(profiles)...)
+	}
+	if entries, err := os.ReadDir(s.UserHome); err == nil {
+		for _, e := range entries {
+			if name := e.Name(); name == ".claude" || strings.HasPrefix(name, ".claude-") {
+				own = append(own, filepath.Join(s.UserHome, name))
+			}
+		}
+	}
+	return own
 }
 
 // overlaps tells whether one of two folders is, or holds, the other.

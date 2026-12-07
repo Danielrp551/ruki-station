@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"os"
 	"strconv"
 	"strings"
 )
@@ -50,3 +51,9 @@ func parseZone(data []byte) int {
 func zoneStream(zone int) []byte {
 	return []byte("[ZoneTransfer]\r\nZoneId=" + strconv.Itoa(zone) + "\r\n")
 }
+
+// MarkZone writes zone, a Mark of the Web as File.Zone gives it, into f, a
+// file open for writing outside any root: a version restored elsewhere keeps
+// the mark it came with (design, step 11, decision 5). No zone writes
+// nothing; a file system that keeps no such mark keeps none.
+func MarkZone(f *os.File, zone int) error { return mark(f, zone) }
