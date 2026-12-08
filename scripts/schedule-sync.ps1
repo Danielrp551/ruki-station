@@ -24,8 +24,13 @@ that runs `ruki-station workspace sync --unattended`: it gives way to a
 person's command waiting for the workspace's lock, and files a program keeps
 rewriting wait to settle. Register it only once that machine's first preview
 is approved (ruki-station workspace preview, then workspace sync --approve):
-before that every run stops, logged. A workspace cycle stops itself within
-its eight minutes, a first synchronization going on over many runs.
+before that every run stops, logged. Give -Exe a release that has the
+workspace group: an older one, as memory's task may keep, would fail each
+run before its log, unseen, so the script refuses it. A workspace cycle stops
+itself at its eight minutes, past them only to finish what it began (a
+batch's puts, the merges it made, files being written); a run the task stops
+at ten minutes loses nothing, and a first synchronization goes on over many
+runs.
 
 To remove it:
     Unregister-ScheduledTask -TaskName 'ruki-station sync' -Confirm:$false
@@ -57,6 +62,17 @@ if ($Workspace) {
     if ($Log -eq '') { $Log = Join-Path $env:USERPROFILE '.ruki-station\sync\sync.log' }
 }
 $exePath = (Resolve-Path -LiteralPath $Exe).Path
+if ($Workspace) {
+    # A release without the workspace answers with its general usage, on
+    # stderr, before any log: the task's runs would all fail unseen, conhost
+    # dropping stderr. Its help must name the flag the task gives it.
+    $ErrorActionPreference = 'Continue'
+    $help = & $exePath workspace sync --help 2>&1 | Out-String
+    $ErrorActionPreference = 'Stop'
+    if ($help -notmatch '-unattended') {
+        throw "$exePath has no 'workspace sync --unattended': give -Exe a release that has the workspace group (ruki-station version names it)."
+    }
+}
 $user = "$env:USERDOMAIN\$env:USERNAME"
 
 $action = New-ScheduledTaskAction -Execute (Join-Path $env:WINDIR 'System32\conhost.exe') `

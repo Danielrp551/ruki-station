@@ -456,9 +456,11 @@ func workspaceLeave(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
+	// Set before the workspace's station is taken: it is a copy, and a leave
+	// waiting for a cycle said nothing (found by the trial, step 12d).
+	st.Waiting = waitingSaid(stdout)
 	ws := st.Workspace()
 	name := ws.RemoteName()
-	st.Waiting = waitingSaid(stdout)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	taken, kept, err := ws.Leave(ctx, removed, *note, *offline)
