@@ -133,15 +133,21 @@ func TestAStreamNotClosedDoesNotOpen(t *testing.T) {
 	}
 }
 
+// anotherRecipient writes a stanza of a kind of its own, as another sender's
+// recipient would beside ours. Since age 1.4.0 a legacy X25519 key is
+// generated only by a deprecated function, and a hybrid one cannot stand
+// beside a recipient with no labels, as ours.
+type anotherRecipient struct{}
+
+func (anotherRecipient) Wrap([]byte) ([]*age.Stanza, error) {
+	return []*age.Stanza{{Type: "another", Args: []string{"x"}, Body: make([]byte, 32)}}, nil
+}
+
 // A header with another stanza beside ours was not sealed here.
 func TestAStreamWithAnotherRecipientIsRefused(t *testing.T) {
 	t.Parallel()
-	other, err := age.GenerateX25519Identity()
-	if err != nil {
-		t.Fatal(err)
-	}
 	var out bytes.Buffer
-	w, err := age.Encrypt(&out, newStreamKey(referenceKey, referenceContext), other.Recipient())
+	w, err := age.Encrypt(&out, newStreamKey(referenceKey, referenceContext), anotherRecipient{})
 	if err != nil {
 		t.Fatal(err)
 	}
