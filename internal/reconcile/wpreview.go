@@ -376,7 +376,7 @@ func (c *wrun) pruneApproved() error {
 		delete(approved, path)
 	}
 	if expired {
-		c.r.Notes = append(c.r.Notes, fmt.Sprintf("the approval of %s is over seven days old: what it named and was not sent goes through the caps", s.state.Approved))
+		c.r.CycleNotes = append(c.r.CycleNotes, fmt.Sprintf("the approval of %s is over seven days old: what it named and was not sent goes through the caps", s.state.Approved))
 	}
 	if len(approved) == len(s.store.approved) {
 		return nil

@@ -36,6 +36,16 @@ All notable changes to this project are recorded here. The format follows
   so a run ends within the scheduled task's ten minutes. A retry waits a
   step that doubles, longer after a 429 or a 503, a put's never under a
   second, and a random draw of up to the step again.
+- A log keeps its summaries: a list of more than 20 paths is said by its
+  first 20 and how many more, every path going to a detail log beside it;
+  the log keeps five generations of 1 MiB, the detail log one of 8 MiB, and
+  an entry is written even when the log cannot be moved aside or the detail
+  log written. A workspace cycle marks its state folder while it holds the
+  lock, so the next one that returns, failed or not, says one before it was
+  stopped hard, crashed or stopped with the machine. A workspace cycle's
+  notes on itself (a cycle that did not end, objects the remote left, the
+  caps holding a change, a stop request passed by, among others) come
+  first, are never cut, and are counted apart from its notes on paths.
 - A workspace cycle is bounded by its deadline and by the bytes of a batch;
   a first synchronisation ends only after a whole scan; workspace change
   records carry when they were published and by which release.

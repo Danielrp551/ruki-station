@@ -76,8 +76,8 @@ func (c *wrun) answered(err error) {
 	}
 }
 
-// sayUnanswered says, first among the cycle's notes, what the remote left
-// unanswered this cycle.
+// sayUnanswered says, among the notes of the cycle as a whole, what the
+// remote left unanswered this cycle.
 func (c *wrun) sayUnanswered() {
 	n := c.unansweredAll.Load()
 	if n == 0 {
@@ -92,5 +92,5 @@ func (c *wrun) sayUnanswered() {
 		by, _ := c.gaveOutBy.Load().(string)
 		note = fmt.Sprintf("the remote left %d objects in a row unanswered, %d in all (the last: %s): the cycle stopped there, the next goes on", unansweredRun, n, by)
 	}
-	c.r.Notes = append([]string{note}, c.r.Notes...)
+	c.r.CycleNotes = append(c.r.CycleNotes, note)
 }

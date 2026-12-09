@@ -257,7 +257,7 @@ func (c *wrun) sendCaps() error {
 		if newBytes || dayNew {
 			away = "; a machine back after about two weeks away sends as much: let it through"
 		}
-		c.r.Notes = append(c.r.Notes, fmt.Sprintf("this machine's change would send %s: %d files wait, unsent, until let through (%s...), or a .rukiignore rule keeps them out; every other machine holds such a change too past its own caps, until let through there%s",
+		c.r.CycleNotes = append(c.r.CycleNotes, fmt.Sprintf("this machine's change would send %s: %d files wait, unsent, until let through (%s...), or a .rukiignore rule keeps them out; every other machine holds such a change too past its own caps, until let through there%s",
 			strings.Join(past, ", "), len(said), strings.Join(folders[:min(3, len(folders))], ", "), away))
 	}
 	return s.store.keepSend(going, said)

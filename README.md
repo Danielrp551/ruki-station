@@ -205,10 +205,16 @@ wrote, removed and merged, and its notes and errors when they change. A
 note or an error said by cycle after cycle is written once, and when it is
 no longer said, with how many cycles in a row said it, from when to when;
 while it is said, a small record beside the log is rewritten each cycle to
-count it. A cycle that did nothing new writes nothing to the log, and the
-file is moved aside at 1 MiB. A cycle that does nothing and has nothing
-wrong writes nothing at all, its state included, so running one every few
-minutes costs little: over a network share, an idle cycle takes about a
+count it. A cycle that did nothing new writes nothing to the log. A list
+of more than 20 paths is said by its first 20 and how many more, every
+path going to a detail log beside it (`sync-detail.log` for `sync.log`);
+the log is moved aside at 1 MiB, five generations kept, the detail log at
+8 MiB, one kept; a log held open so it cannot move is written all the same,
+and says so. A workspace cycle holds a small mark in its state folder while
+it runs, so a cycle stopped hard, crashed or stopped with the machine is
+said by the next one that returns, even one that fails. A cycle that does
+nothing and has nothing wrong writes nothing else, its state included, so
+running one every few minutes costs little: over a network share, an idle cycle takes about a
 third of a second, and a few seconds on a busy machine.
 
 On Windows, [`scripts/schedule-sync.ps1`](scripts/schedule-sync.ps1) registers

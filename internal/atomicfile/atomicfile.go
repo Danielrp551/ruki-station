@@ -109,6 +109,25 @@ func Replace(path string, data []byte) error {
 	return p.Commit()
 }
 
+// Rename renames from to to, both in one folder, replacing to if it is
+// there as Replace replaces: on Windows with POSIX semantics, so a reader
+// that shares delete does not hold it off, and tried again for a moment
+// when the system refuses for a reason that passes. The folder is not
+// flushed: it is for files, as a log's generations, that need not outlive
+// the machine stopping.
+func Rename(from, to string) error {
+	dir := filepath.Dir(to)
+	if filepath.Dir(from) != dir {
+		return &os.LinkError{Op: "rename", Old: from, New: to, Err: errors.New("not in one folder")}
+	}
+	f, err := openFolder(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	return retry(func() error { return f.replace(filepath.Base(from), filepath.Base(to)) })
+}
+
 // Pending is a replacement written and flushed beside its file, not yet in
 // its place. Splitting Replace in two lets a caller check, between the two,
 // that the file still holds what it expects, with nothing slow left between

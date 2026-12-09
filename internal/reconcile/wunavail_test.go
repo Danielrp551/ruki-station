@@ -60,7 +60,7 @@ func TestAGetTheRemoteLeavesUnansweredWithholdsOnlyItsFile(t *testing.T) {
 	if r.Cut {
 		t.Error("one object left unanswered stopped the cycle")
 	}
-	if noteHaving(r.Notes, "1 object not taken or given now") == "" {
+	if noteHaving(r.CycleNotes, "1 object not taken or given now") == "" {
 		t.Errorf("not said: %v", r.Notes)
 	}
 	slow.fail = nil
@@ -117,7 +117,7 @@ func TestAPutTheRemoteLeavesUnansweredWaitsForTheNextPublish(t *testing.T) {
 	if r.Published != 9 {
 		t.Errorf("published %d of 10, one put left unanswered", r.Published)
 	}
-	if noteHaving(r.Notes, "1 object not taken or given now") == "" {
+	if noteHaving(r.CycleNotes, "1 object not taken or given now") == "" {
 		t.Errorf("not said: %v", r.Notes)
 	}
 	puts.fail = nil
@@ -149,7 +149,7 @@ func TestObjectsUnansweredInARowStopTheCycle(t *testing.T) {
 	if n := slow.gets.Load(); n > 2*unansweredRun {
 		t.Errorf("%d gets tried of a remote down: it did not stop at %d in a row", n, unansweredRun)
 	}
-	if noteHaving(r.Notes, "in a row unanswered") == "" {
+	if noteHaving(r.CycleNotes, "in a row unanswered") == "" {
 		t.Errorf("not said: %v", r.Notes)
 	}
 	slow.fail = nil
@@ -244,7 +244,7 @@ func TestTheHardDeadlineCutsBlobRequests(t *testing.T) {
 	if !r.Cut || len(r.Written) != 0 {
 		t.Errorf("cut %v, wrote %d", r.Cut, len(r.Written))
 	}
-	if noteHaving(r.Notes, "not taken or given now") == "" {
+	if noteHaving(r.CycleNotes, "not taken or given now") == "" {
 		t.Errorf("not said: %v", r.Notes)
 	}
 	slow.d = time.Millisecond
@@ -274,7 +274,7 @@ func TestPutsAreCutAtTheHardDeadline(t *testing.T) {
 	if took := time.Since(start); took > 20*time.Second {
 		t.Errorf("the cycle took %v, its puts of a minute not cut", took)
 	}
-	if r.Published != 0 || noteHaving(r.Notes, "not taken or given now") == "" {
+	if r.Published != 0 || noteHaving(r.CycleNotes, "not taken or given now") == "" {
 		t.Errorf("published %d, notes %v", r.Published, r.Notes)
 	}
 	puts.delay = 0
@@ -325,8 +325,8 @@ func TestAMergeTheRemoteLeavesUnansweredWaits(t *testing.T) {
 	if len(r.Merged) != 0 || !slices.Contains(r.Frozen, "a.md") {
 		t.Errorf("merged %v, frozen %v", r.Merged, r.Frozen)
 	}
-	if note := noteHaving(r.Notes, "not taken or given now"); note == "" || note != r.Notes[0] {
-		t.Errorf("not said first: %v", r.Notes)
+	if note := noteHaving(r.CycleNotes, "not taken or given now"); note == "" || note != r.CycleNotes[0] {
+		t.Errorf("not said among the cycle's notes: %v", r.CycleNotes)
 	}
 	slow.fail = nil
 	pc.cycle(t)
@@ -370,7 +370,7 @@ func TestARemoteGivingOutStopsTheMergesPublish(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a remote giving out ended the cycle with %v", err)
 	}
-	if !r.Cut || noteHaving(r.Notes, "in a row unanswered") == "" {
+	if !r.Cut || noteHaving(r.CycleNotes, "in a row unanswered") == "" {
 		t.Errorf("cut %v, notes %v", r.Cut, r.Notes)
 	}
 	if got := merged.Load(); got >= n {

@@ -360,7 +360,7 @@ func TestAnApprovalLetsGoOfWhatItNoLongerNames(t *testing.T) {
 	q := laptop.gated()
 	q.MaxNewFiles = 0
 	r, err := WorkspaceCycle(ctx, laptop.Machine, q)
-	if err != nil || r.Approved != 0 || !slices.ContainsFunc(r.Notes, func(n string) bool { return strings.Contains(n, "over seven days old") }) {
+	if err != nil || r.Approved != 0 || !slices.ContainsFunc(r.CycleNotes, func(n string) bool { return strings.Contains(n, "over seven days old") }) {
 		t.Errorf("an approval past seven days: %+v, %v", r, err)
 	}
 }

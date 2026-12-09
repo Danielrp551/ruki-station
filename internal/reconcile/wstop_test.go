@@ -110,7 +110,7 @@ func TestACycleAskedToStopStops(t *testing.T) {
 	p := laptop.policy()
 	p.StopFile = stop
 	r, err := WorkspaceCycle(ctx, laptop.Machine, p)
-	if err != nil || !r.Cut || r.Published != 0 || !slices.ContainsFunc(r.Notes, func(n string) bool { return strings.HasPrefix(n, "the scan was asked to stop") }) {
+	if err != nil || !r.Cut || r.Published != 0 || !slices.ContainsFunc(r.CycleNotes, func(n string) bool { return strings.HasPrefix(n, "the scan was asked to stop") }) {
 		t.Errorf("asked to stop: %+v, %v", r, err)
 	}
 	p.Scheduled = true
@@ -118,7 +118,7 @@ func TestACycleAskedToStopStops(t *testing.T) {
 		t.Errorf("a scheduled cycle asked to stop: %v", err)
 	}
 	askedBy(t, stop, time.Now().Add(-StopWait-time.Minute))
-	if r, err := WorkspaceCycle(ctx, laptop.Machine, p); err != nil || r.Cut || r.Published != 1 || !slices.ContainsFunc(r.Notes, func(n string) bool { return strings.Contains(n, "is passed by") }) {
+	if r, err := WorkspaceCycle(ctx, laptop.Machine, p); err != nil || r.Cut || r.Published != 1 || !slices.ContainsFunc(r.CycleNotes, func(n string) bool { return strings.Contains(n, "is passed by") }) {
 		t.Errorf("a stale request, passed by and said: %+v, %v", r, err)
 	}
 	// The receiver too stops before it writes.

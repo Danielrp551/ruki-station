@@ -158,7 +158,7 @@ func waitingSaid(w io.Writer) func() {
 
 // worked tells whether a cycle did anything worth saying.
 func worked(r reconcile.WorkspaceReport) bool {
-	return r.Read > 0 || r.Published > 0 || len(r.Written)+len(r.Removed)+len(r.Merged)+len(r.Notes) > 0
+	return r.Read > 0 || r.Published > 0 || len(r.Written)+len(r.Removed)+len(r.Merged)+len(r.Notes)+len(r.CycleNotes) > 0
 }
 
 // normal is a code as typed, without dashes, in capitals.
@@ -172,13 +172,16 @@ const loggedNotes = 100
 // what changes from cycle to cycle on the entry's first line, the notes, the
 // first of them, as notes.
 func loggedReport(r reconcile.WorkspaceReport) logEntry {
+	// The notes on paths sorted and cut; the cycle's own whole, said first:
+	// sorted among a hundred notes on paths, they were left out (design,
+	// step 13, R11).
 	notes := slices.Sorted(slices.Values(r.Notes))
 	var header []string
 	if r.Approved > 0 {
 		header = append(header, fmt.Sprintf("%d as approved", r.Approved))
 	}
 	if len(notes) > loggedNotes {
-		header = append(header, fmt.Sprintf("the first %d of %d notes", loggedNotes, len(notes)))
+		header = append(header, fmt.Sprintf("the first %d of %d notes on paths", loggedNotes, len(notes)))
 		notes = notes[:loggedNotes]
 	}
 	if r.Cut {
@@ -189,7 +192,7 @@ func loggedReport(r reconcile.WorkspaceReport) logEntry {
 		h = "; " + strings.Join(header, ", ")
 	}
 	return logEntry{Report: reconcile.Report{Read: r.Read, Published: r.Published, Written: r.Written, Removed: r.Removed,
-		Merged: r.Merged, Conflicts: r.Conflicts, Notes: notes}, header: h}
+		Merged: r.Merged, Conflicts: r.Conflicts, Notes: notes}, header: h, cycleNotes: r.CycleNotes}
 }
 
 // renderWorkspaceReport says what a workspace cycle did.
@@ -223,6 +226,7 @@ func renderWorkspaceReport(w io.Writer, r reconcile.WorkspaceReport, verbose boo
 	list("Waiting to be let in (--let-in)", r.Waiting, verbose)
 	list("Folders gone here whole, their deletions waiting (--let-go)", r.Vanished, true)
 	list("Other machines' changes held back here past the caps (--let-through)", r.Capped, true)
+	list("Of this cycle", r.CycleNotes, true)
 	list("Notes", r.Notes, verbose)
 	if r.Cut {
 		fmt.Fprintln(w, "The cycle stopped at its deadline, or was asked to stop: the next goes on.")
@@ -492,6 +496,9 @@ func printPlan(w io.Writer, plan reconcile.WorkspacePlan, verbose bool) {
 	if n := len(plan.CapsHold); n > 0 {
 		fmt.Fprintf(w, "Without an approval, this machine's caps would hold back %d of the versions to send.\n", n)
 	}
+	for _, n := range plan.Report.CycleNotes {
+		fmt.Fprintf(w, "  note: %s\n", n)
+	}
 	for _, n := range plan.Report.Notes[:first(len(plan.Report.Notes))] {
 		fmt.Fprintf(w, "  note: %s\n", n)
 	}
@@ -572,6 +579,6 @@ func keepPlanText(file string, plan reconcile.WorkspacePlan) error {
 	section("Every file to write here", write)
 	section("Every file to remove here", plan.Remove)
 	section("What the caps would hold without an approval", plan.CapsHold)
-	section("Notes", plan.Report.Notes)
+	section("Notes", slices.Concat(plan.Report.CycleNotes, plan.Report.Notes))
 	return atomicfile.Replace(file, []byte(b.String()))
 }

@@ -189,6 +189,12 @@ type WorkspaceReport struct {
 	Merged, Conflicts, Copies []string
 	// Notes are what a person should know.
 	Notes []string
+	// CycleNotes are what a person should know of the cycle as a whole: a
+	// cycle before it that did not end, objects the remote left, a stop
+	// request passed by. Said before Notes, and never cut (design, step 13,
+	// R11): per-path notes, sorted and cut at a hundred in the log, hid
+	// them.
+	CycleNotes []string
 	// Approved is how many versions it sent as a person approved them,
 	// out of the sender's caps (design, step 12, R3).
 	Approved int
@@ -347,6 +353,13 @@ func workspaceCycle(ctx context.Context, m Machine, p WorkspacePolicy, crash fun
 	s.release = p.release()
 	c := newRun(s, p, crash)
 	defer c.dropMerged()
+	ended, err := openCycleMark(m.State)
+	if err != nil {
+		return WorkspaceReport{}, err
+	}
+	if ended != "" {
+		c.r.CycleNotes = append(c.r.CycleNotes, ended)
+	}
 	if p.StopFile != "" {
 		// Read once before the cycle starts, so one asked to stop before it
 		// began stops at its first check; then once a second. A request
@@ -356,7 +369,7 @@ func workspaceCycle(ctx context.Context, m Machine, p WorkspacePolicy, crash fun
 			c.stop.Store(true)
 		}
 		if stale != "" {
-			c.r.Notes = append(c.r.Notes, stale)
+			c.r.CycleNotes = append(c.r.CycleNotes, stale)
 		}
 		watching := make(chan struct{})
 		defer close(watching)
@@ -373,6 +386,11 @@ func workspaceCycle(ctx context.Context, m Machine, p WorkspacePolicy, crash fun
 		err = errors.Join(c.keepRewritten(), s.save())
 	}
 	c.closeReport()
+	// The mark goes as the cycle returns, not as it panics: a cycle that
+	// panics is said by the next, as one stopped hard (found by the
+	// independent review of step 13c: the panic is said on a console the
+	// scheduled task does not have). Before the lock goes, deferred above.
+	closeCycleMark(m.State)
 	return c.r, err
 }
 
@@ -414,11 +432,11 @@ func (c *wrun) closeReport() {
 		}
 	}
 	if n := len(c.r.Held); n > 0 {
-		c.r.Notes = append(c.r.Notes, fmt.Sprintf("%d files the group keeps are held here by the rules or markers, not synchronized here (workspace status lists them)", n))
+		c.r.CycleNotes = append(c.r.CycleNotes, fmt.Sprintf("%d files the group keeps are held here by the rules or markers, not synchronized here (workspace status lists them)", n))
 	}
 	c.r.Waiting = slices.Sorted(maps.Keys(c.waiting))
 	if n := len(c.r.Waiting); n > 0 {
-		c.r.Notes = append(c.r.Notes, fmt.Sprintf("%d files kept out until now are let in by a change of rules or markers (%s): they wait until let in, as what goes up stays", n, strings.Join(sortedFirst(c.r.Waiting, 3), ", ")))
+		c.r.CycleNotes = append(c.r.CycleNotes, fmt.Sprintf("%d files kept out until now are let in by a change of rules or markers (%s): they wait until let in, as what goes up stays", n, strings.Join(sortedFirst(c.r.Waiting, 3), ", ")))
 	}
 	c.sayUnanswered()
 }
@@ -443,7 +461,7 @@ func (c *wrun) run(ctx context.Context) error {
 			c.r.Read += int(pos.Seq - before[machine]) //nolint:gosec // G115: positions only grow
 		}
 	}
-	c.r.Notes = append(c.r.Notes, s.departures()...)
+	c.r.CycleNotes = append(c.r.CycleNotes, s.departures()...)
 	if err := c.crash("read"); err != nil {
 		return err
 	}
@@ -601,7 +619,7 @@ func (c *wrun) scan(ctx context.Context) error {
 		if c.stop.Load() {
 			why = "the scan was asked to stop"
 		}
-		c.r.Notes = append(c.r.Notes, why+": what it did not read is read next cycle")
+		c.r.CycleNotes = append(c.r.CycleNotes, why+": what it did not read is read next cycle")
 	}
 	for _, n := range scan.Problems {
 		c.r.Notes = append(c.r.Notes, n.Path+": "+n.Problem)

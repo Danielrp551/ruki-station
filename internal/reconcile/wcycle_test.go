@@ -354,7 +354,7 @@ func TestAWorkspaceCyclePastItsDeadlineStopsAndTheNextGoesOn(t *testing.T) {
 		t.Fatalf("a cycle past its deadline: %+v, %v", r, err)
 	}
 	// Its scan was given a share of the time, and was cut too.
-	if !slices.ContainsFunc(r.Notes, func(n string) bool { return strings.Contains(n, "the scan ran out of time") }) {
+	if !slices.ContainsFunc(r.CycleNotes, func(n string) bool { return strings.Contains(n, "the scan ran out of time") }) {
 		t.Errorf("a cycle past its deadline does not say its scan was cut: %v", r.Notes)
 	}
 	laptop.cycle(t)

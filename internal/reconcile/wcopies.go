@@ -202,7 +202,7 @@ func (c *wrun) sayUnresolved() {
 	if copies+marked > 1 {
 		verb = "wait"
 	}
-	c.r.Notes = append(c.r.Notes, strings.Join(what, " and ")+" "+verb+" to be resolved: workspace status lists them")
+	c.r.CycleNotes = append(c.r.CycleNotes, strings.Join(what, " and ")+" "+verb+" to be resolved: workspace status lists them")
 }
 
 // plural says n of a thing, as one or many.
@@ -247,7 +247,7 @@ func (c *wrun) capCopies(groups [][]Version, done []mergeDone, whole bool) ([][]
 		}
 	}
 	if letting > 0 {
-		c.r.Notes = append(c.r.Notes, plural(letting, "conflict copy", "conflict copies")+" held back before let through")
+		c.r.CycleNotes = append(c.r.CycleNotes, plural(letting, "conflict copy", "conflict copies")+" held back before let through")
 	}
 	if total <= most {
 		if whole {
@@ -277,7 +277,7 @@ func (c *wrun) capCopies(groups [][]Version, done []mergeDone, whole bool) ([][]
 	slices.Sort(said)
 	s.state.CopiesSaid = said
 	slices.Sort(folders)
-	c.r.Notes = append(c.r.Notes, fmt.Sprintf("this cycle would make %d conflict copies, more than the %d one cycle may: held back until let through (%s...)", total, most, strings.Join(folders[:min(3, len(folders))], ", ")))
+	c.r.CycleNotes = append(c.r.CycleNotes, fmt.Sprintf("this cycle would make %d conflict copies, more than the %d one cycle may: held back until let through (%s...)", total, most, strings.Join(folders[:min(3, len(folders))], ", ")))
 	return keptGroups, kept
 }
 

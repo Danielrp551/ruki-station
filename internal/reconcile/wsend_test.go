@@ -30,7 +30,7 @@ func sendCycle(t *testing.T, w wstation, set func(*WorkspacePolicy), let bool) W
 // unsentSaid returns the note of a cycle that held back past the sender's
 // caps, "" for none.
 func unsentSaid(r WorkspaceReport) string {
-	for _, n := range r.Notes {
+	for _, n := range r.CycleNotes {
 		if strings.HasPrefix(n, "this machine's change would send ") {
 			return n
 		}

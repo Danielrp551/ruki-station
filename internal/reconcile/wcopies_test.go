@@ -27,7 +27,7 @@ func markersOn(t *testing.T, m Machine) map[string]bool {
 
 // unresolved says whether a cycle's notes count something to resolve.
 func unresolved(r WorkspaceReport) bool {
-	return slices.ContainsFunc(r.Notes, func(n string) bool { return strings.HasSuffix(n, "to be resolved: workspace status lists them") })
+	return slices.ContainsFunc(r.CycleNotes, func(n string) bool { return strings.HasSuffix(n, "to be resolved: workspace status lists them") })
 }
 
 // A conflict copy and a file left with conflict markers are in sight on
@@ -64,8 +64,8 @@ func TestConflictCopiesAndMarkedFilesAreInSightUntilResolved(t *testing.T) {
 	pc.cycle(t)
 	want := "1 conflict copy and 1 file with conflict markers wait to be resolved: workspace status lists them"
 	for _, rep := range []WorkspaceReport{r, again} {
-		if !slices.Contains(rep.Notes, want) {
-			t.Errorf("a cycle says %q", rep.Notes)
+		if !slices.Contains(rep.CycleNotes, want) {
+			t.Errorf("a cycle says %q", rep.CycleNotes)
 		}
 	}
 	copyPath := workspace.CopyName("a.md", contentNameOn(t, pc.Machine, other))
@@ -150,7 +150,7 @@ func TestACopyNamesTheFirstVersionThatHeldItsContent(t *testing.T) {
 	pc.cycle(t)
 	pc.put(t, "a.md", theirs)
 	putAt(mine, later) // the laptop holds it again, a change made apart from the PC's
-	if r := pc.cycle(t); len(r.Copies) != 1 || !slices.Contains(r.Notes, "1 conflict copy waits to be resolved: workspace status lists them") {
+	if r := pc.cycle(t); len(r.Copies) != 1 || !slices.Contains(r.CycleNotes, "1 conflict copy waits to be resolved: workspace status lists them") {
 		t.Fatalf("the PC's merge: %+v", r)
 	}
 	st, err := Inspect(pc.Identity, pc.State)
@@ -240,7 +240,7 @@ func TestCopiesPastTheCapPerCycleWaitUntilLetThrough(t *testing.T) {
 	held := "this cycle would make 3 conflict copies, more than the 2 one cycle may: held back until let through (x/, y/...)"
 	for i := range 2 {
 		r := capped(false)
-		if len(r.Copies) != 0 || !slices.Contains(r.Notes, held) {
+		if len(r.Copies) != 0 || !slices.Contains(r.CycleNotes, held) {
 			t.Fatalf("cycle %d: %+v", i+1, r)
 		}
 		// Said in that one note, not one each.
@@ -254,7 +254,7 @@ func TestCopiesPastTheCapPerCycleWaitUntilLetThrough(t *testing.T) {
 		}
 	}
 	r := capped(true)
-	if len(r.Copies) != 3 || !slices.Contains(r.Notes, "3 conflict copies held back before let through") {
+	if len(r.Copies) != 3 || !slices.Contains(r.CycleNotes, "3 conflict copies held back before let through") {
 		t.Fatalf("let through: %+v", r)
 	}
 	laptop.cycle(t)
@@ -265,7 +265,7 @@ func TestCopiesPastTheCapPerCycleWaitUntilLetThrough(t *testing.T) {
 		pc.put(t, f, "the PC's again\n")
 	}
 	laptop.cycle(t)
-	if r := capped(false); len(r.Copies) != 0 || !slices.Contains(r.Notes, held) {
+	if r := capped(false); len(r.Copies) != 0 || !slices.Contains(r.CycleNotes, held) {
 		t.Errorf("another wave: %+v", r)
 	}
 }
@@ -427,7 +427,7 @@ func TestALetGoesThoughAnotherWaveIsHeld(t *testing.T) {
 	stoppedAt(t, laptop, "record")
 	r := cappedCopies(t, pc, 2, true)
 	held := "this cycle would make 3 conflict copies, more than the 2 one cycle may: held back until let through (y/...)"
-	if len(r.Copies) != 3 || !strings.HasPrefix(r.Copies[0], "x/") || !slices.Contains(r.Notes, held) {
+	if len(r.Copies) != 3 || !strings.HasPrefix(r.Copies[0], "x/") || !slices.Contains(r.CycleNotes, held) {
 		t.Errorf("the first let through and the later held: %+v", r)
 	}
 }
