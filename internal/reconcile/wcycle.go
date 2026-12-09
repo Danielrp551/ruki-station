@@ -119,6 +119,8 @@ type WorkspacePolicy struct {
 	// fetchBytes (wfetch.go): the tests' way to see the limits bind.
 	fetchGets  int
 	fetchBytes int64
+	// hardAfter, when set, stands for hardAfter (wunavail.go).
+	hardAfter time.Duration
 	// scanBy, when set, is when the scan stops reading, from the cycle's
 	// start, in place of six tenths of Deadline: a test's way to cut a scan
 	// without the cycle running late.
@@ -272,10 +274,16 @@ type wrun struct {
 	// machine's could not be stored. A first synchronization ends only with
 	// whole and settle set and everything local() made published (design,
 	// step 12, R1).
-	stop        atomic.Bool
-	whole       bool
-	settle      bool
-	storeFailed bool
+	stop atomic.Bool
+	// unansweredInRow and unansweredAll count the objects the remote left
+	// unanswered (wunavail.go); gaveOut is set once unansweredRun were in a
+	// row, by the error gaveOutBy says, and stops the cycle as cut.
+	unansweredInRow, unansweredAll atomic.Int32
+	gaveOut                        atomic.Bool
+	gaveOutBy                      atomic.Value
+	whole                          bool
+	settle                         bool
+	storeFailed                    bool
 	// scanCut is set when the scan was cut; heldHere and unknownHere are the
 	// folds of what it held and could not tell; approvedSend, the groups an
 	// approval sends, by their first path (wpreview.go).
@@ -412,6 +420,7 @@ func (c *wrun) closeReport() {
 	if n := len(c.r.Waiting); n > 0 {
 		c.r.Notes = append(c.r.Notes, fmt.Sprintf("%d files kept out until now are let in by a change of rules or markers (%s): they wait until let in, as what goes up stays", n, strings.Join(sortedFirst(c.r.Waiting, 3), ", ")))
 	}
+	c.sayUnanswered()
 }
 
 func (c *wrun) run(ctx context.Context) error {
@@ -548,7 +557,7 @@ func (c *wrun) run(ctx context.Context) error {
 // late tells whether the cycle is past its deadline, or asked to stop: it
 // is read from the writers' goroutines too.
 func (c *wrun) late() bool {
-	return c.stop.Load() || c.p.Deadline > 0 && time.Since(c.start) > c.p.Deadline
+	return c.stop.Load() || c.gaveOut.Load() || c.p.Deadline > 0 && time.Since(c.start) > c.p.Deadline
 }
 
 // freeze leaves path as it is this cycle, saying why.
@@ -1212,7 +1221,7 @@ func (c *wrun) publish(ctx context.Context) error {
 	for len(c.groups) > 0 {
 		// The merges a cycle made before its deadline are published past it
 		// (wmergecycle.go, mergeAll); not past a person's stop.
-		if c.late() && (!c.merging || c.stop.Load()) {
+		if c.late() && (!c.merging || c.stop.Load() || c.gaveOut.Load()) {
 			return errCut
 		}
 		n, count := 0, 0
@@ -1329,14 +1338,19 @@ func (c *wrun) storeAll(ctx context.Context, batch [][]Version, blobs map[string
 		err           error
 	}
 	results := make([]result, len(todo))
-	ctx, stop := context.WithCancel(ctx)
+	// The puts, and the reading back of a name taken, are cut at the
+	// cycle's hard deadline (found by the independent review of step 13b:
+	// a batch begun at the deadline ran on past the task's ten minutes).
+	hard, endHard := c.hardContext(ctx)
+	defer endHard()
+	ctx, stop := context.WithCancel(hard)
 	defer stop()
 	slots := make(chan struct{}, puts)
 	var wg sync.WaitGroup
 	untried := map[string]bool{}
 	for i, content := range todo {
 		slots <- struct{}{}
-		if c.late() && (!c.merging || c.stop.Load()) {
+		if c.late() && (!c.merging || c.stop.Load() || c.gaveOut.Load()) {
 			<-slots
 			for _, rest := range todo[i:] {
 				untried[rest] = true
@@ -1354,6 +1368,8 @@ func (c *wrun) storeAll(ctx context.Context, batch [][]Version, blobs map[string
 				sum, _ := hexSum(f.Hash)
 				blob, err = c.s.storeBlob(ctx, filepath.Join(c.p.Root, filepath.FromSlash(f.Path)), f.Size, sum)
 			}
+			err = asUntried(ctx, err)
+			c.answered(err)
 			results[i] = result{content, blob, err}
 			if err != nil && !pathOnlyStore(err) {
 				stop()
@@ -1379,6 +1395,10 @@ func (c *wrun) storeAll(ctx context.Context, batch [][]Version, blobs map[string
 			failed[r.content] = r.err.Error()
 		case errors.Is(r.err, remote.ErrConflict):
 			failed[r.content] = "no name of its content is free on the remote: " + r.err.Error()
+		case unanswered(r.err):
+			// The remote did not take it now: its paths go with a later
+			// cycle's publish (step 13, 13b).
+			failed[r.content] = "the remote did not take it now: " + r.err.Error()
 		default:
 			// The error that stopped the puts, not a put it stopped: found by
 			// the independent review, a stopped put's cancel hid the cause.
@@ -1397,7 +1417,7 @@ func (c *wrun) storeAll(ctx context.Context, batch [][]Version, blobs map[string
 // content's paths, not the cycle.
 func pathOnlyStore(err error) bool {
 	return errors.Is(err, ledger.ErrChangedWhileRead) || errors.Is(err, fs.ErrNotExist) || errors.Is(err, remote.ErrConflict) ||
-		errors.Is(err, errUnreadable)
+		errors.Is(err, errUnreadable) || unanswered(err)
 }
 
 // write writes here what the other machines published: every path with
@@ -1655,10 +1675,12 @@ func (c *wrun) work(ctx context.Context, jobs []wjob, local map[string]string) e
 		}
 	}
 	ctx, stop := context.WithCancel(ctx)
-	fx := c.newFetches(ctx, needs)
+	fetchCtx, endFetches := c.hardContext(ctx)
+	fx := c.newFetches(fetchCtx, needs)
 	defer func() {
 		stop()
 		fx.close()
+		endFetches()
 	}()
 	done := make(chan wdone)
 	var wg sync.WaitGroup
@@ -1751,6 +1773,10 @@ func contentFailed(j wjob, err error) (wdone, bool) {
 		return wdone{}, false
 	case errors.Is(err, fs.ErrNotExist):
 		return wdone{job: j, err: errNotArrived}, true
+	case unanswered(err):
+		// The remote did not give it now: the file waits for a later cycle
+		// (step 13, 13b), as one not arrived.
+		return wdone{job: j, err: err}, true
 	case errors.Is(err, errBlobUnread) || errors.Is(err, remote.ErrTooLarge):
 		// Found by the independent review of the cycle: one blob a remote
 		// damaged stopped every cycle; it withholds one file, not every

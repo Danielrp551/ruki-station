@@ -28,6 +28,14 @@ All notable changes to this project are recorded here. The format follows
   is busy has the gets halved, then given back; a served remote says how
   many requests it serves at once and is kept under it. A first
   synchronization is no longer one get at a time in a large folder.
+- A blob the remote does not take or give now, after its tries (no answer,
+  an answer to slow down, an error of the remote's own, a stall), leaves its
+  file for the next cycle instead of ending the cycle; the others go on.
+  Eight in a row, not counting answers to slow down, stop the cycle as cut.
+  Blob gets and puts are cut a minute past the cycle's deadline, untried,
+  so a run ends within the scheduled task's ten minutes. A retry waits a
+  step that doubles, longer after a 429 or a 503, a put's never under a
+  second, and a random draw of up to the step again.
 - A workspace cycle is bounded by its deadline and by the bytes of a batch;
   a first synchronisation ends only after a whole scan; workspace change
   records carry when they were published and by which release.

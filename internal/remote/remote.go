@@ -120,6 +120,14 @@ var ErrTooLarge = errors.New("remote: the object is larger than allowed")
 // ErrName reports a name outside the grammar every remote accepts.
 var ErrName = errors.New("remote: not a valid object name")
 
+// ErrUnavailable reports a request the remote did not serve, after its
+// tries, for a cause a later try may not meet: no answer, an answer to slow
+// down (429, 503), an error of its own (a 5xx but 501), a transfer that
+// stalled. A reader of many objects leaves that one for later and goes on
+// with the others (step 13, 13b): R2's own incidents last from minutes to
+// hours.
+var ErrUnavailable = errors.New("remote: not answered now")
+
 // Store puts data under name, and counts a name that already holds exactly
 // data as stored, so a writer that stopped after a put and runs again
 // carries on. A name holding anything else is an error matching ErrConflict.

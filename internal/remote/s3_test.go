@@ -81,6 +81,8 @@ func TestS3RetriesWhatMaySucceed(t *testing.T) {
 		{http.StatusBadRequest, "RequestTimeout", 1, true, 2},
 		{520, "", 1, true, 2}, // Cloudflare's own
 		{http.StatusInternalServerError, "InternalError", 100, false, attempts},
+		{http.StatusServiceUnavailable, "SlowDown", 100, false, attempts},
+		{http.StatusServiceUnavailable, "ServiceUnavailable", 100, false, attempts},
 		{http.StatusNotImplemented, "NotImplemented", 100, false, 1},
 		{http.StatusForbidden, "AccessDenied", 100, false, 1},
 		{http.StatusBadRequest, "InvalidArgument", 100, false, 1},
@@ -113,13 +115,91 @@ func TestS3RetriesWhatMaySucceed(t *testing.T) {
 		if got := s.Throttled(); got != slowed {
 			t.Errorf("%d %s: %d answers counted as saying to slow down, want %d", c.status, c.code, got, slowed)
 		}
+		// A put's waits: a step that doubles from backoff, or from
+		// slowBackoff after a 429 or a 503, never under a second (R2 takes
+		// one write a second to a name), and a draw of up to the step again
+		// (step 13, 13b).
+		base := backoff
+		if slowed > 0 {
+			base = slowBackoff
+		}
 		for i, w := range waits {
-			if least := backoff << i; w < least || w >= 2*least {
-				t.Errorf("%d %s: wait %d was %v, want at least %v and under %v", c.status, c.code, i, w, least, 2*least)
+			if step := max(putSpacing, base<<i); w < step || w >= 2*step {
+				t.Errorf("%d %s: wait %d was %v, want %v to under %v", c.status, c.code, i, w, step, 2*step)
 			}
 		}
-		if !c.succeeds && c.wantTries == attempts && !strings.Contains(fmt.Sprint(err), "gave up") {
-			t.Errorf("a failure that lasts = %v, want it said that it gave up", err)
+		if !c.succeeds && c.wantTries == attempts && (!strings.Contains(fmt.Sprint(err), "gave up") || !errors.Is(err, ErrUnavailable)) {
+			t.Errorf("a failure that lasts = %v, want it said that it gave up, as ErrUnavailable", err)
+		}
+		if !c.succeeds && c.wantTries < attempts && errors.Is(err, ErrUnavailable) {
+			t.Errorf("a failure no try may mend = %v, said as ErrUnavailable", err)
+		}
+		// Slowed down is a 429, or a 503 that says SlowDown: R2's
+		// ServiceUnavailable is the remote down, not busy.
+		want := c.status == http.StatusTooManyRequests || c.status == http.StatusServiceUnavailable && c.code == "SlowDown"
+		if !c.succeeds && c.wantTries == attempts && SlowedDown(err) != want {
+			t.Errorf("%d %s: a failure that lasts said slowed down %v, want %v", c.status, c.code, SlowedDown(err), want)
+		}
+	}
+}
+
+// A get's waits: a step that doubles from backoff, and a draw of up to the
+// step again, with no floor: the spacing of puts is a put's.
+func TestS3GetWaitsDoubleWithADraw(t *testing.T) {
+	t.Parallel()
+	f := s3fake.New(t)
+	s := openFake(t, f, "")
+	var waits []time.Duration
+	s.sleep = func(_ context.Context, d time.Duration) error { waits = append(waits, d); return nil }
+	f.Fault = func(w http.ResponseWriter, _ *http.Request, _ []byte) bool {
+		s3fake.WriteError(w, http.StatusInternalServerError, "InternalError")
+		return true
+	}
+	for range 50 {
+		_, err := s.Get(t.Context(), "format", 10)
+		if !errors.Is(err, ErrUnavailable) || SlowedDown(err) {
+			t.Fatalf("a get the remote never served = %v, want ErrUnavailable, not slowed down", err)
+		}
+	}
+	least, most := map[int]time.Duration{}, map[int]time.Duration{}
+	for k, w := range waits {
+		i := k % (attempts - 1)
+		if step := backoff << i; w < step || w >= 2*step {
+			t.Errorf("wait %d was %v, want %v to under %v", i, w, step, 2*step)
+		}
+		if least[i] == 0 || w < least[i] {
+			least[i] = w
+		}
+		most[i] = max(most[i], w)
+	}
+	for i := range attempts - 1 {
+		if least[i] == most[i] {
+			t.Errorf("wait %d was %v in all 50 gets: no draw", i, least[i])
+		}
+	}
+}
+
+// After a 503, a get's step doubles from slowBackoff, not backoff: a busy or
+// troubled remote is given longer.
+func TestS3WaitsLongerAfterAnAnswerToSlowDown(t *testing.T) {
+	t.Parallel()
+	f := s3fake.New(t)
+	s := openFake(t, f, "")
+	var waits []time.Duration
+	s.sleep = func(_ context.Context, d time.Duration) error { waits = append(waits, d); return nil }
+	f.Fault = func(w http.ResponseWriter, _ *http.Request, _ []byte) bool {
+		s3fake.WriteError(w, http.StatusServiceUnavailable, "SlowDown")
+		return true
+	}
+	for range 20 {
+		if _, err := s.Get(t.Context(), "format", 10); !errors.Is(err, ErrUnavailable) || !SlowedDown(err) {
+			t.Fatalf("a get answered 503 SlowDown every time = %v, want ErrUnavailable, slowed down", err)
+		}
+	}
+	for k, w := range waits {
+		i := k % (attempts - 1)
+		if step := slowBackoff << i; w < step || w >= 2*step {
+			t.Errorf("wait %d after an answer to slow down was %v, want %v to under %v", i, w, step, 2*step)
 		}
 	}
 }

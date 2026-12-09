@@ -505,11 +505,14 @@ func (s *S3) pages(ctx context.Context, prefix, delimiter string, take func(list
 }
 
 // attempts is how many times a request is sent before its failure is
-// returned; the waits between them grow from backoff, at random up to
-// twice as long, so machines that failed together do not retry together.
+// returned; the waits between them (retryWait) are drawn at random under a
+// cap that doubles from backoff, or from slowBackoff after an answer to
+// slow down, a put's never under putSpacing.
 const (
-	attempts = 4
-	backoff  = 250 * time.Millisecond
+	attempts    = 4
+	backoff     = 250 * time.Millisecond
+	slowBackoff = time.Second
+	putSpacing  = time.Second
 )
 
 // retryable marks a failure a request may succeed after: the network, an
@@ -550,8 +553,7 @@ func (s *S3) do(ctx context.Context, op, method, key string, params []param, ext
 	var last error
 	for try := range attempts {
 		if try > 0 {
-			wait := backoff << (try - 1)
-			if err := s.sleep(ctx, wait+rand.N(wait)); err != nil { //nolint:gosec // G404: a retry's jitter needs no secrecy
+			if err := s.sleep(ctx, retryWait(method, try, last)); err != nil {
 				return err
 			}
 		}
@@ -568,7 +570,29 @@ func (s *S3) do(ctx context.Context, op, method, key string, params []param, ext
 		}
 		last = r.err
 	}
-	return fmt.Errorf("remote: %s %s: gave up after %d tries: %w", op, key, attempts, last)
+	return fmt.Errorf("remote: %s %s: gave up after %d tries: %w: %w", op, key, attempts, ErrUnavailable, last)
+}
+
+// retryWait is how long to wait before try, the last having failed with
+// last: a step that doubles each try, from backoff, or from slowBackoff
+// after a 429 or a 503, and a draw of up to that step again, so machines
+// that failed together do not retry together. A put's step is never under
+// putSpacing: R2 takes one write a second to a name (step 13, 13b). Full
+// jitter, drawn from nothing, was tried and left (found by the independent
+// review of step 13b): it cut the tries' expected wait to under a second,
+// and what cannot be left for a later cycle (memory's objects, records,
+// listings) then ended its cycle on a blip four tries used to ride out.
+func retryWait(method string, try int, last error) time.Duration {
+	base := backoff
+	var a *answer
+	if errors.As(last, &a) && (a.status == http.StatusTooManyRequests || a.status == http.StatusServiceUnavailable) {
+		base = slowBackoff
+	}
+	step := base << (try - 1)
+	if method == http.MethodPut {
+		step = max(step, putSpacing)
+	}
+	return step + rand.N(step) //nolint:gosec // G404: a retry's jitter needs no secrecy
 }
 
 // progress kicks a watchdog on every read, so that an attempt is cut only
@@ -698,6 +722,22 @@ func (a *answer) Error() string {
 		msg += " (the bucket is not there; nothing below it is taken for gone)"
 	}
 	return msg
+}
+
+// SlowedDown tells whether err ends with an answer telling to slow down
+// (429, 503): a remote busy, not down. Any error that says so by a
+// SlowDown method counts.
+func SlowedDown(err error) bool {
+	var s interface{ SlowDown() bool }
+	return errors.As(err, &s) && s.SlowDown()
+}
+
+// SlowDown tells whether a is an answer telling to slow down.
+// A 503 is one when it says SlowDown, as the served remote's do: R2's
+// ServiceUnavailable in an incident is the remote down, not busy (found by
+// the independent review of step 13b).
+func (a *answer) SlowDown() bool {
+	return a.status == http.StatusTooManyRequests || a.status == http.StatusServiceUnavailable && a.code == "SlowDown"
 }
 
 // answerError reads an error answer. A 404 for an object not there matches

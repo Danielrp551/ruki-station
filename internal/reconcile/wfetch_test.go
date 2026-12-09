@@ -26,6 +26,9 @@ type latentBlobs struct {
 	remote.Remote
 	d         time.Duration
 	slowAbove int32
+	// fail, when set, answers a get in place of the remote, when it
+	// returns an error: the k-th get (from 1) of blob name.
+	fail func(name string, k int32) error
 
 	now, most, gets atomic.Int32
 	slowdowns       atomic.Uint64
@@ -62,10 +65,20 @@ func (s *latentBlobs) Get(ctx context.Context, name string, limit int64) ([]byte
 	}
 	s.mu.Lock()
 	s.byName[name]++
+	k := int32(s.byName[name])
 	s.atOnce = append(s.atOnce, n)
 	s.order = append(s.order, name)
 	s.mu.Unlock()
-	time.Sleep(s.d)
+	select {
+	case <-time.After(s.d):
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if s.fail != nil {
+		if err := s.fail(name, k); err != nil {
+			return nil, err
+		}
+	}
 	data, err := s.Remote.Get(ctx, name, limit)
 	s.mu.Lock()
 	s.sizes[name] = len(data)

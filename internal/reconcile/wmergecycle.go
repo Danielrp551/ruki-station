@@ -321,7 +321,11 @@ func (c *wrun) bytesOf(ctx context.Context, path, content string) ([]byte, error
 			}
 		}
 	}
-	rc, _, err := s.openBlob(ctx, v.Blob, mergeLimit)
+	hard, end := c.hardContext(ctx)
+	defer end()
+	rc, _, err := s.openBlob(hard, v.Blob, mergeLimit)
+	err = asUntried(hard, err)
+	c.answered(err)
 	if err != nil {
 		return nil, err
 	}
@@ -341,7 +345,7 @@ func (c *wrun) bytesOf(ctx context.Context, path, content string) ([]byte, error
 // arrived, damaged, too large, or not the one its version names.
 func mergeReadFailed(err error) bool {
 	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, errBlobUnread) || errors.Is(err, remote.ErrTooLarge) ||
-		errors.Is(err, errNotItsContent)
+		errors.Is(err, errNotItsContent) || unanswered(err)
 }
 
 // readLimit reads the file at full, at most limit bytes.

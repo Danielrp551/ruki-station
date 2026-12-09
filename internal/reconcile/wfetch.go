@@ -164,7 +164,12 @@ type fetches struct {
 	// fetch fetches a blob into a temp: the session's fetchBlob, or a
 	// test's.
 	fetch func(ctx context.Context, blob string, limit int64) (string, int64, error)
-	calm  atomic.Int64 // gets ended since the last slow-down acted on
+	// answered is told what the remote did with each fetch (wunavail.go);
+	// stopped tells whether the cycle stopped (late): a fetch whose turn
+	// comes then gets nothing, untried.
+	answered func(error)
+	stopped  func() bool
+	calm     atomic.Int64 // gets ended since the last slow-down acted on
 	// needs is, for each blob, how many jobs of the pass take it from its
 	// blob (needsBlob): its fetch is kept until the last of them took it,
 	// so each content is fetched once in a pass (found by the independent
@@ -184,7 +189,8 @@ func (c *wrun) newFetches(ctx context.Context, needs map[string]int) *fetches {
 		most = min(most, max(fetchGetsLeast, a.AtOnce()*3/4))
 	}
 	f := &fetches{s: c.s, ctx: ctx, limit: c.p.BlobLimit, budget: fetchBytes, gets: newGate(most),
-		needs: needs, byBlob: map[string]*blobFetch{}, fetch: c.s.fetchBlob}
+		needs: needs, byBlob: map[string]*blobFetch{}, fetch: c.s.fetchBlob, answered: c.answered,
+		stopped: c.late}
 	if c.p.fetchBytes > 0 {
 		f.budget = c.p.fetchBytes
 	}
@@ -267,11 +273,25 @@ func (f *fetches) start(e *blobFetch) {
 		var path string
 		var n int64
 		err := f.gets.acquire(f.ctx)
-		if err == nil {
+		if err == nil && f.stopped != nil && f.stopped() {
+			// The cycle gave out, or reached its deadline, while this
+			// waited its turn: no writer will take what it would get (found
+			// with a remote down: every queued fetch still got).
+			f.gets.release()
+			err = errUntried
+		} else if err == nil {
 			path, n, err = f.fetch(f.ctx, e.blob, f.limit)
 			f.gets.release()
 			f.paced()
+			err = asUntried(f.ctx, err)
+			if f.answered != nil {
+				f.answered(err)
+			}
 		}
+		// A fetch still waiting its turn at the hard deadline is untried
+		// too, not a failure that stops the cycle (found by the independent
+		// review of step 13b).
+		err = asUntried(f.ctx, err)
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		e.path, e.err = path, err
