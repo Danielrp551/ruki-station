@@ -50,7 +50,7 @@ auto memory, kept the same on two machines.
   its first hours of work, 1,385 memory files identical on both by SHA-256,
   and no error in either log. It keeps running, and is watched.
 
-## 2. Anywhere (next)
+## 2. Anywhere (done, two checks left)
 
 - [x] An S3-compatible remote (Cloudflare R2 first): every promise a remote
   makes, kept on a real R2 bucket as on a fake one; each machine's access
@@ -59,25 +59,42 @@ auto memory, kept the same on two machines.
   the remote without it and start a new one, with a key of its own. The same
   moves a group to another remote, each machine in its own time; the new
   remote starts its history again, and every machine keeps the old one.
-- [ ] The two real machines on R2, one of them away from home.
-- [ ] A server mode of the same binary, so a home machine can be the remote,
-  reached over a private network.
+- [x] The two real machines on R2: memory's group moved there, 1,396 files,
+  and runs on it every five minutes.
+- [ ] One of them away from home, on another network.
+- [x] A server mode of the same binary, so a home machine can be the remote,
+  reached over a private network (Tailscale): every promise a remote makes
+  kept through it at home, from the other machine.
+- [ ] The same from away, and moving a group to it.
 - [ ] Later: taking a machine away without leaving the remote, its history
   kept, by making keys again within it. Designed and reviewed twice, and set
   aside: with no order between the machines' logs, each design reviewed could
   leave members apart.
 
-## 3. Work that is not in git
+## 3. Work that is not in git (done)
 
 Workspace folders also hold work no repository keeps: analysis folders,
 exports, notes; several gigabytes on a real machine.
 
-- Every file of a workspace that is not inside a git repository, kept the
-  same on every machine.
-- Text merged three ways, as memory is; large or binary files replaced
-  whole, both versions kept when two machines changed them.
+- [x] Every file of a workspace root that is not inside a git repository,
+  kept the same on every machine: a second group beside memory's, with a
+  remote of its own.
+- [x] Text merged three ways, as memory is; large or binary files kept
+  whole, the other version beside them as a conflict copy, until a person
+  resolves it.
+- [x] Nothing sent before a person approves a preview of it: what would go,
+  what is kept out and why (secrets, caches, folders a machine keeps to
+  itself), what it costs to keep; caps on what one change may send, and on
+  what other machines' changes may do here.
+- [x] On the two real machines: a whole `C:\src` outside git, 72,762 files,
+  11 GiB, identical on both by SHA-256, and running on its own every five
+  minutes.
+- [x] Running well on its own, from what that use showed: contents fetched
+  ahead while files are written, an object the remote does not answer left
+  for the next cycle, a log that keeps its summaries and says a cycle that
+  did not end, and one status for both groups.
 
-## 4. Configuration, skills and plugins
+## 4. Configuration, skills and plugins (next)
 
 - Settings rendered per machine from a template, with the home folder and
   project paths as tokens; merged three ways by key.
