@@ -181,36 +181,69 @@ var errBlobUnread = errors.New("reconcile: the blob does not open")
 // Read succeeds. Close removes the temp. A blob not there is an error
 // matching fs.ErrNotExist.
 func (s *session) openBlob(ctx context.Context, name string, limit int64) (io.ReadCloser, int64, error) {
+	path, _, err := s.fetchBlob(ctx, name, limit)
+	if err != nil {
+		return nil, 0, err
+	}
+	rc, size, err := s.openFetched(path, name, limit)
+	if err != nil {
+		_ = os.Remove(path)
+		return nil, 0, err
+	}
+	return &blobReader{rc: rc, drop: func() { _ = os.Remove(path) }}, size, nil
+}
+
+// fetchBlob fetches the blob called name, of a content of at most limit
+// bytes, into a temp of the state folder, and returns the temp's path and
+// the blob's sealed size. It opens nothing: what the blob holds is checked
+// when the temp is opened (openFetched). The caller removes the temp. A
+// blob not there is an error matching fs.ErrNotExist.
+func (s *session) fetchBlob(ctx context.Context, name string, limit int64) (string, int64, error) {
 	temp, err := os.CreateTemp(s.m.State, atomicfile.TempPrefix+"fetch-*")
 	if err != nil {
-		return nil, 0, fmt.Errorf("reconcile: %w", err)
+		return "", 0, fmt.Errorf("reconcile: %w", err)
 	}
-	drop := func() {
-		_ = temp.Close()
-		_ = os.Remove(temp.Name())
-	}
+	var n int64
 	sealedLimit := ledger.SealedLimitV2(limit)
 	if st, ok := s.m.Remote.(remote.Streamer); ok {
-		_, err = st.GetTo(ctx, name, sealedLimit, fileSink{temp})
+		var info remote.Info
+		info, err = st.GetTo(ctx, name, sealedLimit, fileSink{temp})
+		n = info.Size
 	} else {
 		var sealed []byte
 		if sealed, err = s.m.Remote.Get(ctx, name, sealedLimit); err == nil {
-			_, err = io.Copy(temp, bytes.NewReader(sealed))
+			n, err = io.Copy(temp, bytes.NewReader(sealed))
 		}
 	}
-	if err == nil {
-		_, err = temp.Seek(0, io.SeekStart)
+	if cerr := temp.Close(); err == nil && cerr != nil {
+		err = fmt.Errorf("reconcile: %w", cerr)
 	}
 	if err != nil {
-		drop()
-		return nil, 0, err
+		_ = os.Remove(temp.Name())
+		return "", 0, err
 	}
-	rc, size, err := ledger.OpenBlobV2(s.key, s.state.Epoch, name, temp, limit)
+	return temp.Name(), n, nil
+}
+
+// openFetched opens the blob called name that fetchBlob put in the temp at
+// path, and returns a reader of its content, of at most limit bytes, and
+// the content's size. The blob is checked whole by the Read that gives the
+// content's last byte (ledger.OpenBlobV2): what was read before is not to
+// be kept unless that Read succeeds. Close closes the temp, and leaves it.
+func (s *session) openFetched(path, name string, limit int64) (io.ReadCloser, int64, error) {
+	f, err := os.Open(path) //nolint:gosec // G304: a temp of this machine's own state folder
 	if err != nil {
-		drop()
+		// Held by another program a moment (a scanner): the file waits for
+		// the next cycle, as a blob that does not open (found by the
+		// independent review of step 13a: it stopped the cycle).
 		return nil, 0, fmt.Errorf("%w: %s: %w", errBlobUnread, name, err)
 	}
-	return &blobReader{rc: rc, drop: drop}, size, nil
+	rc, size, err := ledger.OpenBlobV2(s.key, s.state.Epoch, name, f, limit)
+	if err != nil {
+		_ = f.Close()
+		return nil, 0, fmt.Errorf("%w: %s: %w", errBlobUnread, name, err)
+	}
+	return &blobReader{rc: rc, drop: func() { _ = f.Close() }}, size, nil
 }
 
 // blobReader is the content of a fetched blob, its temp removed when

@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"io"
 	"io/fs"
 	"maps"
@@ -116,6 +115,10 @@ type WorkspacePolicy struct {
 	// ungated runs a cycle on a machine whose preview no person approved:
 	// the tests' cycles, whose roots hold what each test put there.
 	ungated bool
+	// fetchGets and fetchBytes, when set, stand for fetchGets and
+	// fetchBytes (wfetch.go): the tests' way to see the limits bind.
+	fetchGets  int
+	fetchBytes int64
 	// scanBy, when set, is when the scan stops reading, from the cycle's
 	// start, in place of six tenths of Deadline: a test's way to cut a scan
 	// without the cycle running late.
@@ -1408,7 +1411,9 @@ func pathOnlyStore(err error) bool {
 // files would take half an hour one at a time. So they are written by
 // several writers at once, each folder by one of them, the folders made
 // first one after another (design, finding 9); what each did is kept here
-// one after another, as the store wants.
+// one after another, as the store wants. Fetching a blob costs far more, a
+// round trip of about 245 ms to R2: each writer has its next jobs' blobs
+// fetched while it writes (wfetch.go; step 13, 13a).
 func (c *wrun) write(ctx context.Context) error {
 	s := c.s
 	// The graph's paths again: the merges' copies are new (found by the
@@ -1613,40 +1618,72 @@ func (c *wrun) plan(path, head string) (wjob, bool) {
 	return job, true
 }
 
-// work does jobs with several writers, each folder by one, and keeps what
-// each did, one after another. A cycle past its deadline gives no writer
-// another job; an error that stops the cycle stops every writer.
+// work does jobs with several writers, each folder by one, the folders put
+// in queues by load, and keeps what each did, one after another. Each
+// writer looks fetchWindow jobs ahead and has their blobs fetched (fx); it
+// writes its jobs in their order. A cycle past its deadline gives no writer
+// another job; an error that stops the cycle stops every writer; no fetch
+// or temp outlives the pass.
 func (c *wrun) work(ctx context.Context, jobs []wjob, local map[string]string) error {
-	queues := make([][]wjob, writers)
-	for _, j := range jobs {
-		if j.skip {
-			continue
-		}
-		h := fnv.New32a()
-		_, _ = h.Write([]byte(workspace.Fold(j.dir)))
-		i := h.Sum32() % writers
-		queues[i] = append(queues[i], j)
-	}
-	ctx, stop := context.WithCancel(ctx)
-	defer stop()
-	done := make(chan wdone)
-	var wg sync.WaitGroup
-	for _, queue := range queues {
+	queues := queuesByLoad(jobs, writers)
+	// Every writer made before any starts: one that cannot be made stops the
+	// pass before a job is done, with no writer left running.
+	ws := make([]*workspace.Writer, len(queues))
+	for i, queue := range queues {
 		if len(queue) == 0 {
 			continue
 		}
 		w, err := workspace.NewWriter(c.p.Root, c.rules)
 		if err != nil {
+			for _, made := range ws {
+				if made != nil {
+					_ = made.Close()
+				}
+			}
 			return err
 		}
+		ws[i] = w
+	}
+	// How many jobs take each blob from its blob, for a fetch to be kept
+	// until the last of them (fetches.needs).
+	needs := map[string]int{}
+	for _, queue := range queues {
+		for _, j := range queue {
+			if c.needsBlob(j, local) {
+				needs[j.v.Blob]++
+			}
+		}
+	}
+	ctx, stop := context.WithCancel(ctx)
+	fx := c.newFetches(ctx, needs)
+	defer func() {
+		stop()
+		fx.close()
+	}()
+	done := make(chan wdone)
+	var wg sync.WaitGroup
+	for i, queue := range queues {
+		if len(queue) == 0 {
+			continue
+		}
+		w := ws[i]
 		wg.Go(func() {
 			defer func() { _ = w.Close() }()
-			for _, j := range queue {
+			// next is the first job the look ahead has not looked at; it looks
+			// at fetchWindow jobs from the one written, and stops, in order,
+			// at the first whose blob finds no room.
+			next := 0
+			for i, j := range queue {
 				if ctx.Err() != nil || c.late() {
 					return
 				}
+				for next = max(next, i); next < len(queue) && next < i+fetchWindow; next++ {
+					if c.needsBlob(queue[next], local) && !fx.ahead(queue[next]) {
+						break
+					}
+				}
 				select {
-				case done <- c.do(ctx, w, j, local):
+				case done <- c.do(ctx, w, j, local, fx):
 				case <-ctx.Done():
 					return
 				}
@@ -1678,7 +1715,7 @@ func (c *wrun) work(ctx context.Context, jobs []wjob, local map[string]string) e
 
 // do writes or removes job's path with w, as one writer; it touches nothing
 // of the cycle's but what it reads.
-func (c *wrun) do(ctx context.Context, w *workspace.Writer, j wjob, local map[string]string) wdone {
+func (c *wrun) do(ctx context.Context, w *workspace.Writer, j wjob, local map[string]string, fx *fetches) wdone {
 	if j.v.Content == "" {
 		if j.expect != workspace.Absent {
 			if err := w.Remove(j.path, j.expect); err != nil {
@@ -1687,7 +1724,7 @@ func (c *wrun) do(ctx context.Context, w *workspace.Writer, j wjob, local map[st
 		}
 		return wdone{job: j}
 	}
-	data, closeData, here, err := c.content(ctx, j.v, local)
+	data, closeData, here, err := c.content(ctx, j, local, fx)
 	if d, stop := contentFailed(j, err); stop {
 		return d
 	}
@@ -1697,7 +1734,7 @@ func (c *wrun) do(ctx context.Context, w *workspace.Writer, j wjob, local map[st
 	// independent review of step 9b2: the write was refused, and the
 	// content was nowhere here until the next cycle.
 	if here && errors.Is(err, errNotItsContent) {
-		data, closeData, _, err = c.content(ctx, j.v, nil)
+		data, closeData, _, err = c.content(ctx, j, nil, fx)
 		if d, stop := contentFailed(j, err); stop {
 			return d
 		}
@@ -1794,9 +1831,14 @@ func parentOf(path string) string {
 // errNotItsContent reports a content that is not the one its version names.
 var errNotItsContent = errors.New("its content is not the one its version names")
 
-// content returns a reader of v's content: a file here that holds it,
-// copied, or its blob, fetched (design, item 8).
-func (c *wrun) content(ctx context.Context, v Version, local map[string]string) (io.Reader, func() error, bool, error) {
+// content returns a reader of job j's content: a file here that holds it,
+// copied, or its blob, fetched (design, item 8), through fx, often ahead of
+// the writer (step 13, 13a). The blob is opened here, by the writer, when
+// it writes j. With local nil, a copy from a file here failed: the blob is
+// fetched for j though fx did not count it.
+func (c *wrun) content(ctx context.Context, j wjob, local map[string]string, fx *fetches) (io.Reader, func() error, bool, error) {
+	counted := local != nil && c.needsBlob(j, local)
+	v := j.v
 	// A merge this cycle made, from the file it was kept in: checked as a
 	// file here is, and fetched if it is not that content.
 	if m, ok := c.mergedFiles[v.Content]; ok && local != nil {
@@ -1811,11 +1853,27 @@ func (c *wrun) content(ctx context.Context, v Version, local map[string]string) 
 			return f, f.Close, true, nil
 		}
 	}
-	rc, _, err := c.s.openBlob(ctx, v.Blob, c.p.BlobLimit)
+	e := fx.take(j, counted)
+	select {
+	case <-e.done:
+	case <-ctx.Done():
+		// The pass ends: what e holds goes with it (fetches.close).
+		return nil, nil, false, ctx.Err()
+	}
+	if e.err != nil {
+		fx.release(e)
+		return nil, nil, false, e.err
+	}
+	rc, _, err := c.s.openFetched(e.path, v.Blob, c.p.BlobLimit)
 	if err != nil {
+		fx.release(e)
 		return nil, nil, false, err
 	}
-	return rc, rc.Close, false, nil
+	return rc, func() error {
+		err := rc.Close()
+		fx.release(e)
+		return err
+	}, false, nil
 }
 
 // wrote keeps, in one entry, that path is now version id here and what its

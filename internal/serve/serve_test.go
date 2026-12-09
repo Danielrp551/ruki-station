@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -209,5 +210,15 @@ func TestTooManyRequestsAtOnceAreToldToWait(t *testing.T) {
 	}
 	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "SlowDown") {
 		t.Errorf("a request over the limit = %d %s", w.Code, w.Body.String())
+	}
+	// Every answer, served or told to wait, says how many the server serves
+	// at once, for a client fetching many to keep under it (step 13, 13a).
+	if got := w.Header().Get(remote.AtOnceHeader); got != "1" {
+		t.Errorf("an answer says the server serves %q at once, want 1", got)
+	}
+	served := httptest.NewRecorder()
+	limit(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), maxInFlight).ServeHTTP(served, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
+	if got := served.Header().Get(remote.AtOnceHeader); got != strconv.Itoa(maxInFlight) {
+		t.Errorf("a served answer says the server serves %q at once, want %d", got, maxInFlight)
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -75,6 +76,34 @@ type S3 struct {
 	sleep    func(context.Context, time.Duration) error
 	stall    time.Duration
 	maxPages int
+	// throttled counts the answers that said to slow down (429, 503): a
+	// reader fetching many at once lowers how many (step 13, 13a).
+	// It is behind a pointer, as an S3 value is copied to be printed.
+	throttled *atomic.Uint64
+	// atOnce is how many requests the remote said it serves at once
+	// (AtOnceHeader), 0 while it said nothing: a served remote says so.
+	atOnce *atomic.Int64
+}
+
+// AtOnceHeader is the header in which a remote says how many requests it
+// serves at once: the served remote's, past which it answers 503.
+const AtOnceHeader = "X-Ruki-At-Once"
+
+// AtOnce returns how many requests the remote said it serves at once, 0
+// while it said nothing.
+func (s *S3) AtOnce() int {
+	if s.atOnce == nil {
+		return 0
+	}
+	return int(s.atOnce.Load())
+}
+
+// Throttled returns how many answers so far said to slow down.
+func (s *S3) Throttled() uint64 {
+	if s.throttled == nil {
+		return 0
+	}
+	return s.throttled.Load()
 }
 
 type accessKey struct{ id, secret string }
@@ -138,13 +167,15 @@ func OpenS3(c S3Config, secret string, client *http.Client) (*S3, error) {
 	return &S3{
 		base:   &url.URL{Scheme: base.Scheme, Host: host},
 		bucket: c.Bucket, prefix: c.Prefix,
-		region:   region,
-		key:      &accessKey{id: c.KeyID, secret: secret},
-		client:   client,
-		now:      time.Now,
-		sleep:    sleepContext,
-		stall:    stallAfter,
-		maxPages: maxPages,
+		region:    region,
+		key:       &accessKey{id: c.KeyID, secret: secret},
+		client:    client,
+		now:       time.Now,
+		sleep:     sleepContext,
+		throttled: new(atomic.Uint64),
+		atOnce:    new(atomic.Int64),
+		stall:     stallAfter,
+		maxPages:  maxPages,
 	}, nil
 }
 
@@ -157,7 +188,9 @@ func newS3Client() *http.Client {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.TLSHandshakeTimeout = 15 * time.Second
 	t.ResponseHeaderTimeout = time.Minute
-	t.MaxIdleConnsPerHost = 8
+	// As many as a workspace cycle fetches at once (step 13, 13a): past
+	// the idle ones kept, each request makes a connection again.
+	t.MaxIdleConnsPerHost = 32
 	return &http.Client{
 		Transport:     t,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -618,6 +651,12 @@ func (s *S3) once(ctx context.Context, method, key string, params []param, extra
 	}()
 	kick()
 	r.Body = progressBody{progress{r.Body, kick}, r.Body}
+	if n, err := strconv.Atoi(r.Header.Get(AtOnceHeader)); err == nil && n > 0 && s.atOnce != nil {
+		s.atOnce.Store(int64(n))
+	}
+	if (r.StatusCode == http.StatusTooManyRequests || r.StatusCode == http.StatusServiceUnavailable) && s.throttled != nil {
+		s.throttled.Add(1)
+	}
 	if r.StatusCode == http.StatusTooManyRequests || (r.StatusCode >= 500 && r.StatusCode != http.StatusNotImplemented) {
 		return retry(answerError(method, key, r))
 	}

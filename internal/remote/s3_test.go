@@ -104,6 +104,15 @@ func TestS3RetriesWhatMaySucceed(t *testing.T) {
 		if got := f.Requests(); got != c.wantTries {
 			t.Errorf("%d %s: %d requests, want %d", c.status, c.code, got, c.wantTries)
 		}
+		// Answers that say to slow down are counted, for a reader fetching
+		// many at once to lower how many (step 13, 13a); others are not.
+		var slowed uint64
+		if c.status == http.StatusTooManyRequests || c.status == http.StatusServiceUnavailable {
+			slowed = uint64(min(c.failures, c.wantTries))
+		}
+		if got := s.Throttled(); got != slowed {
+			t.Errorf("%d %s: %d answers counted as saying to slow down, want %d", c.status, c.code, got, slowed)
+		}
 		for i, w := range waits {
 			if least := backoff << i; w < least || w >= 2*least {
 				t.Errorf("%d %s: wait %d was %v, want at least %v and under %v", c.status, c.code, i, w, least, 2*least)

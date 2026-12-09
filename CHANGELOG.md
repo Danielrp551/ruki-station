@@ -22,6 +22,12 @@ All notable changes to this project are recorded here. The format follows
 - The workspace group's formats are final: its marks, membership records,
   change records (format 2), version ids, blobs, merges and conflict copies'
   names are pinned by tests and read by every later version.
+- A workspace cycle fetches the blobs of the files it writes ahead of its
+  writers: up to 32 gets at once and 64 MiB held, each content once a pass,
+  the folders spread over the writers by load. A remote that answers that it
+  is busy has the gets halved, then given back; a served remote says how
+  many requests it serves at once and is kept under it. A first
+  synchronization is no longer one get at a time in a large folder.
 - A workspace cycle is bounded by its deadline and by the bytes of a batch;
   a first synchronisation ends only after a whole scan; workspace change
   records carry when they were published and by which release.

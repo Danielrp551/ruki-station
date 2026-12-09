@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -119,6 +120,9 @@ func limit(h http.Handler, n int) *limiter {
 }
 
 func (l *limiter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Every answer says how many requests the server serves at once, so a
+	// client that fetches many keeps under it (step 13, 13a).
+	w.Header().Set(remote.AtOnceHeader, strconv.Itoa(cap(l.slots)))
 	select {
 	case l.slots <- struct{}{}:
 		defer func() { <-l.slots }()
