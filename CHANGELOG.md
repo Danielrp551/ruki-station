@@ -55,6 +55,15 @@ All notable changes to this project are recorded here. The format follows
   lapsed is removed by the cycle that finds it, so it is said once.
   `workspace init` and `join` say they mark the root with .ruki-root; join
   said nothing was written there.
+- `status` and `workspace status` each say the other group: memory's status
+  a line on the workspace group (its remote, root, files, members, approval,
+  what waits to be resolved, its last cycle and a cycle under way), the
+  workspace's a line on memory's group, tried a few times while a memory
+  cycle holds its lock, then said busy (memory's own status tries a few
+  times too). A workspace cycle keeps what it did in its state folder as it
+  returns, and one that fails before it begins, as a root now in a
+  repository, keeps its failure; `workspace status` says it, with how long
+  ago, and a cycle under way or one that did not end.
 - A workspace cycle is bounded by its deadline and by the bytes of a batch;
   a first synchronisation ends only after a whole scan; workspace change
   records carry when they were published and by which release.

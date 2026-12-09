@@ -22,6 +22,7 @@ import (
 
 	"github.com/Danielrp551/ruki-station/internal/atomicfile"
 	"github.com/Danielrp551/ruki-station/internal/ledger"
+	"github.com/Danielrp551/ruki-station/internal/lockfile"
 	"github.com/Danielrp551/ruki-station/internal/remote"
 	"github.com/Danielrp551/ruki-station/internal/workspace"
 )
@@ -344,8 +345,15 @@ func workspaceCycle(ctx context.Context, m Machine, p WorkspacePolicy, crash fun
 		}
 		return WorkspaceReport{}, ErrStopAsked
 	}
+	began := time.Now()
 	s, err := open(m)
 	if err != nil {
+		// A state that does not open fails every cycle: kept, so a status
+		// says it, not an older cycle that ended well. A lock held is
+		// another's cycle, whose own result it keeps.
+		if !errors.Is(err, lockfile.ErrHeld) {
+			KeepFailedCycle(m.State, began, err)
+		}
 		return WorkspaceReport{}, err
 	}
 	defer s.close()
@@ -401,6 +409,8 @@ func workspaceCycle(ctx context.Context, m Machine, p WorkspacePolicy, crash fun
 	// panics is said by the next, as one stopped hard (found by the
 	// independent review of step 13c: the panic is said on a console the
 	// scheduled task does not have). Before the lock goes, deferred above.
+	// What it did is kept first, for a status to say (design, step 13, R12).
+	keepLastCycle(m.State, resultOf(c, err, time.Now()))
 	closeCycleMark(m.State)
 	return c.r, err
 }

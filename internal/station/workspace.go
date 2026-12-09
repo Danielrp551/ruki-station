@@ -157,6 +157,16 @@ type WorkspaceStatus struct {
 	// it waits for a member to enroll it, then for join here; only Machine,
 	// Fingerprint, Remote and Root are said.
 	Asked bool
+	// Last is what the last cycle that returned did, when HasLast; LastErr
+	// says a result that does not read (design, step 13, R12).
+	Last    reconcile.CycleResult
+	HasLast bool
+	LastErr error
+	// UnderWay is set while a cycle's mark is there: one runs now, or one
+	// did not end; Began is when it began, zero for a mark that does not
+	// read.
+	UnderWay bool
+	Began    time.Time
 }
 
 // WorkspaceStatus returns what this machine knows of its workspace group,
@@ -185,7 +195,34 @@ func (s Station) WorkspaceStatus() (WorkspaceStatus, error) {
 	if err != nil {
 		return WorkspaceStatus{}, err
 	}
-	return WorkspaceStatus{Status: st, Root: root}, nil
+	w := WorkspaceStatus{Status: st, Root: root}
+	w.Last, w.HasLast, w.LastErr = reconcile.LastCycle(ws.stateDir())
+	w.Began, w.UnderWay = reconcile.CycleUnderWay(ws.stateDir())
+	return w, nil
+}
+
+// ErrBusy is memory's group held by a cycle throughout a status's tries.
+var ErrBusy = errors.New("station: memory's group is busy now, a cycle holds its lock: run status again")
+
+// statusTries is how often a status of memory's group, said beside the
+// workspace group's, tries its lock, lockWait apart, before it says the
+// group is busy: a memory cycle holds it a moment, and a status does not
+// wait long (design, step 13, R12).
+const statusTries = 10
+
+// StatusNow returns memory's status as Status does, trying its lock a few
+// times; ErrBusy when a cycle holds it throughout.
+func (s Station) StatusNow() (Status, error) {
+	for try := 1; ; try++ {
+		st, err := s.Status()
+		switch {
+		case !errors.Is(err, lockfile.ErrHeld):
+			return st, err
+		case try == statusTries:
+			return Status{}, ErrBusy
+		}
+		time.Sleep(lockWait)
+	}
 }
 
 // Lists tells whether this group's state lists machine as a member that has

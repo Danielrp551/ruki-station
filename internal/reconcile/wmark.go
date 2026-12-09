@@ -43,7 +43,7 @@ func openCycleMark(state string) (string, error) {
 		}
 		said = fmt.Sprintf("a cycle that began at %s did not end: it was stopped hard, failed past recovering, or the machine stopped (what it kept is kept; this one goes on)", began)
 	}
-	if err := os.WriteFile(path, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600); err != nil {
+	if err := replaceUnflushed(path, []byte(time.Now().UTC().Format(time.RFC3339)+"\n")); err != nil {
 		return "", fmt.Errorf("reconcile: the mark of a cycle under way: %w", err)
 	}
 	return said, nil

@@ -127,20 +127,30 @@ var personWait = time.Second
 // (reconcile.ErrNotApproved).
 func (s Station) WorkspaceSync(ctx context.Context, o WorkspaceOptions) (reconcile.WorkspaceReport, error) {
 	ws := s.Workspace()
+	// A cycle that fails before it begins, every cycle until a person looks,
+	// is kept as the last cycle's result, for a status to say (found by the
+	// independent review of step 13e). A group not set up keeps none.
+	began := time.Now()
+	failed := func(err error) (reconcile.WorkspaceReport, error) {
+		if !errors.Is(err, ErrNotSetUp) {
+			reconcile.KeepFailedCycle(ws.stateDir(), began, err)
+		}
+		return reconcile.WorkspaceReport{}, err
+	}
 	m, err := ws.member()
 	if err != nil {
-		return reconcile.WorkspaceReport{}, err
+		return failed(err)
 	}
 	root, err := s.Root()
 	if err != nil {
-		return reconcile.WorkspaceReport{}, err
+		return failed(err)
 	}
 	// The root as init judged it, each cycle: a folder above it may have
 	// become a repository, a profile may lead into it (found by the
 	// independent review of step 8b). The scan judges the folders above it
 	// again, and this machine's folders it does not know.
 	if _, err := ws.checkRoot(root, ws.recordedFolders()...); err != nil {
-		return reconcile.WorkspaceReport{}, err
+		return failed(err)
 	}
 	p := s.policy(root, o)
 	var r reconcile.WorkspaceReport

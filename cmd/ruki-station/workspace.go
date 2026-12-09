@@ -355,6 +355,7 @@ func workspaceStatus(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "Machine:     %s\nFingerprint: %s\nRemote:      %s\nRoot:        %s\n", s.Machine, s.Fingerprint, s.Remote, s.Root)
 	if s.Asked {
 		fmt.Fprintln(stdout, "\nThis machine has asked to join the workspace group: a member enrolls it, then it joins here with what that member shows.")
+		sayMemoryGroup(stdout, st)
 		return 0
 	}
 	fmt.Fprintf(stdout, "Group code:  %s\nEpoch:       %d\n", s.Group, s.Epoch)
@@ -368,6 +369,7 @@ func workspaceStatus(args []string, stdout, stderr io.Writer) int {
 	} else {
 		fmt.Fprintf(stdout, "Approval: %s, %s; %d of the versions it named still to send.\n", s.Approved, s.ApprovedAt.Format(time.DateTime), s.ApprovedLeft)
 	}
+	sayLastCycle(stdout, s, "", time.Now())
 	if len(s.Unmerged) > 0 {
 		fmt.Fprintf(stdout, "Changed apart on two machines (%d):\n", len(s.Unmerged))
 		for _, p := range s.Unmerged {
@@ -390,6 +392,7 @@ func workspaceStatus(args []string, stdout, stderr io.Writer) int {
 	if s.Unread > 0 {
 		fmt.Fprintf(stdout, "The last %d bytes of this machine's state could not be read: a cycle was writing them, or they are damaged. Run status again.\n", s.Unread)
 	}
+	sayMemoryGroup(stdout, st)
 	return 0
 }
 

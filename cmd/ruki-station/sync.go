@@ -405,7 +405,8 @@ func syncStatus(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
-	s, err := st.Status()
+	// Tried a few times: a memory cycle holds the lock a moment (step 13, 13e).
+	s, err := st.StatusNow()
 	if err != nil {
 		return fail(stderr, err)
 	}
@@ -424,5 +425,6 @@ func syncStatus(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stdout, "  %s\n", p)
 		}
 	}
+	sayWorkspaceGroup(stdout, st)
 	return 0
 }

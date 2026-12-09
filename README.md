@@ -212,9 +212,10 @@ the log is moved aside at 1 MiB, five generations kept, the detail log at
 8 MiB, one kept; a log held open so it cannot move is written all the same,
 and says so. A workspace cycle holds a small mark in its state folder while
 it runs, so a cycle stopped hard, crashed or stopped with the machine is
-said by the next one that returns, even one that fails. A cycle that does
-nothing and has nothing wrong writes nothing else, its state included, so
-running one every few minutes costs little: over a network share, an idle cycle takes about a
+said by the next one that returns, even one that fails; as it returns it
+keeps what it did beside the mark, which `workspace status` says. A cycle
+that does nothing and has nothing wrong writes nothing else, its state
+included, so running one every few minutes costs little: over a network share, an idle cycle takes about a
 third of a second, and a few seconds on a busy machine.
 
 On Windows, [`scripts/schedule-sync.ps1`](scripts/schedule-sync.ps1) registers
@@ -295,6 +296,10 @@ first, files that run, files from the internet, folders programs write
 passing files in), what is kept out and why (every secret by name), what it
 would write here, the files changed on two machines apart and what their
 merge makes, and what it costs to keep; then it gives a code.
+`status` and `workspace status`, once their own group reads, each say the
+other group too: its remote, files and members, and for the workspace group
+its approval, what waits to be resolved, its last cycle (when, how it ended,
+its counts) and a cycle under way.
 `workspace sync --approve <code>` approves exactly that list, within a day,
 and runs the cycle: what was approved goes out of the caps until sent, and
 anything else goes through them. A first synchronisation takes many cycles,
