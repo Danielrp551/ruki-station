@@ -373,35 +373,43 @@ func TestQueuesAreFilledByLoad(t *testing.T) {
 
 // A blob fetched holds its own sealed bytes of the budget, not the most its
 // content's size may seal to: contents that compress leave room for many
-// more fetched and waiting to be written than the reservations alone would.
-func TestBytesHeldAreTheBlobsOwnOnceFetched(t *testing.T) {
+// more fetched and waiting to be written. Told with the fetch injected: a
+// count of blobs waiting at each write depends on which is faster, the
+// writer or the fetches, and a CI runner on macOS had the writer win.
+func TestAFetchHoldsItsBlobsOwnBytes(t *testing.T) {
 	t.Parallel()
-	laptop, pc := workspaceStations(t)
-	for i := range 40 {
-		laptop.put(t, fmt.Sprintf("f/file-%04d.txt", i), fmt.Sprintf("%04d %s\n", i, strings.Repeat("x", 60000)))
-	}
-	laptop.cycle(t)
-	pc.Remote = newLatentBlobs(pc.Remote, 2*time.Millisecond)
-	p := pc.policy()
-	p.fetchGets = 16
-	// Room for 3 blobs at the most 60 KB may seal to; each seals to far less.
-	p.fetchBytes = 3 * ledger.SealedLimitV2(60006)
-	var mostTemps atomic.Int32
-	count := func(step string) error {
-		if step == "write" {
-			raise(&mostTemps, int32(len(tempsIn(t, pc.State))))
+	dir := t.TempDir()
+	const size, sealedSize = 60000, 900
+	stub := func(context.Context, string, int64) (string, int64, error) {
+		f, err := os.CreateTemp(dir, "fetch-*")
+		if err != nil {
+			return "", 0, err
 		}
-		return nil
+		_ = f.Close()
+		return f.Name(), sealedSize, nil
 	}
-	r, err := workspaceCycle(ctx, pc.Machine, p, count)
-	if err != nil {
-		t.Fatal(err)
+	f := &fetches{ctx: ctx, limit: 64 << 20, budget: 3 * ledger.SealedLimitV2(size), gets: newGate(4),
+		needs: map[string]int{"a": 1, "b": 1, "c": 1, "d": 1}, byBlob: map[string]*blobFetch{}, fetch: stub}
+	job := func(blob string) wjob { return wjob{v: Version{Blob: blob, Size: size}} }
+	for _, b := range []string{"a", "b", "c"} {
+		if !f.ahead(job(b)) {
+			t.Fatalf("no room for %s, the budget being 3 of them", b)
+		}
 	}
-	if len(r.Written) != 40 {
-		t.Fatalf("wrote %d of 40", len(r.Written))
+	if f.ahead(job("d")) {
+		t.Fatal("a fourth reserved past the budget")
 	}
-	if most := mostTemps.Load(); most <= 4 {
-		t.Errorf("%d blobs held at once: the budget held what was reserved, not what was fetched", most)
+	for _, b := range []string{"a", "b", "c"} {
+		<-f.take(job(b), true).done
 	}
-	same(t, laptop, pc)
+	f.mu.Lock()
+	held := f.held
+	f.mu.Unlock()
+	if held != 3*sealedSize {
+		t.Errorf("3 blobs fetched hold %d bytes, want their own %d", held, 3*sealedSize)
+	}
+	if !f.ahead(job("d")) {
+		t.Error("no room for a fourth once the three held only their own bytes")
+	}
+	f.close()
 }
