@@ -211,6 +211,16 @@ func mergeByContent(kind mergeKind, base *wside, a, b wside) (wmerged, bool) {
 	return wmerged{}, true
 }
 
+// noteWhole and noteWholeMany are what a merge that kept one content whole,
+// the others beside it as conflict copies, says of it and no more: the
+// cycle's list of paths kept whole says it, so it is not said again per
+// path (design, step 13d). A note that says more, as "too long to merge by
+// lines here", is.
+const (
+	noteWhole     = "changed on two machines apart: one kept, the other beside it as a conflict copy"
+	noteWholeMany = "changed on more than two machines apart: one kept, the others beside it as conflict copies"
+)
+
 // whole keeps the path's content as one of a and b, the other beside it as
 // a copy: the smaller content name, a rule on the content alone, so a fold
 // over any subset of heads, merged again with the rest, keeps the same and
@@ -225,7 +235,7 @@ func whole(a, b wside) wmerged {
 	if b.Content < a.Content {
 		keep, lose = b, a
 	}
-	return wmerged{Keep: keep, Copies: []wside{lose}, Note: "changed on two machines apart: one kept, the other beside it as a conflict copy"}
+	return wmerged{Keep: keep, Copies: []wside{lose}, Note: noteWhole}
 }
 
 // mergeLines merges a and b over base by lines, by kind, their bytes read:
@@ -467,7 +477,7 @@ func wholeOver(sides []wside, baseOf func(set []wside, next wside) (*wside, erro
 		m.Copies = append(m.Copies, byName[c])
 	}
 	if len(m.Copies) > 0 {
-		m.Note = "changed on more than two machines apart: one kept, the others beside it as conflict copies"
+		m.Note = noteWholeMany
 	}
 	return m, nil
 }

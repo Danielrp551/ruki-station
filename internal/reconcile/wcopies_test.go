@@ -187,12 +187,12 @@ func TestAPathWithFiveCopiesMakesNoMoreUntilOneIsResolved(t *testing.T) {
 		laptop.cycle(t)
 	}
 	r := conflict(maxCopies)
-	if len(r.Merged) != 0 || !slices.Contains(r.Notes, "a.md: 5 conflict copies of it wait: resolve them first") {
+	if len(r.Merged)+len(r.Kept) != 0 || !slices.Contains(r.Notes, "a.md: 5 conflict copies of it wait: resolve them first") {
 		t.Fatalf("a sixth conflict: %+v", r)
 	}
 	// One resolved, the merge is made, a copy with it.
 	pc.remove(t, copies[0])
-	if r := pc.cycle(t); !slices.Equal(r.Merged, []string{"a.md"}) || len(r.Copies) != 1 {
+	if r := pc.cycle(t); !slices.Equal(r.Kept, []string{"a.md"}) || len(r.Copies) != 1 {
 		t.Fatalf("with one resolved: %+v", r)
 	}
 	laptop.cycle(t)
@@ -245,7 +245,7 @@ func TestCopiesPastTheCapPerCycleWaitUntilLetThrough(t *testing.T) {
 		}
 		// Said in that one note, not one each.
 		for _, f := range whole {
-			if slices.Contains(r.Merged, f) || slices.Contains(r.Frozen, f) {
+			if slices.Contains(r.Merged, f) || slices.Contains(r.Kept, f) || slices.Contains(r.Frozen, f) {
 				t.Errorf("cycle %d: %s merged or said alone: %+v", i+1, f, r)
 			}
 		}
@@ -449,8 +449,8 @@ func TestACycleThatHoldsNothingSaysNothingToLet(t *testing.T) {
 		t.Fatalf("the first wave was not held back: %+v", r)
 	}
 	laptop.cycle(t) // the laptop merges them
-	if r := cappedCopies(t, pc, 2, false); len(r.Merged) != 0 {
-		t.Fatalf("the PC merged %v after the laptop did", r.Merged)
+	if r := cappedCopies(t, pc, 2, false); len(r.Merged)+len(r.Kept) != 0 {
+		t.Fatalf("the PC merged %v, kept whole %v, after the laptop did", r.Merged, r.Kept)
 	}
 	wholeApart(t, laptop, pc, paths, "again")
 	if r := cappedCopies(t, pc, 2, true); len(r.Copies) != 0 {
@@ -474,8 +474,8 @@ func TestALetIsDroppedWhereNothingIsLeftToMerge(t *testing.T) {
 		t.Fatalf("the first wave was not held back: %+v", r)
 	}
 	laptop.cycle(t) // the laptop merges them
-	if r := cappedCopies(t, pc, 2, true); len(r.Merged) != 0 {
-		t.Fatalf("the PC merged %v after the laptop did", r.Merged)
+	if r := cappedCopies(t, pc, 2, true); len(r.Merged)+len(r.Kept) != 0 {
+		t.Fatalf("the PC merged %v, kept whole %v, after the laptop did", r.Merged, r.Kept)
 	}
 	wholeApart(t, laptop, pc, paths, "again")
 	if r := cappedCopies(t, pc, 2, false); len(r.Copies) != 0 {

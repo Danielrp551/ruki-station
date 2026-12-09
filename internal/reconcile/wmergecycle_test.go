@@ -146,7 +146,7 @@ func TestAStaleFirstSynchronizationTakesTheNewerVersion(t *testing.T) {
 		laptop.cycle(t)
 	}
 	pc.put(t, "b.md", "second\n")
-	if r := pc.cycle(t); !slices.Equal(r.Merged, []string{"b.md"}) || len(r.Copies) != 1 {
+	if r := pc.cycle(t); !slices.Equal(r.Kept, []string{"b.md"}) || len(r.Merged) != 0 || len(r.Copies) != 1 {
 		t.Errorf("a file made after the first synchronization: %+v", r)
 	}
 }
@@ -184,7 +184,7 @@ func TestACopyTheRulesWouldHoldIsNotMade(t *testing.T) {
 	said := slices.ContainsFunc(r.Notes, func(n string) bool {
 		return strings.HasPrefix(n, ".env.example: its conflict copy .env.conflict-") && strings.Contains(n, "would be held here as a secret")
 	})
-	if len(r.Merged)+len(r.Copies) != 0 || !said {
+	if len(r.Merged)+len(r.Kept)+len(r.Copies)+len(r.CopiesLater) != 0 || !said {
 		t.Errorf("the PC's cycle: %+v", r)
 	}
 	laptop.cycle(t)
@@ -205,7 +205,7 @@ func TestACopyNameHoldingAnotherContentLeavesThePath(t *testing.T) {
 	apart(t, laptop, pc, "a.md", "base\n", other, kept)
 	r := pc.cycle(t)
 	said := slices.Contains(r.Notes, "a.md: its conflict copy's name "+copyPath+" holds another content: left as it is")
-	if len(r.Merged) != 0 || !said {
+	if len(r.Merged)+len(r.Kept) != 0 || !said {
 		t.Errorf("the PC's cycle: %+v", r)
 	}
 	laptop.cycle(t)
@@ -237,7 +237,7 @@ func TestACopyIsHeldWithItsMergesOverwrite(t *testing.T) {
 	}
 	laptop.cycle(t)
 	r := pc.cycle(t)
-	if len(r.Merged) != n || len(r.Copies) != n || !slices.Equal(r.Written, r.Copies) {
+	if len(r.Kept) != n || len(r.Merged) != 0 || len(r.Copies) != n || !slices.Equal(r.Written, r.Copies) {
 		t.Fatalf("the PC's merges: %+v", r)
 	}
 	held := cappedCycle(t, laptop, false)
@@ -514,7 +514,7 @@ func TestTheMergingMachinesOverwriteWaitsForItsCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := pc.cycle(t)
-	if got := pc.files(t)["a.md"]; got != mine || !slices.Equal(r.Merged, []string{"a.md"}) {
+	if got := pc.files(t)["a.md"]; got != mine || !slices.Equal(r.Kept, []string{"a.md"}) || len(r.Copies) != 0 || !slices.Equal(r.CopiesLater, []string{copyPath}) {
 		t.Errorf("the PC's file became %q: %+v", got, r)
 	}
 }
@@ -594,7 +594,7 @@ func TestACopyAlreadyThereIsNotMadeAgain(t *testing.T) {
 	laptop.cycle(t)
 	pc.put(t, "a.md", second)
 	r := pc.cycle(t)
-	if files := pc.files(t); !slices.Equal(r.Merged, []string{"a.md"}) || len(r.Copies) != 0 || files["a.md"] != second || files[copyPath] != mine {
+	if files := pc.files(t); !slices.Equal(r.Kept, []string{"a.md"}) || len(r.Merged) != 0 || len(r.Copies) != 0 || files["a.md"] != second || files[copyPath] != mine {
 		t.Errorf("the second conflict: %+v; the PC holds %v", r, files)
 	}
 	s, err := open(pc.Machine)
@@ -758,8 +758,8 @@ func TestTheCapsHoldWithAnOverwriteOnlyItsOwnChange(t *testing.T) {
 	for i := range n {
 		pc.put(t, fmt.Sprintf("f%d.md", i), kept[i])
 	}
-	if r := pc.cycle(t); len(r.Merged) != n {
-		t.Fatalf("the PC merged %v", r.Merged)
+	if r := pc.cycle(t); len(r.Kept) != n {
+		t.Fatalf("the PC kept whole %v", r.Kept)
 	}
 	held := cappedCycle(t, laptop, false)
 	if got := laptop.files(t)["new.md"]; got != other[0] || len(held.Capped) != 1 {

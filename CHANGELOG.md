@@ -46,6 +46,15 @@ All notable changes to this project are recorded here. The format follows
   notes on itself (a cycle that did not end, objects the remote left, the
   caps holding a change, a stop request passed by, among others) come
   first, are never cut, and are counted apart from its notes on paths.
+- A path whose versions made apart kept one content whole, the others
+  beside it as conflict copies, is said as kept whole, no longer as merged,
+  on the console, in the log and in the preview; a log line counts copies
+  apart ("merged N, copies N, conflicts N", memory's too), and copies a
+  cycle published that the file here does not hold, as one cut before it
+  wrote them, are said as not yet written here. A stop request that has
+  lapsed is removed by the cycle that finds it, so it is said once.
+  `workspace init` and `join` say they mark the root with .ruki-root; join
+  said nothing was written there.
 - A workspace cycle is bounded by its deadline and by the bytes of a batch;
   a first synchronisation ends only after a whole scan; workspace change
   records carry when they were published and by which release.

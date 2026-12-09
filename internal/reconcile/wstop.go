@@ -1,6 +1,7 @@
 package reconcile
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -71,37 +72,70 @@ func WithdrawStop(file string) error {
 // StopWait, or dated past now by more than a minute, does not hold: stale
 // says why, for a person to know.
 func StopAsked(file string, now time.Time) (asked bool, stale string) {
+	asked, stale, _ = stopAsked(file, now)
+	return asked, stale
+}
+
+// stopAsked is StopAsked, with the bytes it read for dropLapsed.
+func stopAsked(file string, now time.Time) (asked bool, stale string, seen []byte) {
 	if file == "" {
-		return false, ""
+		return false, "", nil
 	}
-	r, err := readStop(file)
+	seen, err := atomicfile.ReadFileLimit(file, maxStop)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, "", nil
+	}
+	var r stopRequest
+	if err == nil {
+		r, err = parseStop(seen)
+	}
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return false, ""
 	case err != nil:
-		return false, fmt.Sprintf("a stop request that does not read (%s) is passed by: %v", file, err)
+		return false, fmt.Sprintf("a stop request that does not read (%s) is passed by: %v", file, err), seen
 	case r.PID == os.Getpid():
-		return false, ""
+		return false, "", seen
 	}
 	at := time.Unix(r.At, 0)
 	switch {
 	case now.Sub(at) > StopWait:
-		return false, fmt.Sprintf("a stop request of %s is passed by: no command waits that long", at.Format(time.DateTime))
+		return false, fmt.Sprintf("a stop request of %s is passed by: no command waits that long", at.Format(time.DateTime)), seen
 	case at.Sub(now) > stopAhead:
-		return false, fmt.Sprintf("a stop request dated %s, past this machine's clock, is passed by", at.Format(time.DateTime))
+		return false, fmt.Sprintf("a stop request dated %s, past this machine's clock, is passed by", at.Format(time.DateTime)), seen
 	}
-	return true, ""
+	return true, "", seen
+}
+
+// dropLapsed removes the stop request at file that stopAsked found lapsed,
+// if it still holds what it held then, seen, and tells whether it did: a
+// lapsed request was said by every cycle, for as long as it stayed (design,
+// step 13d). Not atomic: a person's command that writes its own request
+// between the read and the removal finds it gone, and asks again
+// (station.asPerson). One that did not read whole (too large) stays.
+func dropLapsed(file string, seen []byte) bool {
+	if seen == nil {
+		return false
+	}
+	now, err := atomicfile.ReadFileLimit(file, maxStop)
+	if err != nil || !bytes.Equal(now, seen) {
+		return false
+	}
+	return os.Remove(file) == nil
 }
 
 // maxStop is the most bytes a stop request may hold.
 const maxStop = 256
 
 func readStop(file string) (stopRequest, error) {
-	var r stopRequest
 	data, err := atomicfile.ReadFileLimit(file, maxStop)
 	if err != nil {
-		return r, err
+		return stopRequest{}, err
 	}
+	return parseStop(data)
+}
+
+// parseStop reads a stop request from what its file holds.
+func parseStop(data []byte) (stopRequest, error) {
+	var r stopRequest
 	if err := json.Unmarshal(data, &r); err != nil {
 		return r, err
 	}

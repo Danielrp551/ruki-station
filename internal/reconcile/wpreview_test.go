@@ -169,6 +169,7 @@ func TestAPreviewSaysWhatTheNextCycleDoes(t *testing.T) {
 		r.Written = append(r.Written, next.Written...)
 		r.Removed = append(r.Removed, next.Removed...)
 		r.Merged = append(r.Merged, next.Merged...)
+		r.Kept = append(r.Kept, next.Kept...)
 		r.Copies = append(r.Copies, next.Copies...)
 		var written []string
 		for _, w := range plan.Write {
@@ -177,9 +178,9 @@ func TestAPreviewSaysWhatTheNextCycleDoes(t *testing.T) {
 		slices.Sort(written)
 		slices.Sort(r.Written)
 		if r.Published != plan.Report.Published || !slices.Equal(written, r.Written) || !slices.Equal(plan.Remove, r.Removed) ||
-			!slices.Equal(plan.Report.Merged, r.Merged) || !slices.Equal(plan.Report.Copies, r.Copies) {
-			t.Errorf("cut %v: the preview said published %d, wrote %v, removed %v, merged %v, copies %v; the cycle published %d, wrote %v, removed %v, merged %v, copies %v",
-				cut, plan.Report.Published, written, plan.Remove, plan.Report.Merged, plan.Report.Copies, r.Published, r.Written, r.Removed, r.Merged, r.Copies)
+			!slices.Equal(plan.Report.Merged, r.Merged) || !slices.Equal(plan.Report.Kept, r.Kept) || !slices.Equal(plan.Report.Copies, r.Copies) {
+			t.Errorf("cut %v: the preview said published %d, wrote %v, removed %v, merged %v, kept whole %v, copies %v; the cycle published %d, wrote %v, removed %v, merged %v, kept whole %v, copies %v",
+				cut, plan.Report.Published, written, plan.Remove, plan.Report.Merged, plan.Report.Kept, plan.Report.Copies, r.Published, r.Written, r.Removed, r.Merged, r.Kept, r.Copies)
 		}
 		if len(plan.Report.Copies) != 1 || len(plan.KeptOut) != 1 || plan.KeptOut[0].Path != ".env" || !strings.HasPrefix(plan.KeptOut[0].Why, "a secret") {
 			t.Errorf("cut %v: copies %v, kept out %+v", cut, plan.Report.Copies, plan.KeptOut)

@@ -183,10 +183,14 @@ type WorkspaceReport struct {
 	// each of the last cycles, waiting to settle (step 11b).
 	NotSent, Rewriting []string
 	// Merged are the paths whose heads made apart this cycle merged;
-	// Conflicts, those of them left with conflicts between markers; Copies,
-	// the conflict copies the merges put beside their files (design, step
-	// 10). Receivers report what they write.
-	Merged, Conflicts, Copies []string
+	// Conflicts, those of them left with conflicts between markers; Kept,
+	// the paths whose heads made apart kept one content whole, another
+	// beside it as a conflict copy, which were said as merged before step
+	// 13d; Copies, the conflict copies put beside their files and written
+	// here; CopiesLater, those published that this cycle did not write,
+	// left to a later cycle (design, step 10; step 13d). Receivers report
+	// what they write.
+	Merged, Conflicts, Kept, Copies, CopiesLater []string
 	// Notes are what a person should know.
 	Notes []string
 	// CycleNotes are what a person should know of the cycle as a whole: a
@@ -258,6 +262,9 @@ type wrun struct {
 	// per cycle held back, said in one note (wcopies.go).
 	copiesOf   map[string]int
 	copiesHeld map[string]bool
+	// copyIDs are the versions of the conflict copies this cycle made, by
+	// path: one Local names is here (design, step 13d).
+	copyIDs map[string]string
 	// sendHeld are the paths the sender's caps held back, said in one note;
 	// sendCounts, what each group they let go sends, by its first path
 	// (wsend.go).
@@ -364,11 +371,15 @@ func workspaceCycle(ctx context.Context, m Machine, p WorkspacePolicy, crash fun
 		// Read once before the cycle starts, so one asked to stop before it
 		// began stops at its first check; then once a second. A request
 		// passed by is said.
-		asked, stale := StopAsked(p.StopFile, time.Now())
+		asked, stale, seen := stopAsked(p.StopFile, time.Now())
 		if asked {
 			c.stop.Store(true)
 		}
 		if stale != "" {
+			// Removed, so it is said once (design, step 13d).
+			if dropLapsed(p.StopFile, seen) {
+				stale += "; removed"
+			}
 			c.r.CycleNotes = append(c.r.CycleNotes, stale)
 		}
 		watching := make(chan struct{})
@@ -400,7 +411,7 @@ func newRun(s *session, p WorkspacePolicy, crash func(string) error) *wrun {
 		frozen: map[string]string{}, hold: map[string]string{}, files: map[string]workspace.File{},
 		held: map[string]string{}, quiet: map[string]bool{}, waiting: map[string]bool{},
 		vanished: map[string]string{}, arrived: map[string]bool{}, capped: map[string]string{},
-		mergedFiles: map[string]mergedFile{}, copiesHeld: map[string]bool{}, sendHeld: map[string]bool{},
+		mergedFiles: map[string]mergedFile{}, copiesHeld: map[string]bool{}, copyIDs: map[string]string{}, sendHeld: map[string]bool{},
 		sendCounts: map[string]sendCount{}, rewriting: map[string]bool{}, approvedSend: map[string]bool{},
 		heldHere: map[string]bool{}, unknownHere: map[string]bool{}}
 	if crash == nil {
@@ -415,6 +426,24 @@ func (c *wrun) closeReport() {
 		c.freeze(path, why)
 	}
 	c.r.Held = slices.Sorted(maps.Keys(c.held))
+	// The copies this cycle published and the file here does not hold are
+	// said apart, not as made beside their files: a cycle cut before it
+	// wrote them, a content the remote did not give now, or a path that
+	// cannot be written, said why among the notes (design, step 13d). Here
+	// is what Local says, so a copy found in place counts (found by the
+	// independent review of step 13d: one is not in Written). A preview
+	// writes nothing.
+	if !c.preview {
+		var here []string
+		for _, p := range c.r.Copies {
+			if id := c.copyIDs[p]; id != "" && c.s.state.Local[p] == id {
+				here = append(here, p)
+			} else {
+				c.r.CopiesLater = append(c.r.CopiesLater, p)
+			}
+		}
+		c.r.Copies = here
+	}
 	for _, path := range slices.Sorted(maps.Keys(c.frozen)) {
 		_, held := c.held[path]
 		_, gone := c.vanished[path]

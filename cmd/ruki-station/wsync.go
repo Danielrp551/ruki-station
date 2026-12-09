@@ -158,7 +158,7 @@ func waitingSaid(w io.Writer) func() {
 
 // worked tells whether a cycle did anything worth saying.
 func worked(r reconcile.WorkspaceReport) bool {
-	return r.Read > 0 || r.Published > 0 || len(r.Written)+len(r.Removed)+len(r.Merged)+len(r.Notes)+len(r.CycleNotes) > 0
+	return r.Read > 0 || r.Published > 0 || len(r.Written)+len(r.Removed)+len(r.Merged)+len(r.Kept)+len(r.Notes)+len(r.CycleNotes) > 0
 }
 
 // normal is a code as typed, without dashes, in capitals.
@@ -192,7 +192,8 @@ func loggedReport(r reconcile.WorkspaceReport) logEntry {
 		h = "; " + strings.Join(header, ", ")
 	}
 	return logEntry{Report: reconcile.Report{Read: r.Read, Published: r.Published, Written: r.Written, Removed: r.Removed,
-		Merged: r.Merged, Conflicts: r.Conflicts, Notes: notes}, header: h, cycleNotes: r.CycleNotes}
+		Merged: r.Merged, Conflicts: r.Conflicts, Notes: notes}, header: h, cycleNotes: r.CycleNotes,
+		kept: r.Kept, copies: r.Copies, copiesLater: r.CopiesLater}
 }
 
 // renderWorkspaceReport says what a workspace cycle did.
@@ -219,8 +220,10 @@ func renderWorkspaceReport(w io.Writer, r reconcile.WorkspaceReport, verbose boo
 	list("Files written", r.Written, verbose)
 	list("Files removed", r.Removed, verbose)
 	list("Files merged", r.Merged, verbose)
+	list("Files kept whole, the other versions beside them as conflict copies", r.Kept, verbose)
 	list("Conflicts to resolve, between <<<<<<< and >>>>>>> in each file", r.Conflicts, true)
 	list("Conflict copies made, beside their files", r.Copies, true)
+	list("Conflict copies published, not yet written here (each waits until it can be; a note says why)", r.CopiesLater, true)
 	list("Not sent, past this machine's caps (workspace sync --let-send sends them)", r.NotSent, verbose)
 	list("Waiting to settle, rewritten in each of the last cycles", r.Rewriting, verbose)
 	list("Waiting to be let in (--let-in)", r.Waiting, verbose)
@@ -492,6 +495,14 @@ func printPlan(w io.Writer, plan reconcile.WorkspacePlan, verbose bool) {
 	}
 	if n := len(plan.Report.Copies); n > 0 {
 		fmt.Fprintf(w, "Conflict copies it would make: %d.\n", n)
+	}
+	// Which paths keep one content whole: their notes no longer say it
+	// (found by the independent review of step 13d).
+	if n := len(plan.Report.Kept); n > 0 {
+		fmt.Fprintf(w, "Files it would keep whole, the other versions beside them as conflict copies (%d):\n", n)
+		for _, p := range plan.Report.Kept[:first(n)] {
+			fmt.Fprintf(w, "  %s\n", p)
+		}
 	}
 	if n := len(plan.CapsHold); n > 0 {
 		fmt.Fprintf(w, "Without an approval, this machine's caps would hold back %d of the versions to send.\n", n)

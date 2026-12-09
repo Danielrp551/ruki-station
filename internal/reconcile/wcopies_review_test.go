@@ -94,8 +94,8 @@ func TestAWholeMergeOfALargeMarkersFileIsKnownUnread(t *testing.T) {
 	big := func(c string) string { return strings.Repeat(c+"\n", mergeLimit) }
 	apart(t, laptop, pc, "big.md", big("x"), big("L"), big("P"))
 	r := pc.cycle(t)
-	if !slices.Equal(r.Merged, []string{"big.md"}) || len(r.Copies) != 1 {
-		t.Fatalf("the PC's merge: merged %v, copies %v", r.Merged, r.Copies)
+	if !slices.Equal(r.Kept, []string{"big.md"}) || len(r.Copies) != 1 {
+		t.Fatalf("the PC's merge: kept whole %v, copies %v", r.Kept, r.Copies)
 	}
 	pc.cycle(t)
 	store, st, err := readStore(pc.State, pc.Identity.Machine)
@@ -144,8 +144,8 @@ func TestALetThroughOfCopiesIsNotKeptForALaterWave(t *testing.T) {
 	if r := laptop.cycle(t); len(r.Copies) != 3 {
 		t.Fatalf("the laptop made copies %v", r.Copies)
 	}
-	if r := cappedCopies(t, pc, 2, true); len(r.Merged) != 0 {
-		t.Fatalf("the PC merged %v after the laptop did", r.Merged)
+	if r := cappedCopies(t, pc, 2, true); len(r.Merged)+len(r.Kept) != 0 {
+		t.Fatalf("the PC merged %v, kept whole %v, after the laptop did", r.Merged, r.Kept)
 	}
 	// A later wave, never said.
 	wholeApart(t, laptop, pc, later, "later")

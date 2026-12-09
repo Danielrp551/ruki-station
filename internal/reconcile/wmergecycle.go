@@ -35,8 +35,12 @@ type mergedFile struct {
 type mergeDone struct {
 	path, id  string
 	conflicts bool
-	copies    []string
-	note      string
+	// kept is a path that kept one content whole, the others beside it as
+	// conflict copies: not merged (design, step 13d).
+	kept bool
+	// copies are the conflict copies made, copyIDs their versions.
+	copies, copyIDs []string
+	note            string
 }
 
 // mergeAll merges every path with more than one head that this machine
@@ -123,13 +127,23 @@ func (c *wrun) tell(done []mergeDone) {
 		if _, ok := c.s.graph.Version(d.id); !ok {
 			continue
 		}
-		c.r.Merged = append(c.r.Merged, d.path)
+		// A path kept whole is said as such, not as merged; its note, if
+		// it says no more than the list does, is not said again (design,
+		// step 13d).
+		if d.kept {
+			c.r.Kept = append(c.r.Kept, d.path)
+		} else {
+			c.r.Merged = append(c.r.Merged, d.path)
+		}
 		c.s.state.CopiesLet = slices.DeleteFunc(c.s.state.CopiesLet, func(p string) bool { return p == d.path })
 		if d.conflicts {
 			c.r.Conflicts = append(c.r.Conflicts, d.path)
 		}
 		c.r.Copies = append(c.r.Copies, d.copies...)
-		if d.note != "" {
+		for i, p := range d.copies {
+			c.copyIDs[p] = d.copyIDs[i]
+		}
+		if d.note != "" && (!d.kept || d.note != noteWhole && d.note != noteWholeMany) {
 			c.r.Notes = append(c.r.Notes, d.path+": "+d.note)
 		}
 	}
@@ -200,6 +214,7 @@ func (c *wrun) mergePath(ctx context.Context, path string, heads []string) ([]Ve
 		if made {
 			group = append(group, copyVersion)
 			d.copies = append(d.copies, copyPath)
+			d.copyIDs = append(d.copyIDs, s.graph.ID(copyVersion))
 		}
 	}
 	// The cap per file: a merge that would take its path past maxCopies
@@ -210,6 +225,10 @@ func (c *wrun) mergePath(ctx context.Context, path string, heads []string) ([]Ve
 		c.freeze(path, fmt.Sprintf("%d conflict copies of it wait: resolve them first", n))
 		return nil, mergeDone{}, nil
 	}
+	// Kept whole by the decision, whether its copies are made now or were
+	// there (found by the independent review of step 13d: a copy already
+	// a head made the path "merged").
+	d.kept = !m.Lines && len(m.Copies) > 0
 	return group, d, nil
 }
 

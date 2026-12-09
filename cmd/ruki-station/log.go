@@ -198,6 +198,10 @@ type logEntry struct {
 	reconcile.Report
 	header     string
 	cycleNotes []string
+	// kept, copies and copiesLater are a workspace cycle's paths kept
+	// whole, conflict copies written, and conflict copies published and
+	// not written here yet (design, step 13d).
+	kept, copies, copiesLater []string
 }
 
 // said is what the cycles before said, as <log>.last keeps it.
@@ -206,10 +210,11 @@ type said struct{ notes, err, cycle repeated }
 // news is what an entry says anew.
 type news struct{ notes, err, cycle bool }
 
-// logPart is a list of paths an entry gives.
+// logPart is a list of paths an entry gives: what each is, and what many
+// are, for "and N more".
 type logPart struct {
-	what  string
-	paths []string
+	what, many string
+	paths      []string
 }
 
 // record writes what the memory cycle that ended at now did, its notes in
@@ -250,7 +255,7 @@ func (l cycleLog) recordEntry(now time.Time, e logEntry, cycleErr error) error {
 		err:   after.err.digest != before.err.digest,
 		cycle: after.cycle.digest != before.cycle.digest,
 	}
-	acted := r.Read > 0 || r.Published > 0 || len(r.Written)+len(r.Removed)+len(r.Merged)+len(r.Conflicts) > 0
+	acted := r.Read > 0 || r.Published > 0 || len(r.Written)+len(r.Removed)+len(r.Merged)+len(r.Conflicts)+len(e.kept)+len(e.copies)+len(e.copiesLater) > 0
 	if cycleErr != nil {
 		// Found by the third independent review: a cycle that stops saves
 		// nothing, so what it read and merged is read and merged again on the
@@ -294,9 +299,15 @@ func (l cycleLog) recordEntry(now time.Time, e logEntry, cycleErr error) error {
 // error, or that there is none now, with how long the error before was said.
 func (l cycleLog) write(now time.Time, e logEntry, cycleErr error, fresh news, before said) error {
 	r := e.Report
-	first := fmt.Sprintf("%s  read %d, published %d, written %d, removed %d, merged %d, conflicts %d%s\n",
-		now.Format(time.DateTime), r.Read, r.Published, len(r.Written), len(r.Removed), len(r.Merged), len(r.Conflicts), e.header)
-	parts := []logPart{{"written", r.Written}, {"removed", r.Removed}, {"merged", r.Merged}, {"conflict", r.Conflicts}}
+	// Copies are counted apart from merges and conflicts (design, step
+	// 13d): a path kept whole with the other beside it is not merged. As
+	// conflicts are among the merged, copies written are among the written.
+	first := fmt.Sprintf("%s  read %d, published %d, written %d, removed %d, merged %d, copies %d, conflicts %d%s\n",
+		now.Format(time.DateTime), r.Read, r.Published, len(r.Written), len(r.Removed), len(r.Merged),
+		len(e.copies)+len(e.copiesLater), len(r.Conflicts), e.header)
+	parts := []logPart{{"written", "written", r.Written}, {"removed", "removed", r.Removed}, {"merged", "merged", r.Merged},
+		{"kept whole", "kept whole", e.kept}, {"copy", "copies", e.copies},
+		{"copy not written here yet", "copies not written here yet", e.copiesLater}, {"conflict", "conflicts", r.Conflicts}}
 	// The detail first: a summary that says where every path is is not
 	// written before the paths are. One that could not be written is said in
 	// the summary, written all the same: found by the independent review of
@@ -320,7 +331,7 @@ func (l cycleLog) write(now time.Time, e logEntry, cycleErr error, fresh news, b
 	for _, part := range parts {
 		for i, p := range part.paths {
 			if i == logListed {
-				fmt.Fprintf(&b, "  and %d more %s (%s)\n", len(part.paths)-logListed, part.what, where)
+				fmt.Fprintf(&b, "  and %d more %s (%s)\n", len(part.paths)-logListed, part.many, where)
 				break
 			}
 			fmt.Fprintf(&b, "  %s: %s\n", part.what, p)

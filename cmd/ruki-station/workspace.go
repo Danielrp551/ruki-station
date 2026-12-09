@@ -13,6 +13,7 @@ import (
 
 	"github.com/Danielrp551/ruki-station/internal/reconcile"
 	"github.com/Danielrp551/ruki-station/internal/station"
+	"github.com/Danielrp551/ruki-station/internal/workspace"
 )
 
 // workspaceUsage is the help for the workspace group (design, steps 8 and
@@ -166,6 +167,10 @@ func workspaceInit(args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "This machine is the first member of the workspace group at %s, for the files under %s.\n", w, s.Root)
 	fmt.Fprintf(stdout, "Fingerprint: %s\nGroup code:  %s\n\n", fp, s.Group)
 	fmt.Fprintf(stdout, "To let another machine in, run on it:\n  ruki-station workspace request %s --root <its workspace root>\n\n", requestArgs(w))
+	// What init wrote in the root is said (design, step 13d).
+	if unmarked == nil {
+		fmt.Fprintf(stdout, "The root is marked as this machine's, in a file %s there.\n", workspace.RootMarker)
+	}
 	fmt.Fprintln(stdout, "Nothing is sent before a preview is approved. See what the first synchronization would send, changing nothing:\n  ruki-station workspace preview")
 	return markDoubt(stderr, unmarked)
 }
@@ -322,7 +327,15 @@ func workspaceJoin(args []string, stdout, stderr io.Writer) int {
 	case err != nil && !errors.Is(err, reconcile.ErrMarkDoubt):
 		return workspaceFail(stderr, err)
 	}
-	fmt.Fprintln(stdout, "This machine has joined the workspace group.\nNothing is sent or written here before a preview is approved. See what the first synchronization would do, changing nothing:\n  ruki-station workspace preview")
+	// What join wrote in the root is said: it said nothing was (design,
+	// step 13d).
+	fmt.Fprintln(stdout, "This machine has joined the workspace group.")
+	if err == nil {
+		fmt.Fprintf(stdout, "The root is marked as this machine's, in a file %s there; nothing else is written there, and nothing sent, before a preview is approved.\n", workspace.RootMarker)
+	} else {
+		fmt.Fprintln(stdout, "Nothing is sent or written here before a preview is approved.")
+	}
+	fmt.Fprintln(stdout, "See what the first synchronization would do, changing nothing:\n  ruki-station workspace preview")
 	return markDoubt(stderr, err)
 }
 

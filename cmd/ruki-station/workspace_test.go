@@ -171,7 +171,8 @@ func TestAWorkspaceInitAtARootMarkedForAnotherGroupSaysSo(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, errs, code := laptop.cli(t, "workspace", "init", "--remote", t.TempDir(), "--root", root)
-	if code != 1 || !strings.Contains(out, "Fingerprint:") || !strings.Contains(errs, "another group") || !strings.Contains(errs, "workspace mark --force") {
+	if code != 1 || !strings.Contains(out, "Fingerprint:") || !strings.Contains(errs, "another group") || !strings.Contains(errs, "workspace mark --force") ||
+		strings.Contains(out, "The root is marked") {
 		t.Errorf("init at a root marked for another group: %d %s\n%s", code, errs, out)
 	}
 	if out, _, code := laptop.cli(t, "workspace", "status"); code != 0 || !strings.Contains(out, root) {

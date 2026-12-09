@@ -208,7 +208,7 @@ func TestAWorkspaceFileChangedOnBothKeepsBothContents(t *testing.T) {
 	again := laptop.cycle(t)
 	same(t, laptop, pc)
 	files := pc.files(t)
-	if len(r.Copies) != 1 || !slices.Equal(r.Merged, []string{"a.md"}) || len(r.Conflicts) != 0 || len(files) != 2 {
+	if len(r.Copies) != 1 || !slices.Equal(r.Kept, []string{"a.md"}) || len(r.Merged) != 0 || len(r.Conflicts) != 0 || len(r.Notes) != 0 || len(files) != 2 {
 		t.Fatalf("the PC merged %+v and holds %v", r, files)
 	}
 	kept, copied := files["a.md"], files[r.Copies[0]]
