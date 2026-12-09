@@ -8,6 +8,11 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- `config status`, the first command of the AI tools' configuration: it
+  reads this machine's Claude Code profiles, the folders they share (and
+  where they differ), settings, plugins enabled against installed, MCP
+  servers, launchers, skills, and configuration files that do not read, and
+  changes nothing; secrets are counted by name, never shown.
 - The workspace group's synchronisation, behind a preview a person approves:
   `workspace preview` (also `--root <folder>` before any group) runs the next
   cycle on a copy of the state, sending and writing nothing, and says what it

@@ -323,6 +323,24 @@ the same machines may have other groups, such as a test one, and the code
 tells them apart. Each group has its own lock, so memory's cycle never waits
 for the workspace's.
 
+## The AI tools' configuration
+
+The next milestone keeps Claude Code's profiles, settings, plugins and
+skills the same on every machine, by carrying what each profile declares and
+letting each tool reinstall the rest. It starts by reading:
+
+```
+ruki-station config status [--json]
+```
+
+says this machine's Claude Code profiles, the folders they share and where
+they differ, their settings, plugins (enabled against installed) and MCP
+servers, the launchers that start them (scripts in `C:\Scripts`, on
+Windows), the skills, and configuration files that do not read (empty, or
+all zero bytes after a crash). It changes
+nothing, and of a setting or a server it says key names, never a value that
+may be a secret.
+
 ## Install
 
 With Go 1.26 or later:
