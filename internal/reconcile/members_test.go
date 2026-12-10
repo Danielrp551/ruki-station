@@ -67,7 +67,7 @@ func enroll(t *testing.T, member, joiner Machine) {
 // code a person reads on member's screen.
 func joinFrom(t *testing.T, joiner, member Machine) error {
 	t.Helper()
-	if joiner.Class != ledger.Workspace {
+	if !joiner.Class.Stored() {
 		return Join(ctx, joiner, fingerprintOf(member))
 	}
 	return JoinWorkspace(ctx, joiner, fingerprintOf(member), codeOf(t, member))

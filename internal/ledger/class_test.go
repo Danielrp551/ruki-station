@@ -75,7 +75,7 @@ func TestEveryClassIsNamedAndStoredAsItIs(t *testing.T) {
 	for c, want := range map[Class]struct {
 		group  string
 		stored bool
-	}{Memory: {"memory", false}, Workspace: {"workspace", true}, "w2": {`"w2"`, false}} {
+	}{Memory: {"memory", false}, Workspace: {"workspace", true}, Config: {"config", true}, "w2": {`"w2"`, false}} {
 		if c.Group() != want.group || c.Stored() != want.stored {
 			t.Errorf("class %q: group %s, stored %v", c, c.Group(), c.Stored())
 		}

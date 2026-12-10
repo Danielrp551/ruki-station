@@ -81,7 +81,7 @@ func TestTheLocalFilesAreWrittenAsBefore(t *testing.T) {
 	if err := createStore(dir, &st); err != nil {
 		t.Fatal(err)
 	}
-	s, opened, err := openStore(dir, st.Machine)
+	s, opened, err := openStore(dir, st.Machine, ledger.Workspace)
 	if err != nil {
 		t.Fatal(err)
 	}

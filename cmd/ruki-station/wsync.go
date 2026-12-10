@@ -57,8 +57,8 @@ type syncArgs struct {
 }
 
 // parseSync reads workspace sync's arguments, false when they are not its.
-func parseSync(args []string, stderr io.Writer) (syncArgs, bool) {
-	fs := flag.NewFlagSet("workspace sync", flag.ContinueOnError)
+func parseSync(g rootedCmd, args []string, stderr io.Writer) (syncArgs, bool) {
+	fs := flag.NewFlagSet(g.say("workspace sync"), flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var a syncArgs
 	o := &a.o
@@ -87,10 +87,10 @@ func parseSync(args []string, stderr io.Writer) (syncArgs, bool) {
 	return a, true
 }
 
-func workspaceSync(args []string, stdout, stderr io.Writer) int {
-	a, ok := parseSync(args, stderr)
+func workspaceSync(g rootedCmd, args []string, stdout, stderr io.Writer) int {
+	a, ok := parseSync(g, args, stderr)
 	if !ok {
-		fmt.Fprint(stderr, workspaceSyncUsage)
+		fmt.Fprint(stderr, g.say(workspaceSyncUsage))
 		return 2
 	}
 	o, every, logPath, verbose := a.o, &a.every, &a.logPath, &a.verbose
@@ -98,7 +98,7 @@ func workspaceSync(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
-	o.Waiting = waitingSaid(stdout)
+	o.Waiting = waitingSaid(g, stdout)
 	record := func(r reconcile.WorkspaceReport, err error) {
 		if *logPath == "" {
 			return
@@ -111,16 +111,16 @@ func workspaceSync(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	if *every == 0 {
-		r, err := st.WorkspaceSync(ctx, o)
+		r, err := g.of(st).WorkspaceSync(ctx, o)
 		if err == nil || worked(r) {
-			renderWorkspaceReport(stdout, r, *verbose)
+			renderWorkspaceReport(g, stdout, r, *verbose)
 		}
 		record(r, err)
 		if err != nil {
-			code := workspaceFail(stderr, err)
+			code := workspaceFail(g, stderr, err)
 			// An approval given stands, though its cycle failed.
 			if o.Approve != "" && !errors.Is(err, reconcile.ErrApproval) {
-				if s, serr := st.WorkspaceStatus(); serr == nil && s.Approved != "" && normal(s.Approved) == normal(o.Approve) {
+				if s, serr := g.of(st).WorkspaceStatus(); serr == nil && s.Approved != "" && normal(s.Approved) == normal(o.Approve) {
 					fmt.Fprintf(stderr, "The approval of %s stands: the next cycle sends what it named.\n", s.Approved)
 				}
 			}
@@ -129,15 +129,15 @@ func workspaceSync(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	for {
-		r, err := st.WorkspaceSync(ctx, o)
+		r, err := g.of(st).WorkspaceSync(ctx, o)
 		fmt.Fprintf(stdout, "%s\n", time.Now().Format(time.DateTime))
-		renderWorkspaceReport(stdout, r, *verbose)
+		renderWorkspaceReport(g, stdout, r, *verbose)
 		record(r, err)
 		switch {
 		case errors.Is(err, reconcile.ErrTampered), errors.Is(err, reconcile.ErrCopied), errors.Is(err, reconcile.ErrLeft),
 			errors.Is(err, station.ErrLeaving), errors.Is(err, reconcile.ErrRoot), errors.Is(err, reconcile.ErrNotApproved):
 			fmt.Fprintln(stderr, "ruki-station: stopped, a person must look:")
-			return workspaceFail(stderr, err)
+			return workspaceFail(g, stderr, err)
 		case err != nil && ctx.Err() == nil:
 			fmt.Fprintln(stderr, "ruki-station:", err)
 		}
@@ -150,9 +150,9 @@ func workspaceSync(args []string, stdout, stderr io.Writer) int {
 }
 
 // waitingSaid says, once, that a person's command waits for a cycle.
-func waitingSaid(w io.Writer) func() {
+func waitingSaid(g rootedCmd, w io.Writer) func() {
 	return func() {
-		fmt.Fprintln(w, "A workspace cycle is running: it was asked to stop, and this waits for it (up to 11 minutes; Ctrl-C to give up).")
+		fmt.Fprintln(w, g.say("A workspace cycle is running: it was asked to stop, and this waits for it (up to 11 minutes; Ctrl-C to give up)."))
 	}
 }
 
@@ -197,7 +197,7 @@ func loggedReport(r reconcile.WorkspaceReport) logEntry {
 }
 
 // renderWorkspaceReport says what a workspace cycle did.
-func renderWorkspaceReport(w io.Writer, r reconcile.WorkspaceReport, verbose bool) {
+func renderWorkspaceReport(g rootedCmd, w io.Writer, r reconcile.WorkspaceReport, verbose bool) {
 	fmt.Fprintf(w, "Read %d records of other machines.\n", r.Read)
 	fmt.Fprintf(w, "Versions published: %d", r.Published)
 	if r.Approved > 0 {
@@ -222,9 +222,10 @@ func renderWorkspaceReport(w io.Writer, r reconcile.WorkspaceReport, verbose boo
 	list("Files merged", r.Merged, verbose)
 	list("Files kept whole, the other versions beside them as conflict copies", r.Kept, verbose)
 	list("Conflicts to resolve, between <<<<<<< and >>>>>>> in each file", r.Conflicts, true)
+	list("Declarations holding settings in conflict, applied nowhere until resolved", r.KeyConflicts, true)
 	list("Conflict copies made, beside their files", r.Copies, true)
 	list("Conflict copies published, not yet written here (each waits until it can be; a note says why)", r.CopiesLater, true)
-	list("Not sent, past this machine's caps (workspace sync --let-send sends them)", r.NotSent, verbose)
+	list(g.say("Not sent, past this machine's caps (workspace sync --let-send sends them)"), r.NotSent, verbose)
 	list("Waiting to settle, rewritten in each of the last cycles", r.Rewriting, verbose)
 	list("Waiting to be let in (--let-in)", r.Waiting, verbose)
 	list("Folders gone here whole, their deletions waiting (--let-go)", r.Vanished, true)
@@ -236,16 +237,23 @@ func renderWorkspaceReport(w io.Writer, r reconcile.WorkspaceReport, verbose boo
 	}
 }
 
-func workspacePreview(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("workspace preview", flag.ContinueOnError)
+func workspacePreview(g rootedCmd, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet(g.say("workspace preview"), flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var o station.WorkspaceOptions
-	root := fs.String("root", "", "a folder no workspace group has yet, to see what a first synchronization would send")
+	root := new(string)
+	if !g.fixed {
+		root = fs.String("root", "", g.say("a folder no workspace group has yet, to see what a first synchronization would send"))
+	}
 	verbose := fs.Bool("verbose", false, "show every path")
 	fs.BoolVar(&o.Deep, "deep", false, "ask every file its size and time")
 	capFlags(fs, &o)
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || negativeCap(o) {
-		fmt.Fprint(stderr, workspacePreviewUsage)
+		usage := g.say(workspacePreviewUsage)
+		if g.fixed {
+			usage = strings.Replace(usage, " [--root <folder>]", "", 1)
+		}
+		fmt.Fprint(stderr, usage)
 		return 2
 	}
 	st, err := newStation()
@@ -259,35 +267,35 @@ func workspacePreview(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			return usageFail(stderr, err)
 		}
-		plan, err := st.PreviewRoot(ctx, abs)
+		plan, err := g.of(st).PreviewRoot(ctx, abs)
 		if err != nil {
-			return workspaceFail(stderr, err)
+			return workspaceFail(g, stderr, err)
 		}
-		_, text := st.PreviewPaths()
+		_, text := g.of(st).PreviewPaths()
 		text = filepath.Join(filepath.Dir(text), "preview-root.txt")
 		var send []reconcile.PlannedVersion
 		for _, f := range plan.Files {
 			send = append(send, reconcile.PlannedVersion{Path: f.Path, Kind: "new", Size: f.Size, Zone: f.Zone})
 		}
 		whole := reconcile.WorkspacePlan{Send: send, KeptOut: plan.KeptOut, Unknown: plan.Unknown, Problems: plan.Problems}
-		fmt.Fprintf(stdout, "What a first synchronization of %s would send, before any workspace group: nothing was changed.\n", plan.Root)
+		fmt.Fprintf(stdout, g.say("What a first synchronization of %s would send, before any workspace group: nothing was changed.\n"), plan.Root)
 		printPlan(stdout, whole, *verbose)
 		if err := keepPlanText(text, whole); err != nil {
 			fmt.Fprintln(stderr, "ruki-station: the whole preview could not be kept:", err)
 		} else {
 			fmt.Fprintf(stdout, "\nEvery path, in full: %s\n", text)
 		}
-		fmt.Fprintln(stdout, "Nothing can be approved before workspace init: once the group is made, run workspace preview again there.")
+		fmt.Fprintln(stdout, g.say("Nothing can be approved before workspace init: once the group is made, run workspace preview again there."))
 		return 0
 	}
-	plan, err := st.WorkspacePreview(ctx, o)
+	plan, err := g.of(st).WorkspacePreview(ctx, o)
 	if err != nil {
-		return workspaceFail(stderr, err)
+		return workspaceFail(g, stderr, err)
 	}
-	fmt.Fprintln(stdout, "Preview of this machine's next workspace cycle, as it runs once approved: nothing was changed.")
+	fmt.Fprintln(stdout, g.say("Preview of this machine's next workspace cycle, as it runs once approved: nothing was changed."))
 	fmt.Fprintf(stdout, "Read %d records of other machines.\n", plan.Report.Read)
 	printPlan(stdout, plan, *verbose)
-	_, text := st.PreviewPaths()
+	_, text := g.of(st).PreviewPaths()
 	if err := keepPlanText(text, plan); err != nil {
 		fmt.Fprintln(stderr, "ruki-station: the whole preview could not be kept:", err)
 	} else {
@@ -297,7 +305,7 @@ func workspacePreview(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "The preview stopped before it read the whole root: it cannot be approved. Run it again.")
 		return 1
 	}
-	fmt.Fprintf(stdout, "\nTo send exactly this, and let this machine's cycles run, within a day:\n  ruki-station workspace sync --approve %s\n", plan.Manifest.Code())
+	fmt.Fprintf(stdout, g.say("\nTo send exactly this, and let this machine's cycles run, within a day:\n  ruki-station workspace sync --approve %s\n"), plan.Manifest.Code())
 	return 0
 }
 

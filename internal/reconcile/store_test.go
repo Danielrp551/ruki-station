@@ -43,7 +43,7 @@ func newTestStore(t *testing.T) (string, *store, *state) {
 
 func openTestStore(t *testing.T, dir string) (*store, *state) {
 	t.Helper()
-	s, st, err := openStore(dir, storeMachine)
+	s, st, err := openStore(dir, storeMachine, ledger.Workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -382,7 +382,7 @@ func TestAStoreCutShortReadsAsItsLastWholeFrame(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(sub, storeFile), data, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			again, back, err := openStore(sub, storeMachine)
+			again, back, err := openStore(sub, storeMachine, ledger.Workspace)
 			if err != nil {
 				t.Fatalf("cut at %d, then %s: %v", cut, name, err)
 			}
@@ -402,7 +402,7 @@ func TestAStoreCutShortReadsAsItsLastWholeFrame(t *testing.T) {
 				t.Fatal(err)
 			}
 			again.close()
-			third, back3, err := openStore(sub, storeMachine)
+			third, back3, err := openStore(sub, storeMachine, ledger.Workspace)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -450,7 +450,7 @@ func TestAStoreDamagedMidwayIsRefusedNotCut(t *testing.T) {
 		if err := os.WriteFile(path, damaged, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if again, _, err := openStore(dir, storeMachine); !errors.Is(err, errDamaged) {
+		if again, _, err := openStore(dir, storeMachine, ledger.Workspace); !errors.Is(err, errDamaged) {
 			if again != nil {
 				again.close()
 			}
@@ -475,7 +475,7 @@ func TestAStoreDamagedMidwayIsRefusedNotCut(t *testing.T) {
 	if err := os.WriteFile(path, cutHere, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	again, back, err := openStore(dir, storeMachine)
+	again, back, err := openStore(dir, storeMachine, ledger.Workspace)
 	if err != nil {
 		t.Fatalf("a frame that does not read, then zeros: %v", err)
 	}
@@ -686,14 +686,14 @@ func TestAStoreNotReadIsRefusedAndLeftAsItIs(t *testing.T) {
 		if err := os.WriteFile(path, data, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := openStore(sub, storeMachine); err == nil {
+		if _, _, err := openStore(sub, storeMachine, ledger.Workspace); err == nil {
 			t.Errorf("%s: opened", name)
 		}
 		if got, _ := os.ReadFile(path); !bytes.Equal(got, data) {
 			t.Errorf("%s: the file was changed to %d bytes from %d", name, len(got), len(data))
 		}
 	}
-	if _, _, err := openStore(dir, "ffffffffffffffffffffffffffffffff"); err == nil || !strings.Contains(err.Error(), "belongs to machine") {
+	if _, _, err := openStore(dir, "ffffffffffffffffffffffffffffffff", ledger.Workspace); err == nil || !strings.Contains(err.Error(), "belongs to machine") {
 		t.Errorf("another machine's store opened: %v", err)
 	}
 }
@@ -925,7 +925,7 @@ func TestAStoreKilledMidwayKeepsEveryStepItFinished(t *testing.T) {
 		if finished >= held {
 			killedDuring++
 		}
-		again, back, err := openStore(dir, storeMachine)
+		again, back, err := openStore(dir, storeMachine, ledger.Workspace)
 		if err != nil {
 			t.Fatalf("run %d: the store does not open after the kill: %v", run, err)
 		}
@@ -963,7 +963,7 @@ func TestHelperWritesTheStoreUntilKilled(t *testing.T) {
 	if dir == "" {
 		t.Skip("run by TestAStoreKilledMidwayKeepsEveryStepItFinished")
 	}
-	s, st, err := openStore(dir, storeMachine)
+	s, st, err := openStore(dir, storeMachine, ledger.Workspace)
 	if err != nil {
 		os.Exit(2)
 	}
@@ -1104,7 +1104,7 @@ func BenchmarkStoreSmallCommit(b *testing.B) {
 	if err := createStore(dir, st); err != nil {
 		b.Fatal(err)
 	}
-	s, st, err := openStore(dir, storeMachine)
+	s, st, err := openStore(dir, storeMachine, ledger.Workspace)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -1139,7 +1139,7 @@ func BenchmarkStoreLoad(b *testing.B) {
 	if err := createStore(dir, st); err != nil {
 		b.Fatal(err)
 	}
-	s, st, err := openStore(dir, storeMachine)
+	s, st, err := openStore(dir, storeMachine, ledger.Workspace)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -1185,7 +1185,7 @@ func BenchmarkStoreLoad(b *testing.B) {
 	s.close()
 	info, _ := os.Stat(filepath.Join(dir, storeFile))
 	for b.Loop() {
-		s, _, err := openStore(dir, storeMachine)
+		s, _, err := openStore(dir, storeMachine, ledger.Workspace)
 		if err != nil {
 			b.Fatal(err)
 		}

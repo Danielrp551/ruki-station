@@ -177,7 +177,7 @@ func TestMemorysNotesAreSorted(t *testing.T) {
 func TestTheCyclesNotesAreSaidEverywhere(t *testing.T) {
 	t.Parallel()
 	var out bytes.Buffer
-	renderWorkspaceReport(&out, reconcile.WorkspaceReport{CycleNotes: []string{ended}}, false)
+	renderWorkspaceReport(workspaceCmd, &out, reconcile.WorkspaceReport{CycleNotes: []string{ended}}, false)
 	if !strings.Contains(out.String(), ended) {
 		t.Errorf("the console does not say it:\n%s", out.String())
 	}

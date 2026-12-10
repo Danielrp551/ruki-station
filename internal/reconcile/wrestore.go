@@ -1,6 +1,7 @@
 package reconcile
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -17,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/Danielrp551/ruki-station/internal/claudestate"
+	"github.com/Danielrp551/ruki-station/internal/decl"
 	"github.com/Danielrp551/ruki-station/internal/identity"
 	"github.com/Danielrp551/ruki-station/internal/seal"
 	"github.com/Danielrp551/ruki-station/internal/workspace"
@@ -421,7 +423,7 @@ func (s *session) versionByID(p, prefix string) (string, Version, error) {
 	}
 	switch {
 	case len(found) == 0:
-		return "", Version{}, fmt.Errorf("%w: %s has no version %q (workspace versions lists them)", ErrRestore, name, prefix)
+		return "", Version{}, fmt.Errorf("%w: %s has no version %q (%s lists them)", ErrRestore, name, prefix, verb(s.m.Class, "versions"))
 	case len(found) > 1:
 		return "", Version{}, fmt.Errorf("%w: %q names %d versions of %s: give more of its id", ErrRestore, prefix, len(found), name)
 	}
@@ -487,6 +489,11 @@ func (s *session) writeVersion(ctx context.Context, w *workspace.Writer, p Resto
 	if err != nil {
 		return err
 	}
+	if kindFor(s.m.Class, name) == kindDecl {
+		if rc, err = s.noConflicts(rc, name); err != nil {
+			return err
+		}
+	}
 	_, err = w.Write(workspace.Put{Path: name, Data: rc, Zone: v.Zone, Expect: expect,
 		Check: func(sum [sha256.Size]byte) error {
 			if s.contentName(sum) != v.Content {
@@ -506,6 +513,25 @@ func (s *session) writeVersion(ctx context.Context, w *workspace.Writer, p Resto
 		return fmt.Errorf("%w: %s: %w", ErrRestore, name, err)
 	}
 	return nil
+}
+
+// noConflicts reads the declaration name a restore would write in the root,
+// from rc, which it closes, and refuses it when it holds settings in
+// conflict: a file a person leaves holds none, and the next cycle would hold
+// it for good (found by the independent review of step 14c3). It returns
+// the declaration to write.
+func (s *session) noConflicts(rc io.ReadCloser, name string) (io.ReadCloser, error) {
+	data, err := io.ReadAll(io.LimitReader(rc, mergeLimit+1))
+	if cerr := rc.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s: %w", ErrRestore, name, err)
+	}
+	if cs, err := decl.Conflicts(name, data); err == nil && len(cs) > 0 {
+		return nil, fmt.Errorf("%w: %s, as that version left it, holds settings in conflict, which a file a person leaves never does: restore it elsewhere with --to, and take from it what you need", ErrRestore, name)
+	}
+	return io.NopCloser(bytes.NewReader(data)), nil
 }
 
 // restoreTo writes v to p.To, judged by where its folder finally leads:
@@ -544,7 +570,7 @@ func (s *session) restoreTo(ctx context.Context, p RestorePolicy, rules workspac
 		if err := s.writeVersion(ctx, w, p, name, v, workspace.Absent); err != nil {
 			return RestoreReport{}, err
 		}
-		return RestoreReport{Wrote: []string{name}, Notes: []string{name + " is a new file of the workspace: the next cycle sends it"}}, nil
+		return RestoreReport{Wrote: []string{name}, Notes: []string{name + " is a new file of the " + groupName(s.m.Class) + ": the next cycle sends it"}}, nil
 	}
 	for _, r := range p.Refused {
 		if final, err := real(r); err == nil {

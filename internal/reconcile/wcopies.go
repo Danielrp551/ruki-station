@@ -122,7 +122,7 @@ func (s *session) isCopy(path, content string) bool {
 func (s *session) marked() []string {
 	var out []string
 	for path, id := range s.state.Local {
-		if v, ok := s.graph.Version(id); ok && len(v.Parents) > 1 && s.state.Markers[v.Content] && kindOf(path) == kindMarkers {
+		if v, ok := s.graph.Version(id); ok && len(v.Parents) > 1 && s.state.Markers[v.Content] && kindFor(s.m.Class, path) == kindMarkers {
 			out = append(out, path)
 		}
 	}
@@ -146,7 +146,7 @@ func (c *wrun) learnMarkers() {
 	keep := map[string]bool{}
 	for path, id := range s.state.Local {
 		v, ok := s.graph.Version(id)
-		if !ok || v.Content == "" || len(v.Parents) < 2 || kindOf(path) != kindMarkers || keptWhole(s.graph, v) {
+		if !ok || v.Content == "" || len(v.Parents) < 2 || kindFor(s.m.Class, path) != kindMarkers || keptWhole(s.graph, v) {
 			continue
 		}
 		keep[v.Content] = true
@@ -198,11 +198,11 @@ func (c *wrun) sayUnresolved() {
 	if len(what) == 0 {
 		return
 	}
-	verb := "waits"
+	wait := "waits"
 	if copies+marked > 1 {
-		verb = "wait"
+		wait = "wait"
 	}
-	c.r.CycleNotes = append(c.r.CycleNotes, strings.Join(what, " and ")+" "+verb+" to be resolved: workspace status lists them")
+	c.r.CycleNotes = append(c.r.CycleNotes, strings.Join(what, " and ")+" "+wait+" to be resolved: "+verb(c.s.m.Class, "status")+" lists them")
 }
 
 // plural says n of a thing, as one or many.

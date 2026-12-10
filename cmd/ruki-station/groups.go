@@ -83,27 +83,27 @@ func members(ms []reconcile.MemberStatus) int {
 	return n
 }
 
-// sayWorkspaceGroup says, after memory's status, the workspace group: read
-// without its lock, as workspace status reads it.
-func sayWorkspaceGroup(w io.Writer, st station.Station) {
-	s, err := st.WorkspaceStatus()
+// sayRootedGroup says, after another group's status, g's: read without
+// its lock, as its own status reads it.
+func sayRootedGroup(g rootedCmd, w io.Writer, st station.Station) {
+	s, err := g.of(st).WorkspaceStatus()
 	switch {
 	case errors.Is(err, station.ErrNotSetUp):
-		fmt.Fprintln(w, "\nWorkspace group: none here (workspace init, or workspace request, sets one up).")
+		fmt.Fprintln(w, g.say("\nWorkspace group: none here (workspace init, or workspace request, sets one up)."))
 		return
 	case err != nil:
-		fmt.Fprintf(w, "\nWorkspace group: its status does not read now: %v\n", err)
+		fmt.Fprintf(w, g.say("\nWorkspace group: its status does not read now: %v\n"), err)
 		return
 	case s.Asked:
-		fmt.Fprintf(w, "\nWorkspace group: this machine has asked to join the one at %s, for the files under %s.\n", s.Remote, s.Root)
+		fmt.Fprintf(w, g.say("\nWorkspace group: this machine has asked to join the one at %s, for the files under %s.\n"), s.Remote, s.Root)
 		return
 	}
 	approval := "none"
 	if s.Approved != "" {
 		approval = s.Approved
 	}
-	fmt.Fprintf(w, "\nWorkspace group: %s, for the files under %s: %d files, %d members; approval %s; %d to resolve (workspace status lists them).\n",
-		s.Remote, s.Root, s.Files, members(s.Members), approval, len(s.Copies)+len(s.Marked))
+	fmt.Fprintf(w, g.say("\nWorkspace group: %s, for the files under %s: %d files, %d members; approval %s; %d to resolve (workspace status lists them).\n"),
+		s.Remote, s.Root, s.Files, members(s.Members), approval, len(s.Copies)+len(s.Marked)+len(s.KeyConflicts))
 	sayLastCycle(w, s, "  ", time.Now())
 }
 

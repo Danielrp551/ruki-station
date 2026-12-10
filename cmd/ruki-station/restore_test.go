@@ -82,12 +82,12 @@ func TestARestoreAskedWronglySaysHow(t *testing.T) {
 	t.Parallel()
 	for _, args := range [][]string{{}, {"a.md"}, {"--held", "--deleted", "docs"}, {"--deleted"}, {"a.md", "1a2b", "extra"}, {"--held", "a", "b"}} {
 		var errs strings.Builder
-		if code := workspaceRestore(args, io.Discard, &errs); code != 2 || !strings.Contains(errs.String(), "workspace restore <path> <id>") {
+		if code := workspaceRestore(workspaceCmd, args, io.Discard, &errs); code != 2 || !strings.Contains(errs.String(), "workspace restore <path> <id>") {
 			t.Errorf("restore %q: code %d, said %q", args, code, errs.String())
 		}
 	}
 	var errs strings.Builder
-	if code := workspaceVersions(nil, io.Discard, &errs); code != 2 || !strings.Contains(errs.String(), "workspace versions <path>") {
+	if code := workspaceVersions(workspaceCmd, nil, io.Discard, &errs); code != 2 || !strings.Contains(errs.String(), "workspace versions <path>") {
 		t.Errorf("versions with no path: code %d, said %q", code, errs.String())
 	}
 }

@@ -227,7 +227,7 @@ func (s Station) useRemote(ctx context.Context, id *identity.Identity, w Where, 
 			if !o.info().rooted {
 				continue
 			}
-			if recorded, err := readRoot(o.rootPath()); err == nil && overlaps(want.Folder, recorded) {
+			if recorded, err := o.readRoot(o.rootPath()); err == nil && overlaps(want.Folder, recorded) {
 				return fmt.Errorf("station: %s and the %s root %s hold one another: a remote is never in the files synchronized", w, o.groupName(), recorded)
 			}
 		}
@@ -236,10 +236,10 @@ func (s Station) useRemote(ctx context.Context, id *identity.Identity, w Where, 
 		// The root may be named anew until this machine has a state for
 		// the group; then it is the group's (revision item 5).
 		if recorded, err := s.Root(); err == nil && recorded != root && reconcile.Joined(s.stateDir()) {
-			return fmt.Errorf("station: this machine's workspace root is %s, not %s; to change it, leave the workspace group and set it up again", recorded, root)
+			return fmt.Errorf("station: this machine's %s root is %s, not %s; to change it, leave the %s group and set it up again", s.groupName(), recorded, root, s.groupName())
 		}
 	} else if root != "" {
-		return errors.New("station: only the workspace group has a root")
+		return fmt.Errorf("station: the %s group has no root", s.groupName())
 	}
 	secret := w.secretGiven()
 	if want.S3 != nil && secret == "" && !kept {
@@ -339,7 +339,7 @@ func (s Station) Init(ctx context.Context, w Where) (string, error) {
 
 func (s Station) initGroup(ctx context.Context, w Where, root string) (string, error) {
 	if s.info().rooted != (root != "") {
-		return "", errors.New("station: a workspace group is set up with its root, and only it")
+		return "", errors.New("station: a group with a root is set up with it, and only such a group")
 	}
 	id, err := s.identity(true)
 	if err != nil {
@@ -359,7 +359,7 @@ func (s Station) Request(ctx context.Context, w Where) (machine, fingerprint str
 
 func (s Station) requestGroup(ctx context.Context, w Where, root string) (machine, fingerprint string, err error) {
 	if s.info().rooted != (root != "") {
-		return "", "", errors.New("station: a workspace group is joined with its root, and only it")
+		return "", "", errors.New("station: a group with a root is joined with it, and only such a group")
 	}
 	id, err := s.identity(true)
 	if err != nil {
@@ -403,8 +403,8 @@ func (s Station) Enroll(ctx context.Context, machine, fingerprint string) (strin
 // Join finishes letting this machine in, once enrolled by the machine whose
 // fingerprint is given.
 func (s Station) Join(ctx context.Context, fingerprint string) error {
-	if s.info().rooted {
-		return errors.New("station: a workspace group is joined with its group code")
+	if s.class().Stored() {
+		return fmt.Errorf("station: a %s group is joined with its group code", s.groupName())
 	}
 	id, err := s.identity(false)
 	if err != nil {
@@ -429,7 +429,7 @@ func (s Station) member() (reconcile.Machine, error) {
 // Sync runs one cycle over Claude Code's memory, or only previews it.
 func (s Station) Sync(ctx context.Context, p Policy, preview bool) (reconcile.Report, error) {
 	if s.group != memoryGroup {
-		return reconcile.Report{}, errors.New("station: this synchronizes memory, not the workspace")
+		return reconcile.Report{}, fmt.Errorf("station: this synchronizes memory, not the %s", s.groupName())
 	}
 	m, err := s.member()
 	if err != nil {

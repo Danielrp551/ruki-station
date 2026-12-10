@@ -330,11 +330,11 @@ skills the same on every machine, by carrying what each profile declares and
 letting each tool reinstall the rest. It starts by reading:
 
 ```
-ruki-station config status [--json]
+ruki-station config inspect [--json]
 ruki-station config adopt --preview [--json] [--out <new folder>]
 ```
 
-`config status` says this machine's Claude Code profiles, the folders they
+`config inspect` says this machine's Claude Code profiles, the folders they
 share and where they differ, their settings, plugins (enabled against
 installed) and MCP servers, the launchers that start them (scripts in
 `C:\Scripts`, on Windows), the skills, and configuration files that do not
@@ -369,6 +369,41 @@ secret: read the warnings before publishing.
 `--out` refuses a folder Claude Code reads (a profile, a folder a profile
 links to, any `.claude...` folder of the home, the skills store), however a
 path reaches it, and a network or device path.
+
+### The config group
+
+The declarations travel in a third group, beside memory's and the
+workspace's, through a remote of its own (another folder, or another prefix
+of the bucket, as `c1/`). Its commands are the workspace's, after `config`:
+`config init --remote <remote>` on the first machine, `config request
+--remote <remote>` on each other, then `enroll`, `join`, `preview`, `sync`,
+`status`, `mark`, `leave`, `versions` and `restore`, behind the same
+approval, caps and lets. No root is named: the group's root is fixed in this
+program's folder, `.ruki-station\config\root`, since its files are this
+program's own declarations. That root is judged as a workspace root is, up
+to the volume: a home that is a git repository refuses it.
+
+The root's settings files (each profile's and machine's `settings.json` and
+`local.json`, the shared layer, `profile.json`, `mcp.json`, `launch-env.json`
+and the skills' lists) are declarations, and two machines' changes to one
+merge setting by setting (a list of rules element by element): what one
+machine changed and the other did not is taken, and a setting changed both
+ways is kept in the file as a conflict, with every value, applied nowhere
+until a person resolves it. Every machine folds the same changes to the same
+file, in any order, so a conflict never makes a copy. Each cycle says which
+declarations hold settings in conflict, and how many, and so does `config
+status`. A person resolves one by writing the setting in the file and taking
+its conflict away: the next cycle writes it as a resolution, which wins over
+the values it replaced on every machine. A declaration saved by hand in
+another form is written back in the form the group publishes, and goes the
+cycle after (a preview says so and writes nothing); one that does not read as
+a declaration is held, said every cycle, until mended. A version holding a
+conflict is restored only elsewhere, with `--to`. Files carried as files,
+under `files/`, travel as they are. `config leave` moves the root aside with
+the group's state, so a later group there starts empty.
+
+`scripts\schedule-sync.ps1 -Group config` registers its task, `ruki-station
+config sync`, once that machine's first config preview is approved.
 
 ## Install
 

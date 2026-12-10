@@ -195,13 +195,13 @@ func (s Station) lastPreview() (reconcile.Manifest, error) {
 	path, _ := s.PreviewPaths()
 	data, err := atomicfile.ReadFileLimit(path, maxPreview)
 	if errors.Is(err, fs.ErrNotExist) {
-		return manifest, fmt.Errorf("%w: no preview to approve: run ruki-station workspace preview first", reconcile.ErrApproval)
+		return manifest, fmt.Errorf("%w: no preview to approve: run %s first", reconcile.ErrApproval, s.rooted().command("preview"))
 	}
 	if err != nil {
 		return manifest, fmt.Errorf("station: the last preview: %w", err)
 	}
 	if err := json.Unmarshal(data, &manifest); err != nil {
-		return manifest, fmt.Errorf("%w: the last preview does not read (%w): run ruki-station workspace preview again", reconcile.ErrApproval, err)
+		return manifest, fmt.Errorf("%w: the last preview does not read (%w): run %s again", reconcile.ErrApproval, err, s.rooted().command("preview"))
 	}
 	return manifest, nil
 }

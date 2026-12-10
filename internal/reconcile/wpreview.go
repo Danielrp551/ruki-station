@@ -302,19 +302,19 @@ func Approve(m Machine, root string, manifest Manifest, code string) error {
 		return fmt.Errorf("reconcile: an approval is of a workspace, not of the %s", className(m.Class))
 	}
 	if manifest.Format != manifestFormat {
-		return fmt.Errorf("%w: a preview of format %d: run workspace preview again", ErrApproval, manifest.Format)
+		return fmt.Errorf("%w: a preview of format %d: run %s again", ErrApproval, manifest.Format, verb(m.Class, "preview"))
 	}
 	if normalCode(code) != manifest.Code() {
-		return fmt.Errorf("%w: %s is not the code of the last preview: approve what you saw, or run workspace preview again", ErrApproval, code)
+		return fmt.Errorf("%w: %s is not the code of the last preview: approve what you saw, or run %s again", ErrApproval, code, verb(m.Class, "preview"))
 	}
 	made := time.Unix(manifest.Made, 0)
 	switch {
 	case !manifest.Whole:
-		return fmt.Errorf("%w: the preview stopped before it read the whole root, so it does not list all a cycle would send: run workspace preview again, with no deadline", ErrApproval)
+		return fmt.Errorf("%w: the preview stopped before it read the whole root, so it does not list all a cycle would send: run %s again, with no deadline", ErrApproval, verb(m.Class, "preview"))
 	case time.Since(made) > previewLife:
-		return fmt.Errorf("%w: the preview was made %s, more than a day ago: run workspace preview again", ErrApproval, made.Format(time.DateTime))
+		return fmt.Errorf("%w: the preview was made %s, more than a day ago: run %s again", ErrApproval, made.Format(time.DateTime), verb(m.Class, "preview"))
 	case time.Until(made) > time.Minute:
-		return fmt.Errorf("%w: the preview is dated %s, past this machine's clock: run workspace preview again", ErrApproval, made.Format(time.DateTime))
+		return fmt.Errorf("%w: the preview is dated %s, past this machine's clock: run %s again", ErrApproval, made.Format(time.DateTime), verb(m.Class, "preview"))
 	}
 	s, err := open(m)
 	if err != nil {

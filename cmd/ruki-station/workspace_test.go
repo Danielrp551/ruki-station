@@ -156,7 +156,7 @@ func TestALeaveSaysTheOtherGroupStillHasTheMachine(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("leave: %s", errs)
 	}
-	if !strings.Contains(out, "The workspace group still has "+pcID) || !strings.Contains(out, "ruki-station workspace leave --remove "+pcID) || !strings.Contains(out, "cuts it from both groups") {
+	if !strings.Contains(out, "The workspace group still has "+pcID) || !strings.Contains(out, "ruki-station workspace leave --remove "+pcID) || !strings.Contains(out, "cuts it from every group") {
 		t.Errorf("memory's leave says:\n%s", out)
 	}
 }
@@ -320,16 +320,16 @@ func TestAPreviewNamesWhatAPersonLooksAt(t *testing.T) {
 // approval.
 func TestEveryIsTheTasks(t *testing.T) {
 	t.Parallel()
-	a, ok := parseSync([]string{"--every", "5m", "--log", "x.log"}, io.Discard)
+	a, ok := parseSync(workspaceCmd, []string{"--every", "5m", "--log", "x.log"}, io.Discard)
 	if !ok || !a.o.Unattended || a.every != 5*time.Minute || a.logPath != "x.log" {
 		t.Errorf("--every 5m: %+v, %v", a, ok)
 	}
 	for _, args := range [][]string{{"--every", "5m", "--let-in"}, {"--every", "5m", "--approve", "AAAA-BBBB"}, {"--unattended", "--let-go"}, {"--max-edits", "-1"}, {"extra"}} {
-		if _, ok := parseSync(args, io.Discard); ok {
+		if _, ok := parseSync(workspaceCmd, args, io.Discard); ok {
 			t.Errorf("%q taken", args)
 		}
 	}
-	if a, ok := parseSync([]string{"--approve", "AAAA-BBBB", "--let-send"}, io.Discard); !ok || a.o.Unattended || !a.o.LetSend {
+	if a, ok := parseSync(workspaceCmd, []string{"--approve", "AAAA-BBBB", "--let-send"}, io.Discard); !ok || a.o.Unattended || !a.o.LetSend {
 		t.Errorf("a person's run: %+v, %v", a, ok)
 	}
 }

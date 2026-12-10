@@ -20,12 +20,12 @@ func TestAPathAskedForIsBelowTheRoot(t *testing.T) {
 		root:                                "",
 		".":                                 "",
 	} {
-		if got, err := belowRoot(root, in); err != nil || got != want {
+		if got, err := belowRoot("workspace", root, in); err != nil || got != want {
 			t.Errorf("belowRoot(%q) = %q, %v; want %q", in, got, err, want)
 		}
 	}
 	for _, in := range []string{"../out.md", filepath.Join(filepath.Dir(root), "other", "e.md"), ".."} {
-		if got, err := belowRoot(root, in); !errors.Is(err, errNotBelowRoot) {
+		if got, err := belowRoot("workspace", root, in); !errors.Is(err, errNotBelowRoot) {
 			t.Errorf("belowRoot(%q) = %q, %v; want refused", in, got, err)
 		}
 	}

@@ -20,11 +20,41 @@ import (
 )
 
 const configUsage = `
-The AI tools' configuration (milestone 4; read only for now):
-  ruki-station config status [--json]
+The AI tools' configuration (milestone 4):
+  ruki-station config inspect [--json]
   ruki-station config adopt --preview [--json] [--out <new folder>]
 
-config status says how Claude Code is set up on this machine: its profiles,
+The config group keeps the declarations of that configuration the same on
+every machine, in a group of its own beside memory's and the workspace's,
+through a remote of its own: another folder, or another prefix of the
+bucket. Its root is fixed, the root folder in this program's config folder,
+and never named; its commands are the workspace's, after "config":
+
+  ruki-station config init    --remote <remote>   on the first machine
+  ruki-station config request --remote <remote>   on each other machine
+  ruki-station config enroll  [<machine> --fingerprint <fingerprint>]
+  ruki-station config join    --fingerprint <fingerprint> --group <group code>
+  ruki-station config preview [--verbose] [--deep] [caps]
+  ruki-station config sync    [--approve <code>] [--every <duration>] [--log <file>] [--unattended] [--verbose] [--deep] [lets] [caps]
+  ruki-station config status
+  ruki-station config mark    [--force]
+  ruki-station config leave   [--remove <machine>]... [--note <text>] [--offline]
+  ruki-station config versions <path>
+  ruki-station config restore  <path> <id> [--to <file>] | --held [<folder>] | --deleted <folder>
+
+The settings files of the root (each profile's and machine's settings.json
+and local.json, the shared layer, profile.json, mcp.json and the skills'
+lists) are declarations: two machines' changes to one merge setting by
+setting, and a setting changed both ways is kept in the file as a conflict,
+with every value, applied nowhere until a person resolves it; each cycle and
+config status say which files hold one. A declaration edited by hand goes as
+the group writes them: an edit of a setting in conflict is its resolution.
+One that does not read as a declaration is held, said, until mended. Files
+carried as files, under files/, travel as they are. leave moves the root
+aside with the group's state. The workspace's help says the rest: approval,
+caps, lets, marks.
+
+config inspect says how Claude Code is set up on this machine: its profiles,
 the folders they share, their settings, plugins and MCP servers (names, never
 values that may be secrets), the launchers that start them (scripts in
 C:\Scripts, on Windows), the skills, and configuration files that do not read.
@@ -51,10 +81,13 @@ var configLaunchers = func() []string {
 func configRun(args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		switch args[0] {
-		case "status":
-			return configStatus(args[1:], stdout, stderr)
+		case "inspect":
+			return configInspect(args[1:], stdout, stderr)
 		case "adopt":
 			return configAdopt(args[1:], stdout, stderr)
+		}
+		if code, ok := rootedRun(configCmd, args, stdout, stderr); ok {
+			return code
 		}
 	}
 	fmt.Fprint(stderr, configUsage)
@@ -238,12 +271,12 @@ func claudeVersion(exe string) string {
 	return strings.TrimSuffix(strings.TrimSpace(string(out)), " (Claude Code)")
 }
 
-func configStatus(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("config status", flag.ContinueOnError)
+func configInspect(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("config inspect", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false, "say it as JSON")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
-		fmt.Fprint(stderr, "usage: ruki-station config status [--json]\n")
+		fmt.Fprint(stderr, "usage: ruki-station config inspect [--json]\n")
 		return 2
 	}
 	home, err := os.UserHomeDir()

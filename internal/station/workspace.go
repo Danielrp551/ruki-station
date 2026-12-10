@@ -4,8 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"path/filepath"
 	"time"
 
+	"github.com/Danielrp551/ruki-station/internal/atomicfile"
+	"github.com/Danielrp551/ruki-station/internal/decl"
+	"github.com/Danielrp551/ruki-station/internal/ledger"
 	"github.com/Danielrp551/ruki-station/internal/lockfile"
 	"github.com/Danielrp551/ruki-station/internal/reconcile"
 )
@@ -30,10 +35,17 @@ const WorkspaceDeadline = 8 * time.Minute
 // The root is then marked as this machine's (reconcile.MarkRoot): a root
 // that may not be this machine's as it was is left unmarked, the group set
 // up all the same, and the error says so (reconcile.ErrMarkDoubt).
+//
+// A group whose root is fixed (the config group's) is given none: root is
+// "", and the group's own is made and taken (design 28).
 func (s Station) InitWorkspace(ctx context.Context, w Where, root string) (string, error) {
 	ws := s.rooted()
-	root, err := ws.checkRoot(root, ws.folders(w)...)
+	root, made, err := ws.rootFor(root)
 	if err != nil {
+		return "", err
+	}
+	if root, err = ws.checkRoot(root, ws.folders(w)...); err != nil {
+		unmake(made)
 		return "", err
 	}
 	fp, err := ws.initGroup(ctx, w, root)
@@ -56,7 +68,7 @@ func (s Station) markRoot(ctx context.Context, root string) error {
 		_, err = reconcile.MarkRoot(ctx, m, root, false)
 	}
 	if err != nil {
-		return fmt.Errorf("station: the workspace group is set up; its root is not marked, so no cycle runs there until it is: %w", err)
+		return fmt.Errorf("station: the %s group is set up; its root is not marked, so no cycle runs there until it is: %w", s.groupName(), err)
 	}
 	return nil
 }
@@ -90,10 +102,15 @@ func (s Station) MarkWorkspace(ctx context.Context, force bool) (reconcile.MarkR
 // RequestWorkspace asks to let this machine into the workspace group whose
 // remote is w, with root as its workspace root, and returns its id and
 // fingerprint.
+// A group whose root is fixed is given none, as InitWorkspace says.
 func (s Station) RequestWorkspace(ctx context.Context, w Where, root string) (machine, fingerprint string, err error) {
 	ws := s.rooted()
-	root, err = ws.checkRoot(root, ws.folders(w)...)
+	root, made, err := ws.rootFor(root)
 	if err != nil {
+		return "", "", err
+	}
+	if root, err = ws.checkRoot(root, ws.folders(w)...); err != nil {
+		unmake(made)
 		return "", "", err
 	}
 	return ws.requestGroup(ctx, w, root)
@@ -169,6 +186,10 @@ type WorkspaceStatus struct {
 	// read.
 	UnderWay bool
 	Began    time.Time
+	// KeyConflicts are, for the config group, the declarations under its
+	// root holding settings in conflict, with how many, read from the
+	// root's files (design 28, R9).
+	KeyConflicts []string
 }
 
 // WorkspaceStatus returns what this machine knows of its workspace group,
@@ -200,6 +221,9 @@ func (s Station) WorkspaceStatus() (WorkspaceStatus, error) {
 	w := WorkspaceStatus{Status: st, Root: root}
 	w.Last, w.HasLast, w.LastErr = reconcile.LastCycle(ws.stateDir())
 	w.Began, w.UnderWay = reconcile.CycleUnderWay(ws.stateDir())
+	if ws.info().class == ledger.Config {
+		w.KeyConflicts = keyConflicts(root)
+	}
 	return w, nil
 }
 
@@ -256,4 +280,35 @@ func (s Station) Lists(machine string) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// maxDeclaration is the largest declaration a status reads: they are a few
+// kilobytes.
+const maxDeclaration = 16 << 20
+
+// keyConflicts names the declarations under root holding settings in
+// conflict, with how many, as a config cycle's report does: from the files,
+// never the store, so that a status of an older program reads the same
+// store (design 28, "Conflicts, status and resolve"). A file that does not
+// read is left to the cycle, which holds it and says why.
+func keyConflicts(root string) []string {
+	var out []string
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil //nolint:nilerr // a folder that does not read is the cycle's to say
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil || !decl.Declaration(filepath.ToSlash(rel)) {
+			return nil //nolint:nilerr // not a declaration
+		}
+		data, err := atomicfile.ReadFileLimit(p, maxDeclaration)
+		if err != nil {
+			return nil //nolint:nilerr // the cycle says it
+		}
+		if cs, err := decl.Conflicts(filepath.ToSlash(rel), data); err == nil && len(cs) > 0 {
+			out = append(out, fmt.Sprintf("%s (%d)", filepath.ToSlash(rel), len(cs)))
+		}
+		return nil
+	})
+	return out
 }

@@ -48,10 +48,10 @@ var ErrLeaving = errors.New("station: a leave stopped midway; run leave again to
 // one that took this machine away: the members that stay are not told, so it
 // takes no machine away.
 func (s Station) Leave(ctx context.Context, removed []string, note string, offline bool) (taken []string, kept string, err error) {
-	if !s.info().rooted {
+	if !s.class().Stored() {
 		return s.leave(ctx, removed, note, offline, leavePatiently)
 	}
-	// The workspace's cycle holds the lock for minutes: a leave asks it to
+	// The workspace engine's cycle holds the lock for minutes: a leave asks it to
 	// stop and waits as a person's command does, no scheduled cycle starting
 	// until the state is moved aside; offline too (design, step 12, R6).
 	err = s.asPerson(ctx, nil, func() error {
@@ -99,7 +99,7 @@ func (s Station) leave(ctx context.Context, removed []string, note string, offli
 	}
 	// Offline, no cycle may be running: the lock is taken a moment, so a
 	// leave asked as a person waits for it.
-	if offline && s.info().rooted {
+	if offline && s.class().Stored() {
 		l, err := lockfile.Acquire(filepath.Join(s.stateDir(), "lock"))
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, "", err
@@ -128,9 +128,9 @@ func (s Station) leave(ctx context.Context, removed []string, note string, offli
 // it for good, and a later group at that root was refused its mark.
 func (s Station) moveAsideUnmarked(mark leaving) (string, error) {
 	if s.info().rooted {
-		root, err := readRoot(s.rootPath())
+		root, err := s.readRoot(s.rootPath())
 		if errors.Is(err, ErrNoRoot) {
-			root, err = readRoot(filepath.Join(mark.Dir, filepath.Base(s.rootPath())))
+			root, err = s.readRoot(filepath.Join(mark.Dir, filepath.Base(s.rootPath())))
 		}
 		if err == nil {
 			id, err := s.identity(false)
@@ -242,13 +242,18 @@ func (s Station) newLeaving(taken []string) (leaving, error) {
 	return mark, nil
 }
 
-// leftParts are what a leave moves aside, the state first; for the
-// workspace group, its root too.
+// leftParts are what a leave moves aside, the state first; for a group
+// with a root, the root's record too, and a root fixed in the group's own
+// folder last, whole: its files are this program's (design 28), and a later
+// group there starts from none.
 func (s Station) leftParts() []string {
 	parts := []string{s.stateDir(), s.configPath(), s.secretPath()}
 	if s.info().rooted {
 		manifest, text := s.PreviewPaths()
 		parts = append(parts, s.rootPath(), manifest, text)
+	}
+	if s.info().fixed {
+		parts = append(parts, s.fixedRoot())
 	}
 	return parts
 }

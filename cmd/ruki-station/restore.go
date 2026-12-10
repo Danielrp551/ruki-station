@@ -51,25 +51,25 @@ Brings back what the remote keeps, every version of every file:
 A folder as it was at a time is not brought back: deletions keep no time.
 `
 
-func workspaceVersions(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("workspace versions", flag.ContinueOnError)
+func workspaceVersions(g rootedCmd, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet(g.say("workspace versions"), flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	fs.Usage = func() { fmt.Fprint(stderr, versionsUsage) }
+	fs.Usage = func() { fmt.Fprint(stderr, g.say(versionsUsage)) }
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	args = fs.Args()
 	if len(args) != 1 {
-		fmt.Fprint(stderr, versionsUsage)
+		fmt.Fprint(stderr, g.say(versionsUsage))
 		return 2
 	}
 	st, err := newStation()
 	if err != nil {
 		return fail(stderr, err)
 	}
-	v, err := st.WorkspaceVersions(args[0])
+	v, err := g.of(st).WorkspaceVersions(args[0])
 	if err != nil {
-		return workspaceFail(stderr, err)
+		return workspaceFail(g, stderr, err)
 	}
 	printVersions(stdout, v)
 	return 0
@@ -134,10 +134,10 @@ func printVersions(w io.Writer, v reconcile.PathVersions) {
 	}
 }
 
-func workspaceRestore(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("workspace restore", flag.ContinueOnError)
+func workspaceRestore(g rootedCmd, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet(g.say("workspace restore"), flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	fs.Usage = func() { fmt.Fprint(stderr, restoreUsage) }
+	fs.Usage = func() { fmt.Fprint(stderr, g.say(restoreUsage)) }
 	to := fs.String("to", "", "write the version to this file, which must not exist")
 	held := fs.Bool("held", false, "put back this machine's versions over the files the caps held")
 	deleted := fs.Bool("deleted", false, "bring back the files below the folder the group deleted")
@@ -149,7 +149,7 @@ func workspaceRestore(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
-	st.Waiting = waitingSaid(stdout)
+	st.Waiting = waitingSaid(g, stdout)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	var r reconcile.RestoreReport
@@ -159,17 +159,17 @@ func workspaceRestore(args []string, stdout, stderr io.Writer) int {
 		if len(rest) == 1 {
 			folder = rest[0]
 		}
-		r, err = st.RestoreHeldWorkspace(ctx, folder)
+		r, err = g.of(st).RestoreHeldWorkspace(ctx, folder)
 	case *deleted && !*held && *to == "" && len(rest) == 1:
-		r, err = st.RestoreDeletedWorkspace(ctx, rest[0])
+		r, err = g.of(st).RestoreDeletedWorkspace(ctx, rest[0])
 	case !*held && !*deleted && len(rest) == 2:
-		r, err = st.RestoreWorkspace(ctx, rest[0], rest[1], *to)
+		r, err = g.of(st).RestoreWorkspace(ctx, rest[0], rest[1], *to)
 	default:
-		fmt.Fprint(stderr, restoreUsage)
+		fmt.Fprint(stderr, g.say(restoreUsage))
 		return 2
 	}
 	if err != nil {
-		return workspaceFail(stderr, err)
+		return workspaceFail(g, stderr, err)
 	}
 	printRestored(stdout, r)
 	return restoreCode(r)

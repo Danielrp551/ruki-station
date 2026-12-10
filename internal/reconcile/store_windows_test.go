@@ -7,6 +7,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/Danielrp551/ruki-station/internal/ledger"
 )
 
 // Found by the independent review: a program holding the store a moment
@@ -33,7 +35,7 @@ func TestAStoreOpensWhileAProgramHoldsItAMoment(t *testing.T) {
 		_ = syscall.CloseHandle(h)
 		close(released)
 	}()
-	again, _, err := openStore(dir, storeMachine)
+	again, _, err := openStore(dir, storeMachine, ledger.Workspace)
 	<-released
 	if err != nil {
 		t.Fatalf("the store did not open while another program held it for 300 ms: %v", err)

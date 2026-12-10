@@ -8,7 +8,22 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
-- `config status`, the first command of the AI tools' configuration: it
+- The config group, a third group beside memory's and the workspace's
+  (class `c1`, its formats pinned by tests from its first commit): `config
+  init, request, enroll, join, preview, sync, status, mark, leave, versions,
+  restore`, the workspace's commands and engine, behind the same approval.
+  Its root is fixed in this program's folder and never named. Its settings
+  files are declarations, merged setting by setting; a setting changed on two
+  machines is kept in the file as a conflict, said by every cycle and by
+  `config status`, and a person's edit of it is its resolution. A
+  declaration that does not read is held; one saved in another form is
+  written in the group's form (a preview writes nothing); a version holding a
+  conflict is restored only elsewhere. Files carried as files travel as they
+  are. `config leave` moves the root aside. `scripts/schedule-sync.ps1
+  -Group memory|workspace|config` (`-Workspace` stays), checking that the
+  release has that group.
+- `config inspect` (named `config status` until the group took that name),
+  the first command of the AI tools' configuration: it
   reads this machine's Claude Code profiles, the folders they share (and
   where they differ), settings, plugins enabled against installed, MCP
   servers, launchers, skills, and configuration files that do not read, and

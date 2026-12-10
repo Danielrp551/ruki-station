@@ -175,7 +175,7 @@ func (c *wrun) mergePath(ctx context.Context, path string, heads []string) ([]Ve
 		got[side.Content], side.Bytes = b, b
 		return nil
 	}
-	m, err := c.foldHeads(path, kindOf(path), heads, read)
+	m, err := c.foldHeads(path, kindFor(s.m.Class, path), heads, read)
 	if err != nil {
 		if !mergeReadFailed(err) {
 			return nil, mergeDone{}, err

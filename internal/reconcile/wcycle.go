@@ -200,6 +200,10 @@ type WorkspaceReport struct {
 	// R11): per-path notes, sorted and cut at a hundred in the log, hid
 	// them.
 	CycleNotes []string
+	// KeyConflicts are, for the config group, the declarations holding
+	// units in conflict, with how many: nothing of them is applied until a
+	// person resolves them, and every cycle says them (design 28, R9).
+	KeyConflicts []string
 	// Approved is how many versions it sent as a person approved them,
 	// out of the sender's caps (design, step 12, R3).
 	Approved int
@@ -436,6 +440,11 @@ func (c *wrun) closeReport() {
 		c.freeze(path, why)
 	}
 	c.r.Held = slices.Sorted(maps.Keys(c.held))
+	if c.s.m.Class == ledger.Config {
+		if c.r.KeyConflicts = c.keyConflicts(); len(c.r.KeyConflicts) > 0 {
+			c.r.CycleNotes = append(c.r.CycleNotes, fmt.Sprintf("%d declarations hold settings in conflict, applied nowhere until resolved: %s lists them", len(c.r.KeyConflicts), verb(c.s.m.Class, "status")))
+		}
+	}
 	// The copies this cycle published and the file here does not hold are
 	// said apart, not as made beside their files: a cycle cut before it
 	// wrote them, a content the remote did not give now, or a path that
@@ -471,7 +480,7 @@ func (c *wrun) closeReport() {
 		}
 	}
 	if n := len(c.r.Held); n > 0 {
-		c.r.CycleNotes = append(c.r.CycleNotes, fmt.Sprintf("%d files the group keeps are held here by the rules or markers, not synchronized here (workspace status lists them)", n))
+		c.r.CycleNotes = append(c.r.CycleNotes, fmt.Sprintf("%d files the group keeps are held here by the rules or markers, not synchronized here (%s lists them)", n, verb(c.s.m.Class, "status")))
 	}
 	c.r.Waiting = slices.Sorted(maps.Keys(c.waiting))
 	if n := len(c.r.Waiting); n > 0 {
@@ -551,7 +560,7 @@ func (c *wrun) run(ctx context.Context) error {
 		return errCut
 	}
 	guarded := s.guarded()
-	if err := c.local(); err != nil {
+	if err := c.local(ctx); err != nil {
 		return err
 	}
 	// What the guards decided (wguards.go), saved before anything is
@@ -978,7 +987,7 @@ func within(path string, folds map[string]bool) bool {
 // its content already (design, item 4: it is adopted), and a file seen gone
 // from a path on a file, unless a deletion that descends from it is known.
 // A rename's deletion and arrival go together.
-func (c *wrun) local() error {
+func (c *wrun) local(ctx context.Context) error {
 	s := c.s
 	var arrivals, deletions []Version
 	for _, path := range slices.Sorted(maps.Keys(c.disk)) {
@@ -1023,6 +1032,18 @@ func (c *wrun) local() error {
 			// made it.
 			if id := c.heldBefore(path, content); s.state.Settling && id != "" {
 				s.state.Local[path] = id
+				continue
+			}
+		}
+		// A config declaration changed here: made as the group publishes it
+		// before it goes, or held (design 28, R3, R14). Only where a version
+		// is about to be made: a file a write placed, or one the group held
+		// before, is that version, conflicts and all (found by the
+		// independent review of step 14c3: a group's version in conflict,
+		// met at a path with nothing here, was held for good).
+		if kindFor(s.m.Class, path) == kindDecl {
+			if why := c.declared(ctx, path, at, content, f); why != "" {
+				c.freeze(path, why)
 				continue
 			}
 		}

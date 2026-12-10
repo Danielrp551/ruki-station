@@ -92,18 +92,21 @@ const (
 	Memory Class = ""
 	// Workspace is the work outside git under a root such as C:\src.
 	Workspace Class = "w1"
+	// Config is the AI tools' declarations, under a root of this program's
+	// own (design, milestone 4, step 14c).
+	Config Class = "c1"
 )
 
 // Valid tells whether c is a class this program knows. Found by the review
 // of the class binding: an unknown class, as a typo, signed its records
 // under a purpose of its own and named its versions as memory does.
-func (c Class) Valid() bool { return c == Memory || c == Workspace }
+func (c Class) Valid() bool { return c == Memory || c == Workspace || c == Config }
 
 // Stored tells whether class c keeps a store of versions and runs the
 // workspace engine: every class this program knows but memory's.
 func (c Class) Stored() bool { return c.Valid() && c != Memory }
 
-// Group names class c's group for a person: memory, workspace. A class this
+// Group names class c's group for a person: memory, workspace, config. A class this
 // program does not know is named by itself, never taken for memory's: found
 // by the independent review of step 14c1, a new class with no case here was
 // told memory's commands.
@@ -113,6 +116,8 @@ func (c Class) Group() string {
 		return "memory"
 	case Workspace:
 		return "workspace"
+	case Config:
+		return "config"
 	}
 	return fmt.Sprintf("%q", string(c))
 }

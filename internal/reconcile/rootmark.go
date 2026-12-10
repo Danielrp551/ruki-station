@@ -129,7 +129,7 @@ func (c *wrun) checkRoot() error {
 		return nil
 	}
 	if why := s.doubt(m, found, err); why != "" {
-		return fmt.Errorf("%w: %s: %s. Nothing was written or published. If it is this machine's root as it was, `ruki-station workspace mark` compares it with what this machine last saw there, and marks it", ErrRoot, c.p.Root, why)
+		return fmt.Errorf("%w: %s: %s. Nothing was written or published. If it is this machine's root as it was, `ruki-station %s` compares it with what this machine last saw there, and marks it", ErrRoot, c.p.Root, why, verb(s.m.Class, "mark"))
 	}
 	if m.Cycle != s.state.Cycle && !c.preview {
 		m.Cycle = s.state.Cycle

@@ -480,6 +480,32 @@ func union[V any](ms ...map[string]V) map[string]bool {
 	return out
 }
 
+// Declaration tells whether p, a path in the config root with forward
+// slashes, is a declaration of the root's layout (design 28): a settings
+// layer, a profile's profile.json, mcp.json or launch-env.json, a machine's
+// profiles.json, or the skills' locked.json and clones.json. Every other
+// file, as one carried as a file under files/, is no declaration: it merges
+// as any file does, and travels as it is (found by the independent review
+// of step 14c3: a carried keybindings.json was rewritten, and a carried
+// array held for good).
+func Declaration(p string) bool {
+	if p != path.Clean(p) {
+		return false
+	}
+	parts := strings.Split(p, "/")
+	switch {
+	case kindOf(p) != plain:
+		return true
+	case len(parts) == 3 && parts[0] == "profiles" && (parts[2] == "mcp.json" || parts[2] == "launch-env.json"):
+		return true
+	case len(parts) == 3 && parts[0] == "machines" && parts[2] == "profiles.json":
+		return true
+	case len(parts) == 2 && parts[0] == "skills" && (parts[1] == "locked.json" || parts[1] == "clones.json"):
+		return true
+	}
+	return false
+}
+
 // Normal returns the declaration at path p in normal form, or an error
 // matching ErrShape.
 func Normal(p string, data []byte) ([]byte, error) {

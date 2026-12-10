@@ -28,7 +28,7 @@ func (s Station) WorkspaceVersions(p string) (reconcile.PathVersions, error) {
 	if err != nil {
 		return reconcile.PathVersions{}, err
 	}
-	rel, err := belowRoot(root, p)
+	rel, err := belowRoot(ws.groupName(), root, p)
 	if err != nil {
 		return reconcile.PathVersions{}, err
 	}
@@ -108,7 +108,7 @@ func (s Station) restoring(p string) (reconcile.Machine, reconcile.RestorePolicy
 	if _, err := ws.checkRoot(root, ws.recordedFolders()...); err != nil {
 		return reconcile.Machine{}, reconcile.RestorePolicy{}, "", err
 	}
-	rel, err := belowRoot(root, p)
+	rel, err := belowRoot(ws.groupName(), root, p)
 	if err != nil {
 		return reconcile.Machine{}, reconcile.RestorePolicy{}, "", err
 	}
@@ -120,16 +120,24 @@ func (s Station) restoring(p string) (reconcile.Machine, reconcile.RestorePolicy
 		RealPath: claudestate.RealPath}, rel, nil
 }
 
-// errNotBelowRoot is a path asked for that is not below the workspace root.
+// errNotBelowRoot is a path asked for that is not below the workspace root;
+// below another group's, it is said in that group's words (notBelowRoot).
 var errNotBelowRoot = errors.New("station: not below the workspace root")
+
+// notBelowRoot is errNotBelowRoot for the group name names.
+type notBelowRoot struct{ name string }
+
+func (e notBelowRoot) Error() string { return "station: not below the " + e.name + " root" }
+
+func (notBelowRoot) Is(target error) bool { return target == errNotBelowRoot }
 
 // belowRoot returns p as the group names a path below root: p itself, with
 // "/", when it is relative; an absolute p must be root or below it.
-func belowRoot(root, p string) (string, error) {
+func belowRoot(name, root, p string) (string, error) {
 	if filepath.IsAbs(p) {
 		rel, err := filepath.Rel(root, p)
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return "", fmt.Errorf("%w: %s (the root is %s)", errNotBelowRoot, p, root)
+			return "", fmt.Errorf("%w: %s (the root is %s)", notBelowRoot{name}, p, root)
 		}
 		p = rel
 	}
@@ -138,7 +146,7 @@ func belowRoot(root, p string) (string, error) {
 		return "", nil
 	}
 	if p == ".." || strings.HasPrefix(p, "../") {
-		return "", fmt.Errorf("%w: %s", errNotBelowRoot, p)
+		return "", fmt.Errorf("%w: %s", notBelowRoot{name}, p)
 	}
 	return p, nil
 }

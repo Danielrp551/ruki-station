@@ -55,7 +55,7 @@ func TestClaudeVersionDoesNotWaitForItsChildren(t *testing.T) {
 	}
 }
 
-// config status says a machine's profiles, launchers and what does not read,
+// config inspect says a machine's profiles, launchers and what does not read,
 // for a person and as JSON, and changes nothing.
 func TestConfigStatusSaysTheSetUp(t *testing.T) {
 	m := newMachine(t)
@@ -80,22 +80,22 @@ func TestConfigStatusSaysTheSetUp(t *testing.T) {
 	t.Cleanup(func() { configLaunchers = was })
 
 	before := snapshot(t, m.home)
-	out, errs, code := m.cli(t, "config", "status")
+	out, errs, code := m.cli(t, "config", "inspect")
 	if code != 0 {
-		t.Fatalf("config status: %d %s", code, errs)
+		t.Fatalf("config inspect: %d %s", code, errs)
 	}
 	for _, want := range []string{"Claude Code: not found at ", "Profiles (2):", ".claude (the default): settings 2 keys; plugins 0 enabled, 0 installed at user scope",
 		"started by " + filepath.Join(bin, "claude.cmd"), "its launcher runs Sync-ClaudePlugins.ps1 before each start",
 		"env variables named as secrets in its settings: A_TOKEN", "runs claude by name, which is " + filepath.Join(bin, "claude.cmd"),
 		"config.toml: it is 10 bytes, all zero"} {
 		if !strings.Contains(out, want) {
-			t.Errorf("config status lacks %q:\n%s", want, out)
+			t.Errorf("config inspect lacks %q:\n%s", want, out)
 		}
 	}
 	if strings.Contains(out, "do-not-show") {
 		t.Error("a secret value was said")
 	}
-	out, _, code = m.cli(t, "config", "status", "--json")
+	out, _, code = m.cli(t, "config", "inspect", "--json")
 	var r struct {
 		Claude   string `json:"claude"`
 		Profiles []struct {
@@ -108,15 +108,15 @@ func TestConfigStatusSaysTheSetUp(t *testing.T) {
 		} `json:"damaged"`
 	}
 	if code != 0 || json.Unmarshal([]byte(out), &r) != nil || len(r.Profiles) != 2 || len(r.Damaged) != 1 || r.ProjectsSplit {
-		t.Errorf("config status --json: %d\n%s", code, out)
+		t.Errorf("config inspect --json: %d\n%s", code, out)
 	}
 	if after := snapshot(t, m.home); after != before {
-		t.Errorf("config status changed the home:\n%s\n%s", before, after)
+		t.Errorf("config inspect changed the home:\n%s\n%s", before, after)
 	}
-	if _, errs, code := m.cli(t, "config"); code != 2 || !strings.Contains(errs, "ruki-station config status") {
+	if _, errs, code := m.cli(t, "config"); code != 2 || !strings.Contains(errs, "ruki-station config inspect") {
 		t.Errorf("config with no verb: %d %s", code, errs)
 	}
-	if _, errs, _ := m.cli(t, "no-such-command"); !strings.Contains(errs, "ruki-station config status") {
+	if _, errs, _ := m.cli(t, "no-such-command"); !strings.Contains(errs, "ruki-station config inspect") {
 		t.Errorf("an unknown command's usage leaves config out:\n%s", errs)
 	}
 }

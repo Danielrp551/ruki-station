@@ -307,11 +307,16 @@ func createStore(dir string, st *state) error {
 
 // openStore opens the store in dir to change it, with the state's lock
 // held: a frame a stop cut short is cut off, and what a stopped writing
-// anew left beside it removed.
-func openStore(dir, machine string) (*store, *state, error) {
+// anew left beside it removed. A store of a class other than class is
+// refused before anything is written (found by the independent review of
+// step 14c1: the check came after the cut).
+func openStore(dir, machine string, class ledger.Class) (*store, *state, error) {
 	s, st, err := loadStore(dir, machine, true)
 	if err != nil {
 		return nil, nil, err
+	}
+	if st.Class != class {
+		return nil, nil, fmt.Errorf("reconcile: the state in %s is of the %s, not of the %s this operation was given", dir, className(st.Class), className(class))
 	}
 	if err := s.reopen(false); err != nil {
 		return nil, nil, fmt.Errorf("reconcile: opening the workspace state: %w", err)
@@ -383,7 +388,30 @@ func loadStore(dir, machine string, owner bool) (*store, *state, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	if st.Class != ledger.Workspace {
+		s.rekey(st.Class)
+	}
 	return s, st, nil
+}
+
+// rekey keys the versions read by class c's ids: a store's class is in its
+// head, read after its versions, which were keyed by the workspace's. Found
+// by the independent review of step 14c1: a store of another class kept the
+// workspace's ids, and every version with a parent waited. A store is read
+// once, so nothing is keyed after.
+func (s *store) rekey(c ledger.Class) {
+	id := classID(c)
+	versions := make(map[string]Version, len(s.versions))
+	order := make([]string, 0, len(s.order))
+	for _, old := range s.order {
+		v := s.versions[old]
+		n := id(v)
+		if _, seen := versions[n]; !seen {
+			order = append(order, n)
+		}
+		versions[n] = v
+	}
+	s.versions, s.order = versions, order
 }
 
 // sweep removes what a writer stopped midway left in dir: the temporary
@@ -581,9 +609,8 @@ func (s *store) apply(p []byte) error {
 				break
 			}
 			// The workspace's ids: the store's class is read after its
-			// versions. A store of another stored class is keyed by them
-			// too; its graph must then take each version by its own class's
-			// id (step 14c3, before any such store exists).
+			// versions. A store of another stored class is keyed again by
+			// its own (rekey) once read whole.
 			id := workspaceID(v)
 			if old, ok := s.versions[id]; ok {
 				s.live -= versionSize(old)

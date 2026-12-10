@@ -1,8 +1,8 @@
 <#
 .SYNOPSIS
-Runs ruki-station sync, or with -Workspace the workspace group's cycle, every
-few minutes in this user's session, with no window, and logs what each cycle
-did.
+Runs ruki-station sync, or with -Group workspace or -Group config that
+group's cycle, every few minutes in this user's session, with no window, and
+logs what each cycle did.
 
 .DESCRIPTION
 Registers, or replaces, a scheduled task of the user running it, named
@@ -19,7 +19,8 @@ nothing: the log is where a failure shows. A run still going after ten
 minutes is stopped; a run is not started while another runs; laptops run it
 on battery too.
 
-With -Workspace it registers a second task, 'ruki-station workspace sync',
+With -Group workspace (or -Workspace, as before) it registers a second task,
+'ruki-station workspace sync',
 that runs `ruki-station workspace sync --unattended`: it gives way to a
 person's command waiting for the workspace's lock, and files a program keeps
 rewriting wait to settle. Register it only once that machine's first preview
@@ -32,29 +33,51 @@ batch's puts, the merges it made, files being written); a run the task stops
 at ten minutes loses nothing, and a first synchronization goes on over many
 runs.
 
+-Group config registers a third, 'ruki-station config sync', which runs
+`ruki-station config sync --unattended` as the workspace's does, logged in
+.ruki-station\config\sync.log; register it, too, only once that machine's
+first config preview is approved.
+
 To remove it:
     Unregister-ScheduledTask -TaskName 'ruki-station sync' -Confirm:$false
     Unregister-ScheduledTask -TaskName 'ruki-station workspace sync' -Confirm:$false
+    Unregister-ScheduledTask -TaskName 'ruki-station config sync' -Confirm:$false
 
 .EXAMPLE
 powershell -ExecutionPolicy Bypass -File schedule-sync.ps1 -Exe "$env:LOCALAPPDATA\Programs\ruki-station\ruki-station.exe"
 
 .EXAMPLE
-powershell -ExecutionPolicy Bypass -File schedule-sync.ps1 -Workspace -Exe "$env:LOCALAPPDATA\Programs\ruki-station\ruki-station.exe"
+powershell -ExecutionPolicy Bypass -File schedule-sync.ps1 -Group workspace -Exe "$env:LOCALAPPDATA\Programs\ruki-station\ruki-station.exe"
+
+.EXAMPLE
+powershell -ExecutionPolicy Bypass -File schedule-sync.ps1 -Group config -Exe "$env:LOCALAPPDATA\Programs\ruki-station\ruki-station.exe"
 #>
 param(
     [Parameter(Mandatory = $true)] [string] $Exe,
     [ValidateRange(1, 1440)] [int] $Minutes = 5,
     [switch] $Workspace,
+    [ValidateSet('memory', 'workspace', 'config', IgnoreCase = $false)] [string] $Group = '',
     [string] $Log = ''
 )
 
 $ErrorActionPreference = 'Stop'
 if ($Workspace) {
+    if ($Group -ne '' -and $Group -ne 'workspace') {
+        throw "-Workspace and -Group $Group name two groups: give one."
+    }
+    $Group = 'workspace'
+}
+if ($Group -eq '') { $Group = 'memory' }
+if ($Group -eq 'workspace') {
     $name = 'ruki-station workspace sync'
     $verb = 'workspace sync --unattended'
     $what = 'Keeps the workspace files under the root the same on every machine (ruki-station workspace sync).'
     if ($Log -eq '') { $Log = Join-Path $env:USERPROFILE '.ruki-station\workspace\sync.log' }
+} elseif ($Group -eq 'config') {
+    $name = 'ruki-station config sync'
+    $verb = 'config sync --unattended'
+    $what = 'Keeps the declarations of the AI tools'' configuration the same on every machine (ruki-station config sync).'
+    if ($Log -eq '') { $Log = Join-Path $env:USERPROFILE '.ruki-station\config\sync.log' }
 } else {
     $name = 'ruki-station sync'
     $verb = 'sync'
@@ -62,15 +85,18 @@ if ($Workspace) {
     if ($Log -eq '') { $Log = Join-Path $env:USERPROFILE '.ruki-station\sync\sync.log' }
 }
 $exePath = (Resolve-Path -LiteralPath $Exe).Path
-if ($Workspace) {
-    # A release without the workspace answers with its general usage, on
-    # stderr, before any log: the task's runs would all fail unseen, conhost
-    # dropping stderr. Its help must name the flag the task gives it.
+if ($Group -ne 'memory') {
+    # A release without the group answers with its general usage, on stderr,
+    # before any log: the task's runs would all fail unseen, conhost
+    # dropping stderr. Its help must be the group's sync's own, naming the
+    # flag the task gives it: the general usage names the workspace's
+    # (found by the independent review of step 14c3: a release with no
+    # config group passed).
     $ErrorActionPreference = 'Continue'
-    $help = & $exePath workspace sync --help 2>&1 | Out-String
+    $help = & $exePath $Group sync --help 2>&1 | Out-String
     $ErrorActionPreference = 'Stop'
-    if ($help -notmatch '-unattended') {
-        throw "$exePath has no 'workspace sync --unattended': give -Exe a release that has the workspace group (ruki-station version names it)."
+    if ($help -cnotmatch "(?m)^usage: ruki-station $Group sync \[.*--unattended") {
+        throw "$exePath has no '$Group sync --unattended': give -Exe a release that has the $Group group (ruki-station version names it)."
     }
 }
 $user = "$env:USERDOMAIN\$env:USERNAME"

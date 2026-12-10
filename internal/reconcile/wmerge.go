@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Danielrp551/ruki-station/internal/decl"
+	"github.com/Danielrp551/ruki-station/internal/ledger"
 	"github.com/Danielrp551/ruki-station/internal/merge"
 	"github.com/Danielrp551/ruki-station/internal/workspace"
 )
@@ -46,7 +48,21 @@ const (
 	// kindUnion is an ignore file: its rules only hold, so a conflict is
 	// the union of both sides' lines.
 	kindUnion
+	// kindDecl is a config group's declaration (internal/decl): merged by
+	// unit, a conflict kept in the file, never a copy nor a marker.
+	kindDecl
 )
+
+// kindFor returns how the contents of p merge in a group of class c: in the
+// config group's, a declaration of its layout merges by unit (design 28,
+// R11); every other path merges as kindOf says, as in the workspace's, a
+// file carried as a file too.
+func kindFor(c ledger.Class, p string) mergeKind {
+	if c == ledger.Config && decl.Declaration(p) {
+		return kindDecl
+	}
+	return kindOf(p)
+}
 
 var (
 	markerExts = names("md", "markdown", "txt", "text", "rst", "adoc", "tex", "go", "py", "js", "mjs", "cjs", "ts",
@@ -205,10 +221,36 @@ func mergeByContent(kind mergeKind, base *wside, a, b wside) (wmerged, bool) {
 		return wmerged{Keep: b}, false
 	case hasBase && b.Content == base.Content:
 		return wmerged{Keep: a}, false
-	case !hasBase || kind == kindWhole || a.Size > mergeLimit || b.Size > mergeLimit || base.Size > mergeLimit:
+	// A declaration with no base merges over an empty one: two machines
+	// that made it apart (design 28, R1), never a copy (R7).
+	case !hasBase && kind != kindDecl, kind == kindWhole, a.Size > mergeLimit, b.Size > mergeLimit,
+		hasBase && base.Size > mergeLimit:
 		return whole(a, b), false
 	}
 	return wmerged{}, true
+}
+
+// mergeDecl merges two declarations over base (none when its content is
+// empty) by unit (internal/decl): a conflict stays in the file, so the fold
+// goes on step by step and every machine folds to one content. A version
+// that is no declaration, which no machine publishes (its scan holds it),
+// makes the merge whole, said.
+func mergeDecl(p string, base, a, b wside) wmerged {
+	a, b = ordered(a, b)
+	var over []byte
+	if base.Content != "" {
+		over = base.Bytes
+		if over == nil {
+			over = []byte{}
+		}
+	}
+	out, err := decl.Merge(p, over, a.Bytes, b.Bytes)
+	if err != nil {
+		m := whole(a, b)
+		m.Note = "changed on two machines apart, and a version is no declaration: one kept, the other beside it as a conflict copy"
+		return m
+	}
+	return wmerged{Keep: wside{Zone: max(a.Zone, b.Zone), Size: int64(len(out)), Bytes: out}, Lines: true}
 }
 
 // noteWhole and noteWholeMany are what a merge that kept one content whole,
@@ -246,6 +288,9 @@ func whole(a, b wside) wmerged {
 // three share is taken off before and put back first. The merge's time is
 // the caller's; its zone the highest of its sides'.
 func mergeLines(p string, kind mergeKind, base, a, b wside) wmerged {
+	if kind == kindDecl {
+		return mergeDecl(p, base, a, b)
+	}
 	a, b = ordered(a, b)
 	shared, ok := merge.Mergeable(base.Bytes, a.Bytes, b.Bytes)
 	if !ok {
@@ -402,14 +447,20 @@ func foldOver(p string, kind mergeKind, sides []wside, baseOf func(set []wside, 
 		}
 		m, needBytes := mergeByContent(kind, base, acc, s)
 		if needBytes {
+			// A declaration may have no base (baseOf gives none for a
+			// deletion either): read none, and merge over none.
+			var over wside
 			for _, side := range []*wside{base, &acc, &s} {
-				if side.Bytes == nil {
+				if side != nil && side.Bytes == nil {
 					if err := read(side); err != nil {
 						return wmerged{}, err
 					}
 				}
 			}
-			m = mergeLines(p, kind, *base, acc, s)
+			if base != nil {
+				over = *base
+			}
+			m = mergeLines(p, kind, over, acc, s)
 		}
 		if len(sides) > 2 && (len(m.Copies) > 0 || m.Conflicts > 0) {
 			return wholeOver(sides, baseOf)

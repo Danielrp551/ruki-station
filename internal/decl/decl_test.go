@@ -268,6 +268,28 @@ func TestKindOf(t *testing.T) {
 	}
 }
 
+// The declarations are the layout's files, and only them: a file carried
+// under files/ is none (found by the independent review of step 14c3).
+func TestDeclaration(t *testing.T) {
+	t.Parallel()
+	for _, p := range []string{"shared/settings.json", "profiles/work/settings.json", "profiles/work/local.json",
+		"profiles/work/profile.json", "profiles/work/mcp.json", "profiles/work/launch-env.json",
+		"machines/0a1b/work/settings.json", "machines/0a1b/work/local.json", "machines/0a1b/profiles.json",
+		"skills/locked.json", "skills/clones.json"} {
+		if !Declaration(p) {
+			t.Errorf("%s is a declaration", p)
+		}
+	}
+	for _, p := range []string{"profiles/work/files/keybindings.json", "profiles/work/files/themes/dark.json",
+		"global/files/settings.json", "settings.json", "profiles/settings.json", "profiles/work/other.json",
+		"machines/0a1b/work/mcp.json", "skills/other.json", "profiles/work/settings.json/x", "./shared/settings.json",
+		"shared//settings.json", "profiles/work/../work/settings.json", "Shared/settings.json"} {
+		if Declaration(p) {
+			t.Errorf("%s is no declaration", p)
+		}
+	}
+}
+
 // generator makes declarations and edits for the fold test, apart from
 // the reference's.
 type generator struct{ r *rand.Rand }

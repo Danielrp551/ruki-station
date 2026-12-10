@@ -310,9 +310,13 @@ func (s *session) load() error {
 		return s.loadStore()
 	}
 	if storeExists(s.m.State) {
-		// The workspace's is the only stored class yet; with another, the
-		// store's head names it (step 14c3).
-		return fmt.Errorf("reconcile: the state in %s is of the %s, not of the %s this operation was given", s.m.State, className(ledger.Workspace), className(s.m.Class))
+		// The store names its class: read only on this path, a memory
+		// operation given a stored class's state by mistake.
+		class := ledger.Workspace
+		if _, st, err := readStore(s.m.State, s.m.Identity.Machine); err == nil {
+			class = st.Class
+		}
+		return fmt.Errorf("reconcile: the state in %s is of the %s, not of the %s this operation was given", s.m.State, className(class), className(s.m.Class))
 	}
 	st, err := loadState(s.m.State, s.m.Identity.Machine)
 	if err != nil {
@@ -341,7 +345,7 @@ func (s *session) loadStore() error {
 	if stateExists(s.m.State) && !storeExists(s.m.State) {
 		return fmt.Errorf("reconcile: the state in %s is of the %s, not of the %s this operation was given", s.m.State, className(ledger.Memory), className(s.m.Class))
 	}
-	store, st, err := openStore(s.m.State, s.m.Identity.Machine)
+	store, st, err := openStore(s.m.State, s.m.Identity.Machine, s.m.Class)
 	if err != nil {
 		return err
 	}
@@ -683,7 +687,7 @@ func Enroll(ctx context.Context, m Machine, machine, fingerprint string) error {
 // real one; each is tried, and none can stand in for it.
 func Join(ctx context.Context, m Machine, enrollerFingerprint string) error {
 	if m.Class.Stored() {
-		return errors.New("reconcile: a workspace group is joined with its group code (JoinWorkspace)")
+		return fmt.Errorf("reconcile: a %s group is joined with its group code (JoinWorkspace)", groupName(m.Class))
 	}
 	return join(ctx, m, enrollerFingerprint, "")
 }
@@ -698,7 +702,7 @@ func JoinWorkspace(ctx context.Context, m Machine, enrollerFingerprint, group st
 		return fmt.Errorf("reconcile: JoinWorkspace joins a workspace group, not the %s's", className(m.Class))
 	}
 	if group == "" {
-		return errors.New("reconcile: a workspace group is joined with its group code, read on the enrolling machine's screen")
+		return fmt.Errorf("reconcile: a %s group is joined with its group code, read on the enrolling machine's screen", groupName(m.Class))
 	}
 	return join(ctx, m, enrollerFingerprint, group)
 }

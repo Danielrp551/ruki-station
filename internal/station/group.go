@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/Danielrp551/ruki-station/internal/atomicfile"
@@ -20,14 +21,17 @@ import (
 // A machine keeps each group of files it synchronizes in a folder of its
 // own: its remote, its secret, its state and what it left. Memory's is the
 // sync folder, as it always was; the workspace's is the workspace folder,
-// which also keeps the root (design, step 8, item 2). Each state folder has
-// its own lock, so a cycle of one group never waits for the other's.
+// which also keeps the root's record (design, step 8, item 2); the config
+// group's is the config folder, which also holds its root (design 28). Each
+// state folder has its own lock, so a cycle of one group never waits for
+// another's.
 type group int
 
 const (
 	// memoryGroup is the zero value: a Station is memory's unless told.
 	memoryGroup group = iota
 	workspaceGroup
+	configGroup
 )
 
 // groupInfo is what a group is to this program (design, step 14c): every
@@ -43,12 +47,17 @@ type groupInfo struct {
 	prefix string
 	// rooted tells a group with a root.
 	rooted bool
+	// fixed tells a group whose root is fixed, in its own folder, never
+	// named: its files are this program's own declarations (design 28,
+	// R7).
+	fixed bool
 }
 
 // groups are the groups this program knows, by their number.
 var groups = [...]groupInfo{
 	memoryGroup:    {name: "memory", dir: "sync", class: ledger.Memory, prefix: "ruki-station "},
 	workspaceGroup: {name: "workspace", dir: "workspace", class: ledger.Workspace, prefix: "ruki-station workspace ", rooted: true},
+	configGroup:    {name: "config", dir: "config", class: ledger.Config, prefix: "ruki-station config ", rooted: true, fixed: true},
 }
 
 func (s Station) info() groupInfo { return groups[s.group] }
@@ -56,6 +65,12 @@ func (s Station) info() groupInfo { return groups[s.group] }
 // Workspace returns this machine's station for its workspace group.
 func (s Station) Workspace() Station {
 	s.group = workspaceGroup
+	return s
+}
+
+// Config returns this machine's station for its config group.
+func (s Station) Config() Station {
+	s.group = configGroup
 	return s
 }
 
@@ -90,6 +105,61 @@ func (s Station) groupName() string { return s.info().name }
 
 func (s Station) rootPath() string { return filepath.Join(s.syncDir(), "root.json") }
 
+// fixedRoot is where a group whose root is fixed keeps it: in its own folder
+// (design 28).
+func (s Station) fixedRoot() string { return filepath.Join(s.syncDir(), "root") }
+
+// rootFor returns the root a group is set up with: root as named, for a
+// group that names one; for one whose root is fixed, that root, made when
+// missing, and no other. made is the folder it made, for unmake to take away
+// when the root's checks refuse it: found by the independent review of step
+// 14c3, a refused root was left where it was made, as in another group's
+// root that the group's folder led into.
+func (s Station) rootFor(root string) (_, made string, _ error) {
+	if !s.info().fixed {
+		return root, "", nil
+	}
+	if !filepath.IsAbs(s.Home) {
+		return "", "", fmt.Errorf("station: this program's folder %s is not an absolute path", s.Home)
+	}
+	if root != "" && filepath.Clean(root) != s.fixedRoot() {
+		return "", "", fmt.Errorf("station: the %s group's root is %s, never named", s.groupName(), s.fixedRoot())
+	}
+	if _, err := os.Lstat(s.fixedRoot()); errors.Is(err, fs.ErrNotExist) {
+		made = s.fixedRoot()
+	}
+	if err := os.MkdirAll(s.fixedRoot(), 0o700); err != nil {
+		return "", "", fmt.Errorf("station: the %s root %s cannot be made: %w", s.groupName(), s.fixedRoot(), err)
+	}
+	return s.fixedRoot(), made, nil
+}
+
+// unmake takes away the folder rootFor made, when it is still empty.
+func unmake(made string) {
+	if made != "" {
+		_ = os.Remove(made)
+	}
+}
+
+// isFixedRoot tells whether root is this group's fixed root: by its path,
+// or as one folder, however this program's folder is spelled now (found by
+// the independent review of step 14c3: an 8.3 or a case spelling of it lost
+// the root's exemption, and every cycle was refused).
+func (s Station) isFixedRoot(root string) bool {
+	if !s.info().fixed {
+		return false
+	}
+	if root == s.fixedRoot() {
+		return true
+	}
+	a, err := os.Stat(root)
+	if err != nil {
+		return false
+	}
+	b, err := os.Stat(s.fixedRoot())
+	return err == nil && os.SameFile(a, b)
+}
+
 // rootFormat is the version of root.json.
 const rootFormat = 1
 
@@ -98,19 +168,34 @@ type rootRecord struct {
 	Root   string `json:"root"`
 }
 
-// ErrNoRoot reports a workspace group whose root is not recorded.
+// ErrNoRoot reports a group with a root whose root is not recorded; for a
+// group but the workspace's, it is said in that group's words (noRoot).
 var ErrNoRoot = errors.New("station: this machine's workspace root is not recorded: run workspace request again, or workspace init on the machine that made the group, with the same remote and --root")
+
+// noRoot is ErrNoRoot in the words of a group whose root is fixed.
+type noRoot struct{ g groupInfo }
+
+func (e noRoot) Error() string {
+	return fmt.Sprintf("station: this machine's %s root is not recorded: run %srequest again, or %sinit on the machine that made the group, with the same remote", e.g.name, e.g.prefix, e.g.prefix)
+}
+
+func (noRoot) Is(target error) bool { return target == ErrNoRoot }
 
 // Root returns the root this machine recorded for the group a command named
 // for a group with a root is about (rooted).
 func (s Station) Root() (string, error) {
-	return readRoot(s.rooted().rootPath())
+	r := s.rooted()
+	return r.readRoot(r.rootPath())
 }
 
-// readRoot reads the record of a workspace root at path.
-func readRoot(path string) (string, error) {
+// readRoot reads the record of this group's root at path: its own, or the
+// one a leave moved aside.
+func (s Station) readRoot(path string) (string, error) {
 	data, err := atomicfile.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
+		if s.info().fixed {
+			return "", noRoot{s.info()}
+		}
 		return "", ErrNoRoot
 	}
 	if err != nil {
@@ -118,7 +203,7 @@ func readRoot(path string) (string, error) {
 	}
 	var r rootRecord
 	if err := json.Unmarshal(data, &r); err != nil || r.Format != rootFormat || !filepath.IsAbs(r.Root) {
-		return "", fmt.Errorf("station: %s is not a workspace root this program knows how to read", path)
+		return "", fmt.Errorf("station: %s is not a %s root this program knows how to read", path, s.groupName())
 	}
 	return r.Root, nil
 }
@@ -129,17 +214,38 @@ func readRoot(path string) (string, error) {
 // folder, a Claude Code folder of this user (~/.claude, ~/.claude-<name>,
 // whose files memory's group keeps), or a folder remote, given among
 // others (design, step 8, revision item 3). It returns the root cleaned.
+//
+// A group whose root is fixed has it in this program's folder: for that
+// very root alone, the overlap with the program's folder is allowed, and
+// the folders of the program's other groups are kept clear of instead
+// (design 28, R7). Another group's root is never held nor in it.
 func (s Station) checkRoot(root string, others ...string) (string, error) {
 	if !filepath.IsAbs(root) {
-		return "", fmt.Errorf("station: the workspace root must be an absolute path, got %q", root)
+		return "", fmt.Errorf("station: the %s root must be an absolute path, got %q", s.groupName(), root)
 	}
 	root = filepath.Clean(root)
 	if err := workspace.CheckRoot(root); err != nil {
 		return "", fmt.Errorf("station: %w", err)
 	}
-	for _, other := range s.ownFolders(others...) {
+	own := s.ownFolders(others...)
+	if s.isFixedRoot(root) {
+		own = slices.DeleteFunc(own, func(f string) bool { return f == s.Home })
+		own = append(own, s.identityPath(), s.stateDir())
+		for _, o := range s.others() {
+			own = append(own, o.syncDir())
+		}
+	}
+	for _, o := range s.others() {
+		if !o.info().rooted {
+			continue
+		}
+		if r, err := o.readRoot(o.rootPath()); err == nil {
+			own = append(own, r)
+		}
+	}
+	for _, other := range own {
 		if other != "" && overlaps(root, other) {
-			return "", fmt.Errorf("station: the workspace root %s and %s hold one another: the root must hold neither this program's folder, nor Claude Code's, nor a remote", root, other)
+			return "", fmt.Errorf("station: the %s root %s and %s hold one another: the root must hold neither this program's folder, nor Claude Code's, nor a remote", s.groupName(), root, other)
 		}
 	}
 	return root, nil

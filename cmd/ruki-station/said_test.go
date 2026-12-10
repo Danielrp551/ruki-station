@@ -107,7 +107,7 @@ func TestCopiesAreCountedApart(t *testing.T) {
 		t.Errorf("memory's log:\n%s", log)
 	}
 	var out bytes.Buffer
-	renderWorkspaceReport(&out, r, false)
+	renderWorkspaceReport(workspaceCmd, &out, r, false)
 	for _, want := range []string{"Files merged (1):\n  m.md\n", "Files kept whole, the other versions beside them as conflict copies (1):\n  k.md\n",
 		"Conflict copies made, beside their files (1):\n  k.conflict-11111111.md\n",
 		"Conflict copies published, not yet written here (each waits until it can be; a note says why) (1):\n  l.conflict-22222222.md\n"} {
