@@ -26,9 +26,13 @@ import (
 // a secret kept for another purpose never opens as a key.
 const keyPurpose = "serve-key"
 
+// keyIDPrefix starts every access key's id: key files are named by it, and
+// a client's key_id holds it.
+const keyIDPrefix = "RUKI"
+
 var (
 	// keyID is an access key's id: not secret, sent with every request.
-	keyID = regexp.MustCompile(`^RUKI[A-Z2-7]{16}$`)
+	keyID = regexp.MustCompile(`^` + keyIDPrefix + `[A-Z2-7]{16}$`)
 	// keyName names the machine a key was made for.
 	keyName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 	// lower is base32 in lower case, easier to read aloud and type.
@@ -87,7 +91,7 @@ func (k *Keys) Add(name string) (id, secret string, err error) {
 	if _, err := rand.Read(raw); err != nil {
 		return "", "", err
 	}
-	id = "RUKI" + base32.StdEncoding.EncodeToString(raw[:10])
+	id = keyIDPrefix + base32.StdEncoding.EncodeToString(raw[:10])
 	var groups []string
 	for s := lower.EncodeToString(raw[10:]); s != ""; s = s[4:] {
 		groups = append(groups, s[:4])

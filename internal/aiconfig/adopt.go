@@ -29,9 +29,18 @@ import (
 // home back the same way. A home with no backslash (Linux, macOS) stands as
 // PosixSentinel.
 const (
-	Sentinel      = `Z:\RUKI-HOME`
-	PosixSentinel = "/RUKI-HOME"
+	Sentinel      = `Z:\` + sentinelName
+	PosixSentinel = "/" + sentinelName
 )
+
+// sentinelName is the name in both sentinels. A value that already holds
+// it, in any case, is warned of: rendering would read it as the home.
+const sentinelName = "RUKI-HOME"
+
+// mcpEnvPrefix starts the name of each variable an MCP server's secret is
+// taken out to. Published declarations refer to those variables by name, and
+// each machine must set them under that name.
+const mcpEnvPrefix = "RUKI_MCP_"
 
 // MachineKeys are the settings each machine keeps for itself in a profile
 // (design, milestone 4, R5): what a person changes there through the app,
@@ -311,8 +320,8 @@ func isObject(v json.RawMessage) bool {
 // spelling it had, and counts them; the home's 8.3 name, when Windows gives
 // it one, is written as the sentinel too, which renders as the long name.
 func (a *adopter) tokenize(pd *ProfileDecl, warn func(string, ...any), where string, v []byte) json.RawMessage {
-	if bytes.Contains(bytes.ToUpper(v), []byte("RUKI-HOME")) {
-		warn("%s already holds RUKI-HOME, which rendering would read as the home", where)
+	if bytes.Contains(bytes.ToUpper(v), []byte(sentinelName)) {
+		warn("%s already holds %s, which rendering would read as the home", where, sentinelName)
 	}
 	// The short name first: '~' ends a folder's name for pathspell, so the
 	// long name, were it the short one's stem, would claim part of it.
@@ -476,7 +485,7 @@ func (pd *ProfileDecl) server(warn func(string, ...any), name string, raw json.R
 		}
 		return raw, true
 	}
-	prefix := "RUKI_MCP_" + name + "_"
+	prefix := mcpEnvPrefix + name + "_"
 	where := "mcp " + name + " "
 	for _, field := range slices.Sorted(maps.Keys(s)) {
 		handled := false

@@ -54,6 +54,11 @@ var defaultMaxObject = max(ledger.MaxRecord, ledger.SealedLimit(blobLimit), ledg
 
 var blobLimit = station.DefaultPolicy().BlobLimit
 
+// defaultBucket is the bucket a served remote is, when none is named: the
+// other machines' remotes name it, and the scheduled task's script names
+// none.
+const defaultBucket = "ruki"
+
 func keysOf() (*serve.Keys, error) {
 	st, err := newStation()
 	if err != nil {
@@ -71,7 +76,7 @@ func serveRun(args []string, stdout, stderr io.Writer) int {
 	dir := fs.String("dir", "", "the folder the remote is kept in")
 	host := fs.String("host", "", "the name and port the other machines reach the server by")
 	listen := fs.String("listen", "127.0.0.1:47390", "the loopback address and port to listen on")
-	bucket := fs.String("bucket", "ruki", "the bucket's name, as the other machines give it")
+	bucket := fs.String("bucket", defaultBucket, "the bucket's name, as the other machines give it")
 	minFree := fs.Uint64("min-free", 1<<30, "bytes the folder's disk keeps free")
 	maxObject := fs.Int64("max-object", defaultMaxObject, "the most bytes an object may hold")
 	logPath := fs.String("log", "", "append the server's start, stop and faults to this file")

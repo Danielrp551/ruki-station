@@ -18,7 +18,16 @@ const protection = "dpapi"
 // running as the same user that asks DPAPI to open the blob is refused unless
 // it knows it too. It is not a secret; it keeps others from opening by
 // accident what is not theirs.
-var entropy = []byte("ruki-station/v1/identity")
+var entropy = []byte(identityEntropy)
+
+// identityEntropy is the identity's entropy, and purposeEntropyPrefix starts
+// each kept secret's (a remote's secret, a serve key): no DPAPI blob can be a
+// golden, so the bytes as used are pinned by digest instead, in
+// names_windows_test.go (design 31, C4).
+const (
+	identityEntropy      = "ruki-station/v1/identity"
+	purposeEntropyPrefix = "ruki-station/v1/secret/"
+)
 
 // description is stored in the clear beside the sealed secret.
 const description = "Ruki Station machine identity"
@@ -28,7 +37,7 @@ func protect(secret []byte) ([]byte, error) { return protectWith(secret, entropy
 func unprotect(sealed []byte) ([]byte, error) { return unprotectWith(sealed, entropy) }
 
 // purposeEntropy is the entropy a secret kept for purpose is sealed with.
-func purposeEntropy(purpose string) []byte { return []byte("ruki-station/v1/secret/" + purpose) }
+func purposeEntropy(purpose string) []byte { return []byte(purposeEntropyPrefix + purpose) }
 
 // protectFor and unprotectFor seal a secret kept for purpose, with entropy
 // of its own, so a secret sealed for one purpose is never opened as another

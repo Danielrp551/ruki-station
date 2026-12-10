@@ -120,7 +120,7 @@ func usageFail(stderr io.Writer, err error) int {
 // take it from here, so the folder a migration never enters is the one in
 // use (design 31, C3).
 func programDir() (string, error) {
-	if dir := os.Getenv("RUKI_STATION_HOME"); dir != "" {
+	if dir := os.Getenv(programDirEnv); dir != "" {
 		// Found by the independent review of C3: a relative one turned the
 		// migration's guard off without a word.
 		return filepath.Abs(dir)
@@ -134,7 +134,14 @@ func programDir() (string, error) {
 
 // defaultProgramDir returns this program's folder when RUKI_STATION_HOME
 // names none.
-func defaultProgramDir(home string) string { return filepath.Join(home, ".ruki-station") }
+func defaultProgramDir(home string) string { return filepath.Join(home, programDirName) }
+
+// programDirName and programDirEnv name this program's folder: the scheduled
+// tasks' scripts and every machine's state use them.
+const (
+	programDirName = ".ruki-station"
+	programDirEnv  = "RUKI_STATION_HOME"
+)
 
 // stateDir returns the folder of the migration journals, in this program's.
 func stateDir() (string, error) {
