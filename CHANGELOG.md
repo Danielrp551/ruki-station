@@ -8,6 +8,12 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- A machine is asked for an access key's secret once: an init or a request
+  on a bucket of the same endpoint, region and key id as another of its
+  groups takes the secret that group keeps, once the bucket takes it, and
+  says so. A secret the bucket refuses is said and passed over, as are one
+  that does not open and one of a group whose leave stopped midway.
+  `--ask-secret` asks for it all the same.
 - `config adopt` writes the declarations into the config root, in normal
   form, and takes back this machine's approval, so that a preview of them is
   approved before any cycle sends them: the whole of them only on the

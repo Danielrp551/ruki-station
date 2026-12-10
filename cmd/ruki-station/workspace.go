@@ -127,15 +127,16 @@ func workspaceInit(g rootedCmd, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stderr, g.say("usage: ruki-station workspace init ")+remoteUsage+rootUsage+"\n")
 		return 2
 	}
-	w, err := ra.where(stderr)
-	if err != nil {
-		return usageFail(stderr, err)
-	}
 	st, err := newStation()
 	if err != nil {
 		return fail(stderr, err)
 	}
-	fp, err := g.of(st).InitWorkspace(context.Background(), w, *root)
+	gs := g.of(st)
+	w, err := ra.where(context.Background(), stderr, &gs)
+	if err != nil {
+		return usageFail(stderr, err)
+	}
+	fp, err := gs.InitWorkspace(context.Background(), w, *root)
 	if err != nil && !errors.Is(err, reconcile.ErrMarkDoubt) {
 		return workspaceFail(g, stderr, err)
 	}
@@ -217,15 +218,16 @@ func workspaceRequest(g rootedCmd, args []string, stdout, stderr io.Writer) int 
 		fmt.Fprint(stderr, g.say("usage: ruki-station workspace request ")+remoteUsage+rootUsage+"\n")
 		return 2
 	}
-	w, err := ra.where(stderr)
-	if err != nil {
-		return usageFail(stderr, err)
-	}
 	st, err := newStation()
 	if err != nil {
 		return fail(stderr, err)
 	}
-	id, fp, err := g.of(st).RequestWorkspace(context.Background(), w, *root)
+	gs := g.of(st)
+	w, err := ra.where(context.Background(), stderr, &gs)
+	if err != nil {
+		return usageFail(stderr, err)
+	}
+	id, fp, err := gs.RequestWorkspace(context.Background(), w, *root)
 	if err != nil {
 		return workspaceFail(g, stderr, err)
 	}

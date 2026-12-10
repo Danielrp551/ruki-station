@@ -52,7 +52,9 @@ A remote is --remote <folder>, or --remote s3://<bucket>[/<prefix>/] with
 --endpoint <https://...> and --key-id <id>, the id of this machine's own
 access key; its secret is asked for and not shown, or read from the first
 line of the input when that is not a terminal, and is kept on this machine
-alone, sealed.
+alone, sealed. Another of this machine's groups on a bucket of the same
+endpoint, region and key id gives the secret it keeps, once the bucket takes
+it; --ask-secret asks for it all the same.
 
 sync --dry-run shows what a cycle would do and changes nothing. sync --log
 appends to the file what each cycle did, when it did anything, failed, or
@@ -87,13 +89,13 @@ func syncInit(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stderr, "usage: ruki-station init "+remoteUsage+"\n")
 		return 2
 	}
-	w, err := ra.where(stderr)
-	if err != nil {
-		return usageFail(stderr, err)
-	}
 	st, err := newStation()
 	if err != nil {
 		return fail(stderr, err)
+	}
+	w, err := ra.where(context.Background(), stderr, &st)
+	if err != nil {
+		return usageFail(stderr, err)
 	}
 	fp, err := st.Init(context.Background(), w)
 	if err != nil {
@@ -127,13 +129,13 @@ func syncRequest(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stderr, "usage: ruki-station request "+remoteUsage+"\n")
 		return 2
 	}
-	w, err := ra.where(stderr)
-	if err != nil {
-		return usageFail(stderr, err)
-	}
 	st, err := newStation()
 	if err != nil {
 		return fail(stderr, err)
+	}
+	w, err := ra.where(context.Background(), stderr, &st)
+	if err != nil {
+		return usageFail(stderr, err)
 	}
 	id, fp, err := st.Request(context.Background(), w)
 	if err != nil {

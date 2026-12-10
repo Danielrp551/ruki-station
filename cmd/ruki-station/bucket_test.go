@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"strings"
 	"testing"
@@ -92,7 +93,7 @@ func TestABucketIsNamedWithItsPrefix(t *testing.T) {
 	} {
 		typeSecret(t, "secret")
 		endpoint, keyID, region := "https://a.r2.cloudflarestorage.com", "id", ""
-		w, err := remoteArgs{remote: &remote, endpoint: &endpoint, keyID: &keyID, region: &region}.where(&strings.Builder{})
+		w, err := remoteArgs{remote: &remote, endpoint: &endpoint, keyID: &keyID, region: &region}.where(context.Background(), &strings.Builder{}, nil)
 		if err != nil || w.S3 == nil || w.S3.Bucket != want[0] || w.S3.Prefix != want[1] {
 			t.Errorf("%s = %+v, %v; want bucket %q, prefix %q", remote, w.S3, err, want[0], want[1])
 		}

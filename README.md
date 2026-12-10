@@ -132,7 +132,11 @@ ruki-station init --remote s3://<bucket>[/<prefix>/] --endpoint https://<account
 The secret of the access key is asked for and not shown (or read from the
 first line of the input, when that is not a terminal), and kept on the
 machine alone, sealed as its identity is; it is never written in the record
-of the remote, nor shown. Give each machine its own access key, limited to
+of the remote, nor shown. A machine is asked for each access key's secret
+once: its other groups on a bucket of the same endpoint, region and key id
+take the secret it keeps, once the bucket takes it, and say so; a kept
+secret the bucket refuses is said, and the secret asked for; `--ask-secret`
+asks for it all the same. Give each machine its own access key, limited to
 the bucket with Object Read & Write, so that one can be taken away alone. A
 bucket lock that keeps objects for good is welcome: the remote only ever adds
 names, so with it the service itself refuses to replace or delete anything
