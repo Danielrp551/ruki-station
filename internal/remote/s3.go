@@ -721,7 +721,49 @@ func (a *answer) Error() string {
 	case "NoSuchBucket":
 		msg += " (the bucket is not there; nothing below it is taken for gone)"
 	}
+	if a.KeyRefused() {
+		msg += " (" + a.refusal() + ")"
+	}
 	return msg
+}
+
+// refusals says, for each 403 refusing the access key a request was signed
+// with, what a person most likely has to mend. A denial is not always the
+// key's: the served remote denies a request from the internet, or for
+// another host, as R2 denies a key a right it lacks (found by the
+// independent review of the 14c5 fixes).
+var refusals = map[string]string{
+	"SignatureDoesNotMatch": "the secret is most likely not this access key's",
+	"InvalidAccessKeyId":    "the service knows no access key of this id",
+	"AccessDenied":          "access denied: the key may lack a right this needs, or the endpoint is not the one meant",
+}
+
+// refusal says what a person most likely has to mend, for an answer that
+// refuses the access key.
+func (a *answer) refusal() string {
+	if a.status == http.StatusUnauthorized {
+		return "the service did not take this access key: its id or its secret is most likely wrong, or the key was deleted"
+	}
+	return refusals[a.code]
+}
+
+// KeyRefused tells whether err ends with the service refusing the access key
+// the request was signed with: a secret that is not the key's, a key id it
+// does not know, or a key that may not reach the bucket. Found in the first
+// real run of the config group (14c5): a secret typed wrong was said as a
+// folder that is not a remote.
+func KeyRefused(err error) bool {
+	var k interface{ KeyRefused() bool }
+	return errors.As(err, &k) && k.KeyRefused()
+}
+
+// KeyRefused tells whether a refuses the access key: a 401, which R2 answers
+// for credentials it does not take (found by the independent review of the
+// 14c5 fixes), or a 403 saying so. A 403 for a clock that is off
+// (RequestTimeTooSkewed) is not one.
+func (a *answer) KeyRefused() bool {
+	_, ok := refusals[a.code]
+	return a.status == http.StatusUnauthorized || a.status == http.StatusForbidden && ok
 }
 
 // SlowedDown tells whether err ends with an answer telling to slow down

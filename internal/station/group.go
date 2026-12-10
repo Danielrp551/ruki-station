@@ -134,10 +134,30 @@ func (s Station) rootFor(root string) (_, made string, _ error) {
 	return s.fixedRoot(), made, nil
 }
 
-// unmake takes away the folder rootFor made, when it is still empty.
+// unmake takes away the folder rootFor made, when it is still an empty
+// folder: never a file or a link put there since.
 func unmake(made string) {
-	if made != "" {
+	if made == "" {
+		return
+	}
+	if fi, err := os.Lstat(made); err == nil && fi.IsDir() {
 		_ = os.Remove(made)
+	}
+}
+
+// unmakeUnlessSetUp takes away the folder rootFor made for an init or a
+// request that failed, unless the group is set up all the same (a state made
+// meanwhile keeps the record of the remote, and the root is then the
+// group's). A group not set up, or whose record does not read, or whose leave
+// stopped midway, is not the root's owner: the folder goes. Found in the
+// first real run of the config group (14c5): a request the bucket refused
+// left the root it had made.
+func (s Station) unmakeUnlessSetUp(made string) {
+	if made == "" {
+		return
+	}
+	if _, err := s.recorded(); err != nil {
+		unmake(made)
 	}
 }
 

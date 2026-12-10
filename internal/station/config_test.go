@@ -338,3 +338,113 @@ func TestLeavingTheConfigGroupThenStartingAnother(t *testing.T) {
 		t.Errorf("the new config root holds %v, %v", entries, err)
 	}
 }
+
+// A request the bucket refuses says so, as the access key's, not as a folder
+// that is not a remote; it takes back the root it made, and the request with
+// the key's own secret then goes. A root made again by a refused request of a
+// machine set up already is the group's, and kept. Found in the first real run
+// of the config group (14c5).
+func TestARequestTheBucketRefusesSaysSoAndTakesBackItsRoot(t *testing.T) {
+	t.Parallel()
+	laptop, pc := machineAt(t), machineAt(t)
+	_, c := fakeBucket(t)
+	conf := prefixed(c, "c1/")
+	if _, err := laptop.Config().InitWorkspace(ctx, Bucket(conf, s3fake.Secret), ""); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(pc.Home, "config", "root")
+	_, _, err := pc.Config().RequestWorkspace(ctx, Bucket(conf, "not the secret"), "")
+	if err == nil || errors.Is(err, reconcile.ErrNotARemote) || !strings.Contains(err.Error(), "the remote refused the request") ||
+		!strings.Contains(err.Error(), "SignatureDoesNotMatch") || !strings.Contains(err.Error(), "not this access key's") {
+		t.Errorf("a request with another secret: %v", err)
+	}
+	if _, err := os.Lstat(root); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the refused request left its root: %v", err)
+	}
+	if _, err := pc.Config().recorded(); !errors.Is(err, ErrNotSetUp) {
+		t.Errorf("the refused request kept the remote: %v", err)
+	}
+	if _, _, err := pc.Config().RequestWorkspace(ctx, Bucket(conf, s3fake.Secret), ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := pc.Config().RequestWorkspace(ctx, Bucket(conf, "not the secret"), ""); err == nil {
+		t.Error("a request with another secret went")
+	}
+	if _, err := os.Stat(root); err != nil {
+		t.Errorf("the root of a machine set up already was taken away: %v", err)
+	}
+}
+
+// An init the bucket refuses says so, and takes back the root it made; a
+// root that was there before it is kept.
+func TestAnInitTheBucketRefusesSaysSoAndTakesBackItsRoot(t *testing.T) {
+	t.Parallel()
+	s := machineAt(t)
+	_, c := fakeBucket(t)
+	conf := prefixed(c, "c1/")
+	root := filepath.Join(s.Home, "config", "root")
+	_, err := s.Config().InitWorkspace(ctx, Bucket(conf, "not the secret"), "")
+	if err == nil || errors.Is(err, reconcile.ErrNotARemote) || !strings.Contains(err.Error(), "the remote refused the request") {
+		t.Errorf("an init with another secret: %v", err)
+	}
+	if _, err := os.Lstat(root); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the refused init left its root: %v", err)
+	}
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Config().InitWorkspace(ctx, Bucket(conf, "not the secret"), ""); err == nil {
+		t.Error("an init with another secret went")
+	}
+	if _, err := os.Stat(root); err != nil {
+		t.Errorf("a root that was there before the init was taken away: %v", err)
+	}
+}
+
+// A request while the config group's own leave stopped midway is refused,
+// and takes back the root it made: the group is not set up there.
+func TestARequestWhileTheConfigLeaveStoppedTakesBackItsRoot(t *testing.T) {
+	t.Parallel()
+	s := machineAt(t)
+	c := s.Config()
+	if err := os.MkdirAll(c.syncDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mark, err := json.Marshal(leaving{Dir: filepath.Join(c.leftDir(), "x")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(c.leavingPath(), mark, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.RequestWorkspace(ctx, Folder(t.TempDir()), ""); !errors.Is(err, ErrLeaving) {
+		t.Errorf("a request while the config leave stopped midway: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(s.Home, "config", "root")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the refused request left its root: %v", err)
+	}
+}
+
+// unmake takes away an empty folder, never a file put where the folder was
+// made (found by the independent review of the 14c5 fixes).
+func TestUnmakeTakesAwayOnlyAnEmptyFolder(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "root")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	unmake(dir)
+	if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("an empty folder made was left: %v", err)
+	}
+	if err := os.WriteFile(dir, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unmake(dir)
+	if _, err := os.Lstat(dir); err != nil {
+		t.Errorf("a file where the folder was made was taken away: %v", err)
+	}
+}

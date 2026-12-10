@@ -86,6 +86,12 @@ func CheckRemote(ctx context.Context, r remote.Remote, c ledger.Class) error {
 	if errors.Is(err, fs.ErrNotExist) {
 		return ErrNotARemote
 	}
+	// A bucket that refuses the access key says nothing of what it holds:
+	// found in the first real run of the config group (14c5), a secret typed
+	// wrong was said as a folder that is not a remote, to check the path of.
+	if remote.KeyRefused(err) {
+		return fmt.Errorf("reconcile: the remote refused the request: %w", err)
+	}
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrNotARemote, err)
 	}

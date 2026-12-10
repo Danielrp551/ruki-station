@@ -769,3 +769,53 @@ func TestS3LeavesADefaultPortOut(t *testing.T) {
 		}
 	}
 }
+
+// An answer refusing the access key says so, and what most likely to mend;
+// a 403 for the clock, or another status, is no refusal (found in the first
+// real run of the config group, 14c5).
+func TestARefusedKeyIsSaidAsSuch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		status     int
+		code, says string
+		refused    bool
+	}{
+		{http.StatusForbidden, "SignatureDoesNotMatch", "the secret is most likely not this access key's", true},
+		{http.StatusForbidden, "InvalidAccessKeyId", "the service knows no access key of this id", true},
+		{http.StatusForbidden, "AccessDenied", "the key may lack a right this needs, or the endpoint is not the one meant", true},
+		{http.StatusUnauthorized, "Unauthorized", "the service did not take this access key", true},
+		{http.StatusUnauthorized, "", "its id or its secret is most likely wrong", true},
+		{http.StatusForbidden, "RequestTimeTooSkewed", "this machine's clock is off", false},
+		{http.StatusBadRequest, "SignatureDoesNotMatch", "", false},
+		{http.StatusNotFound, "NoSuchBucket", "the bucket is not there", false},
+	} {
+		err := fmt.Errorf("wrapped: %w", &answer{op: "GET", name: "format.json", status: tc.status, code: tc.code})
+		if got := KeyRefused(err); got != tc.refused {
+			t.Errorf("%d %s: refused %v, want %v", tc.status, tc.code, got, tc.refused)
+		}
+		if !strings.Contains(err.Error(), tc.says) {
+			t.Errorf("%d %s says %q, not %q", tc.status, tc.code, err, tc.says)
+		}
+		if !tc.refused && strings.Contains(err.Error(), "access key") {
+			t.Errorf("%d %s is said as a refused key: %q", tc.status, tc.code, err)
+		}
+	}
+	if KeyRefused(fs.ErrNotExist) || KeyRefused(nil) {
+		t.Error("an error that is no answer was taken for a refused key")
+	}
+}
+
+// A bucket signed to with a secret that is not the key's refuses the key,
+// and the client says so.
+func TestASecretThatIsNotTheKeysIsRefused(t *testing.T) {
+	t.Parallel()
+	f := s3fake.New(t)
+	r, err := OpenS3(S3Config{Endpoint: f.URL, Bucket: s3fake.Bucket, KeyID: s3fake.KeyID}, "not the secret", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = r.Get(context.Background(), "format.json", 1<<10)
+	if !KeyRefused(err) || errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "SignatureDoesNotMatch") {
+		t.Errorf("a get signed with another secret: %v", err)
+	}
+}

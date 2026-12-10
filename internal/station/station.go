@@ -253,6 +253,14 @@ func (s Station) useRemote(ctx context.Context, id *identity.Identity, w Where, 
 		if err := check(ctx, r); err != nil {
 			return err
 		}
+	} else if want.S3 != nil && secret != "" {
+		// A secret given is tried before it replaces the one kept: found by
+		// the independent review of the 14c5 fixes, an init run again with a
+		// secret typed wrong replaced the good one, and every cycle was
+		// refused from then on.
+		if err := reconcile.CheckRemote(ctx, r, s.class()); remote.KeyRefused(err) {
+			return err
+		}
 	}
 	m := reconcile.Machine{Remote: r, Identity: id, State: s.stateDir(), Class: s.class()}
 	// Suspected by the second independent review: with the record of the

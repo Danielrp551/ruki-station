@@ -50,6 +50,7 @@ func (s Station) InitWorkspace(ctx context.Context, w Where, root string) (strin
 	}
 	fp, err := ws.initGroup(ctx, w, root)
 	if err != nil {
+		ws.unmakeUnlessSetUp(made)
 		return "", err
 	}
 	return fp, ws.markRoot(ctx, root)
@@ -113,7 +114,11 @@ func (s Station) RequestWorkspace(ctx context.Context, w Where, root string) (ma
 		unmake(made)
 		return "", "", err
 	}
-	return ws.requestGroup(ctx, w, root)
+	machine, fingerprint, err = ws.requestGroup(ctx, w, root)
+	if err != nil {
+		ws.unmakeUnlessSetUp(made)
+	}
+	return machine, fingerprint, err
 }
 
 // recordedFolders returns the folder remotes of this machine's groups.

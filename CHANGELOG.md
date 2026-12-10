@@ -217,3 +217,14 @@ All notable changes to this project are recorded here. The format follows
   databases never are.
 - Only Claude Code counts as a running session: another program that
   registers in its sessions folder does not hold a move or a bridge.
+
+### Fixed
+
+- A bucket that refuses the access key (a secret that is not the key's, a
+  key id it does not know, a key that may not reach the bucket) is said as
+  such, with what to mend, where a request said the folder was not a remote.
+- A secret given to an init is tried before it replaces the one kept: an
+  init run again with a secret typed wrong replaced a good one, and every
+  cycle was refused from then on.
+- An init or a request that fails takes away the config root it made, unless
+  the group is set up all the same.

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Danielrp551/ruki-station/internal/identity"
+	"github.com/Danielrp551/ruki-station/internal/reconcile"
 	"github.com/Danielrp551/ruki-station/internal/remote"
 	"github.com/Danielrp551/ruki-station/internal/remote/s3fake"
 )
@@ -201,5 +203,31 @@ func TestAWhereNeverShowsItsSecret(t *testing.T) {
 		if strings.Contains(text, secret) {
 			t.Errorf("the secret was shown: %s", text)
 		}
+	}
+}
+
+// An init run again with a secret the bucket refuses says so, and leaves the
+// kept secret as it was (found by the independent review of the 14c5 fixes:
+// it replaced a good secret with the wrong one, and every cycle was refused).
+func TestAnInitAgainWithARefusedSecretKeepsTheGoodOne(t *testing.T) {
+	t.Parallel()
+	s := machineAt(t)
+	_, c := fakeBucket(t)
+	if _, err := s.Init(ctx, Bucket(c, s3fake.Secret)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Init(ctx, Bucket(c, "not the secret")); err == nil || !strings.Contains(err.Error(), "SignatureDoesNotMatch") {
+		t.Errorf("an init again with another secret: %v", err)
+	}
+	kept, err := identity.LoadSecret(s.secretPath(), secretPurpose)
+	if err != nil || string(kept) != s3fake.Secret {
+		t.Errorf("the kept secret was replaced: %v", err)
+	}
+	m, err := s.member()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcile.CheckRemote(ctx, m.Remote, m.Class); err != nil {
+		t.Errorf("the machine no longer reads its remote: %v", err)
 	}
 }
