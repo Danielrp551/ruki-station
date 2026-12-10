@@ -33,7 +33,10 @@ func BuildSweep(opts Options) (*Plan, error) {
 	if info, err := os.Stat(opts.To); err != nil || !info.IsDir() {
 		return nil, fmt.Errorf("migrate: %s is not a folder that exists; a sweep needs the folder at its new place", opts.To)
 	}
-	if err := validateAlso(opts.Also, opts.To); err != nil {
+	if err := validateKeptOut(opts); err != nil {
+		return nil, err
+	}
+	if err := validateAlso(opts.Also, opts.To, keptOut(opts)); err != nil {
 		return nil, err
 	}
 	profiles, err := claudestate.Profiles(opts.Home)
@@ -45,7 +48,7 @@ func BuildSweep(opts Options) (*Plan, error) {
 	for _, pr := range profiles {
 		p.Profiles = append(p.Profiles, pr.Name)
 	}
-	p.setStateDirs(profiles, opts.Home, opts.Journals)
+	p.setStateDirs(profiles, opts.ProgramDirs, opts.Journals)
 	p.setHome(opts.Home)
 	toKey := pathspell.ProjectKey(opts.To)
 	seenMemory := map[string]bool{}

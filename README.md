@@ -224,7 +224,8 @@ third of a second, and a few seconds on a busy machine.
 
 On Windows, [`scripts/schedule-sync.ps1`](scripts/schedule-sync.ps1) registers
 a task of your own that runs a cycle every five minutes and once at logon,
-with no window, logging to `~/.ruki-station/sync/sync.log`:
+with no window, logging to `sync/sync.log` in this program's folder
+(`RUKI_STATION_HOME`, or `~/.ruki-station`):
 
 ```
 powershell -ExecutionPolicy Bypass -File scripts\schedule-sync.ps1 -Exe <path to ruki-station.exe>

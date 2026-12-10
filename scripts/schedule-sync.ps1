@@ -68,21 +68,24 @@ if ($Workspace) {
     $Group = 'workspace'
 }
 if ($Group -eq '') { $Group = 'memory' }
+# The program's folder, as the program finds it: RUKI_STATION_HOME, or the
+# default one in the home folder.
+$programDir = if ($env:RUKI_STATION_HOME) { $env:RUKI_STATION_HOME } else { Join-Path $env:USERPROFILE '.ruki-station' }
 if ($Group -eq 'workspace') {
     $name = 'ruki-station workspace sync'
     $verb = 'workspace sync --unattended'
     $what = 'Keeps the workspace files under the root the same on every machine (ruki-station workspace sync).'
-    if ($Log -eq '') { $Log = Join-Path $env:USERPROFILE '.ruki-station\workspace\sync.log' }
+    if ($Log -eq '') { $Log = Join-Path $programDir 'workspace\sync.log' }
 } elseif ($Group -eq 'config') {
     $name = 'ruki-station config sync'
     $verb = 'config sync --unattended'
     $what = 'Keeps the declarations of the AI tools'' configuration the same on every machine (ruki-station config sync).'
-    if ($Log -eq '') { $Log = Join-Path $env:USERPROFILE '.ruki-station\config\sync.log' }
+    if ($Log -eq '') { $Log = Join-Path $programDir 'config\sync.log' }
 } else {
     $name = 'ruki-station sync'
     $verb = 'sync'
     $what = 'Keeps Claude Code memory the same on every machine (ruki-station sync).'
-    if ($Log -eq '') { $Log = Join-Path $env:USERPROFILE '.ruki-station\sync\sync.log' }
+    if ($Log -eq '') { $Log = Join-Path $programDir 'sync\sync.log' }
 }
 $exePath = (Resolve-Path -LiteralPath $Exe).Path
 if ($Group -ne 'memory') {

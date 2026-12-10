@@ -13,11 +13,15 @@ const KindAlso = "also"
 
 // validateAlso checks the files and folders the owner named: each is an
 // absolute path that exists, is not inside covered (the folder whose own files
-// are scanned anyway), and, when a file, is text the rewrite can handle.
-func validateAlso(also []string, covered string) error {
+// are scanned anyway) nor in keptOut (this program's folders), and, when a
+// file, is text the rewrite can handle.
+func validateAlso(also []string, covered string, keptOut []string) error {
 	for _, a := range also {
 		if !filepath.IsAbs(a) {
 			return fmt.Errorf("migrate: --also needs an absolute path, got %q", a)
+		}
+		if inAny(a, keptOut) {
+			return fmt.Errorf("migrate: --also %s is in this program's own folder, which a migration never rewrites", a)
 		}
 		info, err := os.Stat(a)
 		if err != nil {

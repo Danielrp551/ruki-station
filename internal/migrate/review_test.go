@@ -133,3 +133,39 @@ func TestASiblingWhoseKeyLooksLikeASubfolderIsWarnedAbout(t *testing.T) {
 		t.Errorf("Warnings = %v; REPOSITORIES has another key and needs no warning", p.Warnings)
 	}
 }
+
+// This program's folder holds every group's state and what each kept and
+// left: a workspace that holds it must not have it rewritten. The folder is
+// the one the caller names, wherever it is (design 31, C3).
+func TestThisProgramsFolderIsNeverRewritten(t *testing.T) {
+	t.Parallel()
+	f := newApplyFixture(t)
+	root := filepath.Dir(f.home)
+	ws := filepath.Join(root, "src", "tools")
+	transcript(t, filepath.Join(f.projects, pathspell.ProjectKey(ws), "w.jsonl"), ws)
+	program := filepath.Join(ws, "station")
+	write(t, filepath.Join(program, "workspace", "left", "x", "kept.md"), "a version that named "+f.from+"\n")
+	write(t, filepath.Join(ws, "notes.md"), "see "+f.from+"\n")
+
+	for _, guarded := range []bool{true, false} {
+		opts := Options{Home: f.home, From: f.from, To: f.to}
+		if guarded {
+			opts.ProgramDirs = []string{program}
+		}
+		p, err := Build(opts)
+		if err != nil {
+			t.Fatalf("Build: %v", err)
+		}
+		var notes, inside bool
+		for _, r := range p.Rewrites {
+			inside = inside || within(r.Path, program)
+			notes = notes || strings.EqualFold(filepath.Base(r.Path), "notes.md")
+		}
+		if inside == guarded {
+			t.Errorf("named %v: this program's folder planned %v", guarded, inside)
+		}
+		if !notes {
+			t.Error("the workspace's own notes are no longer planned")
+		}
+	}
+}

@@ -43,6 +43,7 @@ func canonicalOptions(opts Options) Options {
 			*p = canonical(*p)
 		}
 	}
+	opts.ProgramDirs = canonicalAll(opts.ProgramDirs)
 	opts.Claim = canonicalAll(opts.Claim)
 	opts.Also = canonicalAll(opts.Also)
 	return opts

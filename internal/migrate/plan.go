@@ -22,6 +22,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -73,6 +74,15 @@ type Options struct {
 	// enters it: a journal's backups are the originals undo puts back, and
 	// rewriting them would make undo restore the wrong content.
 	Journals string
+	// ProgramDirs are this program's own folders: the one in use, which
+	// holds every group's state, the versions each kept and what each left,
+	// and the default one, where the scheduled tasks' logs may be. No walk
+	// ever enters them, by any spelling or through a link, a migration
+	// refuses to move one or to move a folder into one, and --also may not
+	// name a path inside one. Before, this package kept out ~/.ruki-station
+	// by name, which missed a folder RUKI_STATION_HOME named elsewhere
+	// (design 31, C3). None given, none is kept out.
+	ProgramDirs []string
 
 	// tasks, when set, stands in for the operating system's scheduler.
 	tasks func() (map[string][]taskAction, error)
@@ -149,38 +159,53 @@ type Plan struct {
 	// state is planned by what knows its layout, and other projects'
 	// transcripts are history that is left alone.
 	stateDirs []string
-	// historyDirs are the projects folders and the journals: never entered
-	// even through a link from an instruction folder, which may otherwise
-	// lead into a profile's own shared folders.
+	// historyDirs are the projects folders, this program's folders and the
+	// journals: never entered even through a link from an instruction
+	// folder, which may otherwise lead into a profile's own shared folders.
 	historyDirs []string
 	// relTail is the folder's path below the home folder, empty when it is not
 	// inside it, and relNewTail the new one's, empty when that is not.
 	relTail, relNewTail string
+	// keptOut are this program's folders and the journals, each also where
+	// it leads when it is a link: no file in them is ever planned, however
+	// a walk reached it (found by the independent review of C3: an
+	// instruction folder linked into one, a memory junction and --also all
+	// reached them unchecked).
+	keptOut []string
 }
 
-func (p *Plan) setStateDirs(profiles []claudestate.Profile, home, journals string) {
+func (p *Plan) setStateDirs(profiles []claudestate.Profile, programDirs []string, journals string) {
 	for _, pr := range profiles {
 		p.stateDirs = append(p.stateDirs, filepath.Clean(pr.ConfigDir))
 	}
 	history := claudestate.ProjectsDirs(profiles)
-	history = append(history, filepath.Join(home, ".ruki-station"))
-	if journals != "" {
-		history = append(history, journals)
+	for _, d := range append(slices.Clone(programDirs), journals) {
+		if d == "" {
+			continue
+		}
+		// A folder that is a link is kept out where it leads as well: found
+		// by the independent review of C3, a walk reaching the real folder
+		// by its own path entered it.
+		p.keptOut = append(p.keptOut, filepath.Clean(d))
+		if real, err := claudestate.RealPath(d); err == nil && !strings.EqualFold(filepath.Clean(real), filepath.Clean(d)) {
+			p.keptOut = append(p.keptOut, filepath.Clean(real))
+		}
 	}
+	history = append(history, p.keptOut...)
 	for _, d := range history {
 		p.historyDirs = append(p.historyDirs, filepath.Clean(d))
 	}
 	p.stateDirs = append(p.stateDirs, p.historyDirs...)
 }
 
-// inState reports whether dir is Claude Code's state or the journals, or
-// inside them.
+// inState reports whether dir is Claude Code's state, this program's
+// folders or the journals, or inside them.
 func (p *Plan) inState(dir string) bool {
 	return inAny(dir, p.stateDirs)
 }
 
-// inHistory reports whether dir is a projects folder or the journals, or
-// inside one.
+// inHistory reports whether dir is a projects folder, this program's
+// folders or the journals, or inside one.
 func (p *Plan) inHistory(dir string) bool {
 	return inAny(dir, p.historyDirs)
 }
@@ -274,7 +299,7 @@ func Build(opts Options) (*Plan, error) {
 	for _, pr := range profiles {
 		p.Profiles = append(p.Profiles, pr.Name)
 	}
-	p.setStateDirs(profiles, opts.Home, opts.Journals)
+	p.setStateDirs(profiles, opts.ProgramDirs, opts.Journals)
 	p.setHome(opts.Home)
 	p.warnSiblings()
 
@@ -337,12 +362,46 @@ func validate(opts Options) error {
 			return fmt.Errorf("migrate: a claimed folder has to be an absolute path inside %s, got %q", opts.From, c)
 		}
 	}
-	if err := validateAlso(opts.Also, opts.From); err != nil {
+	if err := validateKeptOut(opts); err != nil {
+		return err
+	}
+	if err := validateAlso(opts.Also, opts.From, keptOut(opts)); err != nil {
 		return err
 	}
 	for _, path := range []string{opts.From, opts.To} {
 		if pathspell.LongKey(path) {
 			return fmt.Errorf("migrate: the project key of %s is longer than 200 characters, and Claude Code shortens such keys in a way its documentation does not specify", path)
+		}
+	}
+	return nil
+}
+
+// keptOut returns this program's folders and the journals, as named.
+func keptOut(opts Options) []string {
+	var dirs []string
+	for _, d := range append(slices.Clone(opts.ProgramDirs), opts.Journals) {
+		if d != "" {
+			dirs = append(dirs, filepath.Clean(d))
+		}
+	}
+	return dirs
+}
+
+// validateKeptOut refuses a folder kept out that is not an absolute path,
+// and one that holds the folder moved or its new place, or lies inside
+// either: a migration never moves this program's own folder, nor a folder
+// into it (found by the independent review of C3: a program folder inside
+// the folder moved had its files rewritten, and a move on Linux carried its
+// open journal along, so the rollback could not read it).
+func validateKeptOut(opts Options) error {
+	for _, d := range keptOut(opts) {
+		if !filepath.IsAbs(d) {
+			return fmt.Errorf("migrate: this program's folder must be an absolute path, got %q", d)
+		}
+		for _, f := range []string{opts.From, opts.To} {
+			if strings.EqualFold(d, filepath.Clean(f)) || within(d, f) || within(f, d) {
+				return fmt.Errorf("migrate: this program's folder %s and %s hold one another; a migration never moves this program's own folder: set RUKI_STATION_HOME to a folder outside it first", d, f)
+			}
 		}
 	}
 	return nil
@@ -552,7 +611,7 @@ func (p *Plan) countTree(root string, kind func(string) string) {
 }
 
 func (p *Plan) countFile(path, kind string) {
-	if !isText(path) {
+	if inAny(path, p.keptOut) || !isText(path) {
 		return
 	}
 	b, ok := readText(path)
@@ -720,6 +779,9 @@ func (p *Plan) scanInsideTree(root, needle string) (found []Rewrite, unscanned [
 			return nil //nolint:nilerr // unreadable entries are skipped
 		}
 		if d.IsDir() {
+			if inAny(path, p.keptOut) {
+				return filepath.SkipDir
+			}
 			if isVirtualEnv(path) {
 				if recordsPath(path, needle) {
 					venvs = append(venvs, VirtualEnv{Path: path, Python: venvPython(path), Editable: venvEditables(path, needle)})

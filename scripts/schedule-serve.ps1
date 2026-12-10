@@ -33,10 +33,16 @@ param(
     [Parameter(Mandatory = $true)] [string] $ServeHost,
     [string] $Listen = '127.0.0.1:47390',
     [ValidateRange(1, 60)] [int] $WatchMinutes = 5,
-    [string] $Log = (Join-Path $env:USERPROFILE '.ruki-station\serve\serve.log')
+    [string] $Log = ''
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Log -eq '') {
+    # The program's folder, as the program finds it: RUKI_STATION_HOME, or the
+    # default one in the home folder.
+    $programDir = if ($env:RUKI_STATION_HOME) { $env:RUKI_STATION_HOME } else { Join-Path $env:USERPROFILE '.ruki-station' }
+    $Log = Join-Path $programDir 'serve\serve.log'
+}
 $name = 'ruki-station serve'
 $exePath = (Resolve-Path -LiteralPath $Exe).Path
 $dirPath = (Resolve-Path -LiteralPath $Dir).Path

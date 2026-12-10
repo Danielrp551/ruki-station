@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -74,11 +73,11 @@ func newStation() (station.Station, error) {
 	if err != nil {
 		return station.Station{}, err
 	}
-	ruki := os.Getenv("RUKI_STATION_HOME")
-	if ruki == "" {
-		ruki = filepath.Join(home, ".ruki-station")
+	dir, err := programDir()
+	if err != nil {
+		return station.Station{}, err
 	}
-	return station.Station{Home: ruki, UserHome: home, Release: version}, nil
+	return station.Station{Home: dir, UserHome: home, Release: version}, nil
 }
 
 func syncInit(args []string, stdout, stderr io.Writer) int {

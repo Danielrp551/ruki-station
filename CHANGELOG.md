@@ -234,3 +234,11 @@ All notable changes to this project are recorded here. The format follows
   cycle was refused from then on.
 - An init or a request that fails takes away the config root it made, unless
   the group is set up all the same.
+- A migration keeps out of this program's folder wherever
+  `RUKI_STATION_HOME` puts it, and out of the default one too; it used to
+  keep out only `~/.ruki-station`, by name, even while another folder was in
+  use. It keeps out by any spelling, where a link leads, and whatever road a
+  walk takes (an instruction folder or a memory linked into it); it refuses
+  to move the folder, or a folder holding it, and `--also` inside it. A
+  relative `RUKI_STATION_HOME` is taken from the working folder. The
+  scheduled tasks' scripts log in the folder `RUKI_STATION_HOME` names.

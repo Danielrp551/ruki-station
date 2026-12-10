@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/Danielrp551/ruki-station/internal/migrate"
 )
@@ -114,15 +115,55 @@ func usageFail(stderr io.Writer, err error) int {
 	return 2
 }
 
-func stateDir() (string, error) {
+// programDir returns this program's folder: RUKI_STATION_HOME, made
+// absolute, or the default one in the home folder. The program's commands
+// take it from here, so the folder a migration never enters is the one in
+// use (design 31, C3).
+func programDir() (string, error) {
 	if dir := os.Getenv("RUKI_STATION_HOME"); dir != "" {
-		return filepath.Join(dir, "migrations"), nil
+		// Found by the independent review of C3: a relative one turned the
+		// migration's guard off without a word.
+		return filepath.Abs(dir)
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, ".ruki-station", "migrations"), nil
+	return defaultProgramDir(home), nil
+}
+
+// defaultProgramDir returns this program's folder when RUKI_STATION_HOME
+// names none.
+func defaultProgramDir(home string) string { return filepath.Join(home, ".ruki-station") }
+
+// stateDir returns the folder of the migration journals, in this program's.
+func stateDir() (string, error) {
+	dir, err := programDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "migrations"), nil
+}
+
+// keepOut names to a migration the folders it never enters: this program's
+// folder in use, the default one (the scheduled tasks may log there whatever
+// RUKI_STATION_HOME says, and an older one may keep journals), and the
+// journals.
+func keepOut(opts *migrate.Options) error {
+	dir, err := programDir()
+	if err != nil {
+		return err
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	opts.ProgramDirs = []string{dir}
+	if def := defaultProgramDir(home); !strings.EqualFold(filepath.Clean(def), filepath.Clean(dir)) {
+		opts.ProgramDirs = append(opts.ProgramDirs, def)
+	}
+	opts.Journals = filepath.Join(dir, "migrations")
+	return nil
 }
 
 func moveFlags(name string, stderr io.Writer) (*flag.FlagSet, *migrate.Options) {
@@ -173,8 +214,8 @@ func migratePlan(args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 	opts.Home = home
-	if dir, err := stateDir(); err == nil {
-		opts.Journals = dir
+	if err := keepOut(opts); err != nil {
+		return fail(stderr, err)
 	}
 	p, err := migrate.Build(*opts)
 	if err != nil {
@@ -209,8 +250,8 @@ func migrateApply(args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 	opts.Home = home
-	if dir, err := stateDir(); err == nil {
-		opts.Journals = dir
+	if err := keepOut(opts); err != nil {
+		return fail(stderr, err)
 	}
 	if !*yes {
 		p, err := migrate.Build(*opts)
@@ -295,8 +336,8 @@ func migrateSweep(args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 	opts.Home = home
-	if dir, err := stateDir(); err == nil {
-		opts.Journals = dir
+	if err := keepOut(&opts); err != nil {
+		return fail(stderr, err)
 	}
 	if !*yes {
 		p, err := migrate.BuildSweep(opts)
