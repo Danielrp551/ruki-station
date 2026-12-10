@@ -331,15 +331,44 @@ letting each tool reinstall the rest. It starts by reading:
 
 ```
 ruki-station config status [--json]
+ruki-station config adopt --preview [--json] [--out <new folder>]
 ```
 
-says this machine's Claude Code profiles, the folders they share and where
-they differ, their settings, plugins (enabled against installed) and MCP
-servers, the launchers that start them (scripts in `C:\Scripts`, on
-Windows), the skills, and configuration files that do not read (empty, or
-all zero bytes after a crash). It changes
-nothing, and of a setting or a server it says key names, never a value that
-may be a secret.
+`config status` says this machine's Claude Code profiles, the folders they
+share and where they differ, their settings, plugins (enabled against
+installed) and MCP servers, the launchers that start them (scripts in
+`C:\Scripts`, on Windows), the skills, and configuration files that do not
+read (empty, or all zero bytes after a crash). It changes nothing, and of a
+setting or a server it says key names, never a value that may be a secret.
+
+`config adopt --preview` proposes what would be carried from this machine's
+profiles: each profile's own settings and the keys each machine keeps for
+itself (the model, the effort, the theme...); its MCP servers, files and
+links; the home folder written as `Z:\RUKI-HOME` in each spelling it had, so
+another machine writes its own home back the same way; secrets taken out and
+named, to be set by the profile's launcher; the shared layer empty, with the
+keys that could be promoted to it; and the skills to reinstall from their
+source or carry as files. It changes nothing; `--out` writes the proposal
+into a new folder of its own, never into one Claude Code reads.
+
+A secret is found by its name (an env variable, a header, a flag or a URL
+parameter named as a token, a key, a password...) or by its look (a password
+in a URL, a key's known prefix, an authorization credential, a tool's
+password option as `curl -u`, a long random string). Where Claude Code
+expands `${VAR}` (an MCP server's command, arguments, env, URL and headers)
+the secret becomes a reference. In a setting it does not expand, what holds
+it is left out and stays on that machine: a permission rule, a hook, a
+marketplace by its name, any other setting whole. A warning says how many
+and how they looked, never the value. A rule that forbids or asks (`deny`,
+`ask`) left out this way would let the profile do elsewhere what it forbids
+here, so it is listed apart, to settle before the declarations are
+published. A file carried as it is that holds what looks like a secret is
+named in a warning. The rules lean to secrecy, and no rule finds every
+secret: read the warnings before publishing.
+
+`--out` refuses a folder Claude Code reads (a profile, a folder a profile
+links to, any `.claude...` folder of the home, the skills store), however a
+path reaches it, and a network or device path.
 
 ## Install
 

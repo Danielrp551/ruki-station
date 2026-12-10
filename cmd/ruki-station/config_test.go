@@ -142,3 +142,64 @@ func snapshot(t *testing.T, root string) string {
 	}
 	return b.String()
 }
+
+// config adopt takes only --preview, says the proposal without a secret's
+// value, writes --out only into a folder of its own, and changes nothing
+// else.
+func TestConfigAdoptPreviews(t *testing.T) {
+	m := newMachine(t)
+	write := func(rel, text string) {
+		t.Helper()
+		path := filepath.Join(m.home, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(".claude/settings.json", `{"model": "opus", "language": "es", "env": {"A_TOKEN": "do-not-show"}}`)
+	write(".claude-x/settings.json", `{"language": "es", "permissions": {"deny": ["Bash(curl -H 'x-api-key: Ab3dEf9hIjKlMn' x)"]}}`)
+	before := snapshot(t, m.home)
+	if _, errs, code := m.cli(t, "config", "adopt"); code != 2 || !strings.Contains(errs, "--preview changes nothing") {
+		t.Errorf("adopt without --preview: %d %s", code, errs)
+	}
+	out, errs, code := m.cli(t, "config", "adopt", "--preview")
+	if code != 0 {
+		t.Fatalf("adopt --preview: %d %s", code, errs)
+	}
+	for _, want := range []string{"Declarations proposed from this machine's 2 Claude Code profiles; nothing is changed.",
+		"keys you could promote to it, one value in every profile:\n  language", "kept by each machine: 1 (model)",
+		"secret taken out: settings.json env A_TOKEN, set by its launcher as A_TOKEN", `.claude-x, its launcher "claude-x"`,
+		"To settle before these declarations can be published:\n  .claude-x: settings.json permissions.deny"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("adopt --preview lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "do-not-show") || strings.Contains(out, "Ab3dEf9hIjKlMn") {
+		t.Error("a secret value was said")
+	}
+	if _, errs, code := m.cli(t, "config", "adopt", "--preview", "--out", filepath.Join(m.home, ".claude-x", "proposal")); code != 2 || !strings.Contains(errs, "which Claude Code reads") {
+		t.Errorf("--out into a profile: %d %s", code, errs)
+	}
+	if after := snapshot(t, m.home); after != before {
+		t.Errorf("adopt --preview changed the home:\n%s\n%s", before, after)
+	}
+	proposal := filepath.Join(t.TempDir(), "proposal")
+	if _, errs, code := m.cli(t, "config", "adopt", "--preview", "--out", proposal); code != 0 {
+		t.Fatalf("--out: %d %s", code, errs)
+	}
+	data, err := os.ReadFile(filepath.Join(proposal, "profiles", ".claude", "secrets.json"))
+	if err != nil || !strings.Contains(string(data), "A_TOKEN") || strings.Contains(string(data), "do-not-show") {
+		t.Errorf("secrets.json: %s, %v", data, err)
+	}
+	out, _, code = m.cli(t, "config", "adopt", "--preview", "--json")
+	var d struct {
+		Profiles []struct {
+			Name string `json:"name"`
+		} `json:"profiles"`
+	}
+	if code != 0 || json.Unmarshal([]byte(out), &d) != nil || len(d.Profiles) != 2 || strings.Contains(out, "do-not-show") {
+		t.Errorf("adopt --preview --json: %d\n%s", code, out)
+	}
+}

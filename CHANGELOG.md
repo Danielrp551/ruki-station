@@ -13,6 +13,15 @@ All notable changes to this project are recorded here. The format follows
   where they differ), settings, plugins enabled against installed, MCP
   servers, launchers, skills, and configuration files that do not read, and
   changes nothing; secrets are counted by name, never shown.
+- `config adopt --preview` proposes the declarations milestone 4 would
+  carry from this machine's profiles: per-profile settings, the keys each
+  machine keeps, MCP servers, files and links, the home folder as
+  `Z:\RUKI-HOME` in each spelling, secrets taken out and named, the shared
+  layer's candidates, and the skills to reinstall or carry. It changes
+  nothing; `--out` writes the proposal into a new folder. Secrets are found
+  by name and by look; in a setting that expands no reference, what holds
+  one is left out and said, and a `deny` or `ask` rule left out is listed as
+  to settle before publishing.
 - The workspace group's synchronisation, behind a preview a person approves:
   `workspace preview` (also `--root <folder>` before any group) runs the next
   cycle on a copy of the state, sending and writing nothing, and says what it

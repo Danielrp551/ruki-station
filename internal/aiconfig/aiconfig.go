@@ -42,10 +42,6 @@ const (
 	maxLauncher = 64 << 10
 )
 
-// secretName matches a key whose value may be a secret: such a value is never
-// read into a report, only the key's name is counted.
-var secretName = regexp.MustCompile(`(?i)(token|secret|passw|apikey|api_key|key$|^key|auth|credential|cookie|bearer|private)`)
-
 // Report is what Inspect found.
 type Report struct {
 	// Home is the home folder read.
@@ -320,7 +316,7 @@ func settingsOf(home string, s map[string]json.RawMessage) Settings {
 		var env map[string]json.RawMessage
 		if json.Unmarshal(v, &env) == nil {
 			for name := range env {
-				if secretName.MatchString(name) {
+				if secretKey(name) {
 					out.SecretEnv = append(out.SecretEnv, name)
 				}
 			}
@@ -466,7 +462,7 @@ func mcpOf(state map[string]json.RawMessage) ([]string, int, []string) {
 			var m map[string]json.RawMessage
 			if v, ok := s[field]; ok && json.Unmarshal(v, &m) == nil {
 				for k := range m {
-					if field == "headers" || secretName.MatchString(k) {
+					if field == "headers" || secretKey(k) {
 						secrets++
 					}
 				}

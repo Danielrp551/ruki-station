@@ -22,12 +22,21 @@ import (
 const configUsage = `
 The AI tools' configuration (milestone 4; read only for now):
   ruki-station config status [--json]
+  ruki-station config adopt --preview [--json] [--out <new folder>]
 
 config status says how Claude Code is set up on this machine: its profiles,
 the folders they share, their settings, plugins and MCP servers (names, never
 values that may be secrets), the launchers that start them (scripts in
 C:\Scripts, on Windows), the skills, and configuration files that do not read.
 It changes nothing.
+
+config adopt --preview proposes the declarations milestone 4 would carry from
+this machine's profiles: each profile's own settings, the keys each machine
+keeps for itself (model, effort, theme...), its MCP servers, its files; the
+home folder written as Z:\RUKI-HOME in each spelling it had; secrets taken
+out and named, never shown; the shared layer empty, with the keys that could
+be promoted to it; the skills to reinstall or carry. It changes nothing;
+--out writes the proposal into a new folder, to read.
 `
 
 // configLaunchers are the folders whose scripts may start Claude Code
@@ -40,11 +49,163 @@ var configLaunchers = func() []string {
 }
 
 func configRun(args []string, stdout, stderr io.Writer) int {
-	if len(args) > 0 && args[0] == "status" {
-		return configStatus(args[1:], stdout, stderr)
+	if len(args) > 0 {
+		switch args[0] {
+		case "status":
+			return configStatus(args[1:], stdout, stderr)
+		case "adopt":
+			return configAdopt(args[1:], stdout, stderr)
+		}
 	}
 	fmt.Fprint(stderr, configUsage)
 	return 2
+}
+
+// configAdopt shows the declarations milestone 4 would take from this
+// machine's profiles; publishing them is a later step (design, 14c), so
+// only --preview is taken.
+func configAdopt(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("config adopt", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	preview := fs.Bool("preview", false, "show the proposal, changing nothing")
+	asJSON := fs.Bool("json", false, "say it as JSON")
+	out := fs.String("out", "", "write the proposal into this new folder, to read")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || !*preview {
+		fmt.Fprint(stderr, "usage: ruki-station config adopt --preview [--json] [--out <new folder>]\n(adopting for good comes in a later step; --preview changes nothing)\n")
+		return 2
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	if *out != "" {
+		abs, err := filepath.Abs(*out)
+		if err != nil {
+			return fail(stderr, err)
+		}
+		// Never into a folder Claude Code reads, however the path reaches it.
+		if err := aiconfig.Guarded(home, abs); err != nil {
+			fmt.Fprintf(stderr, "ruki-station: %v; name a local folder of its own\n", err)
+			return 2
+		}
+		*out = abs
+	}
+	d, err := aiconfig.Adopt(home)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	if *out != "" {
+		if err := aiconfig.WriteTree(d, *out); err != nil {
+			return fail(stderr, err)
+		}
+	}
+	if *asJSON {
+		if err := aiconfig.Encode(stdout, d); err != nil {
+			return fail(stderr, err)
+		}
+		return 0
+	}
+	sayAdopt(stdout, d, *out)
+	return 0
+}
+
+// sayAdopt says a proposal for a person: names and counts, never a value.
+func sayAdopt(w io.Writer, d aiconfig.Declarations, out string) {
+	fmt.Fprintf(w, "Declarations proposed from this machine's %d Claude Code profiles; nothing is changed.\n", len(d.Profiles))
+	if out != "" {
+		fmt.Fprintf(w, "Written to %s, to read.\n", out)
+	}
+	fmt.Fprintf(w, "\nThe global layer, read by every profile: %s\n", filesSaid(d.Global))
+	fmt.Fprintln(w, "The shared layer: empty; keys you could promote to it, one value in every profile:")
+	if len(d.Candidates) == 0 {
+		fmt.Fprintln(w, "  none")
+	} else {
+		fmt.Fprintf(w, "  %s\n", strings.Join(d.Candidates, ", "))
+	}
+	for _, p := range d.Profiles {
+		name := p.Name
+		if p.Default {
+			name += " (the default)"
+		}
+		fmt.Fprintf(w, "\n%s, its launcher %q:\n", name, p.Launcher)
+		fmt.Fprintf(w, "  its own settings: %s\n", keysSaid(p.Settings))
+		fmt.Fprintf(w, "  kept by each machine: %s\n", keysSaid(p.Machine))
+		if len(p.Local)+len(p.LocalMachine) > 0 {
+			fmt.Fprintf(w, "  settings.local.json: %s; kept by each machine: %s\n", keysSaid(p.Local), keysSaid(p.LocalMachine))
+		}
+		if n := sum(p.Tokens); n > 0 {
+			fmt.Fprintf(w, "  the home folder, %d references, written as %s (%s)\n", n, aiconfig.Sentinel, spellings(p.Tokens))
+		}
+		if len(p.MCP) > 0 {
+			fmt.Fprintf(w, "  MCP servers: %s\n", keysSaid(p.MCP))
+		}
+		for _, s := range p.Secrets {
+			fmt.Fprintf(w, "  secret taken out: %s, set by its launcher as %s\n", s.Where, s.Var)
+		}
+		fmt.Fprintf(w, "  linked to the shared folders: %s\n", listSaid(p.Shared))
+		if len(p.NotShared) > 0 {
+			fmt.Fprintf(w, "  not yet shared as decided (M4-1): %s\n", listSaid(p.NotShared))
+		}
+		for _, l := range slices.Sorted(maps.Keys(p.Links)) {
+			fmt.Fprintf(w, "  also a link: %s to %s\n", l, p.Links[l])
+		}
+		fmt.Fprintf(w, "  files: %s\n", filesSaid(p.Files))
+	}
+	sk := d.Skills
+	fmt.Fprintf(w, "\nSkills: %d to reinstall from the skills CLI's lock, %d git clones", len(sk.Locked), len(sk.Clones))
+	for _, name := range slices.Sorted(maps.Keys(sk.Clones)) {
+		fmt.Fprintf(w, "\n  %s, from %s", name, sk.Clones[name])
+	}
+	fmt.Fprintf(w, "\n  %d others carried as files: %s\n", len(sk.HandMade), filesSaid(sk.HandMade))
+	if len(sk.Left) > 0 {
+		fmt.Fprintf(w, "  left out: %s (the account's own)\n", strings.Join(sk.Left, ", "))
+	}
+	if len(d.Warnings) > 0 {
+		fmt.Fprintln(w, "\nWarnings:")
+		for _, warning := range d.Warnings {
+			fmt.Fprintf(w, "  %s\n", warning)
+		}
+	}
+	if len(d.Blocking) > 0 {
+		fmt.Fprintln(w, "\nTo settle before these declarations can be published:")
+		for _, b := range d.Blocking {
+			fmt.Fprintf(w, "  %s\n", b)
+		}
+	}
+}
+
+func keysSaid[V any](m map[string]V) string {
+	if len(m) == 0 {
+		return "none"
+	}
+	return fmt.Sprintf("%d (%s)", len(m), strings.Join(slices.Sorted(maps.Keys(m)), ", "))
+}
+
+func listSaid(s []string) string {
+	if len(s) == 0 {
+		return "none"
+	}
+	return strings.Join(s, ", ")
+}
+
+// filesSaid says files by count and bytes, and names up to five.
+func filesSaid(files []aiconfig.File) string {
+	if len(files) == 0 {
+		return "none"
+	}
+	var size int64
+	var names []string
+	for i, f := range files {
+		size += f.Size
+		if i < 5 {
+			names = append(names, f.Path)
+		}
+	}
+	more := ""
+	if len(files) > 5 {
+		more = fmt.Sprintf(" and %d more", len(files)-5)
+	}
+	return fmt.Sprintf("%d (%s), %s%s", len(files), sizeOf(size), strings.Join(names, ", "), more)
 }
 
 // claudeExe is where the native install of Claude Code puts its binary: run
