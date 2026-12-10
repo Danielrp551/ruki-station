@@ -67,3 +67,17 @@ func TestMemoryIsTheFirstClass(t *testing.T) {
 		t.Errorf("the workspace's record is memory's: %v", err)
 	}
 }
+
+// Each class is named and stored as it is, and a class this program does
+// not know is never taken for memory's (found by the independent review of
+// step 14c1).
+func TestEveryClassIsNamedAndStoredAsItIs(t *testing.T) {
+	for c, want := range map[Class]struct {
+		group  string
+		stored bool
+	}{Memory: {"memory", false}, Workspace: {"workspace", true}, "w2": {`"w2"`, false}} {
+		if c.Group() != want.group || c.Stored() != want.stored {
+			t.Errorf("class %q: group %s, stored %v", c, c.Group(), c.Stored())
+		}
+	}
+}

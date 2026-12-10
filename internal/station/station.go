@@ -37,15 +37,10 @@ type Station struct {
 }
 
 func (s Station) identityPath() string { return filepath.Join(s.Home, "identity.json") }
-func (s Station) syncDir() string {
-	if s.group == workspaceGroup {
-		return filepath.Join(s.Home, "workspace")
-	}
-	return filepath.Join(s.Home, "sync")
-}
-func (s Station) configPath() string { return filepath.Join(s.syncDir(), "remote.json") }
-func (s Station) secretPath() string { return filepath.Join(s.syncDir(), "remote-secret.json") }
-func (s Station) stateDir() string   { return filepath.Join(s.syncDir(), "state") }
+func (s Station) syncDir() string      { return filepath.Join(s.Home, s.info().dir) }
+func (s Station) configPath() string   { return filepath.Join(s.syncDir(), "remote.json") }
+func (s Station) secretPath() string   { return filepath.Join(s.syncDir(), "remote-secret.json") }
+func (s Station) stateDir() string     { return filepath.Join(s.syncDir(), "state") }
 
 // The versions of remote.json: a folder is written as it always was, so a
 // machine can go back to a version that knows folders only; a bucket is
@@ -215,20 +210,29 @@ func (s Station) useRemote(ctx context.Context, id *identity.Identity, w Where, 
 	// The class in the remote's mark is what refuses another group's remote
 	// wherever it is reached from; this catches a remote named twice by
 	// mistake before anything is asked of it (revision item 6).
-	switch other, err := s.other().recorded(); {
-	case err == nil && want.sharesRemote(other):
-		return fmt.Errorf("station: %s and the %s group's remote %s are one, or one holds the other: each group needs a remote of its own", w, s.other().groupName(), other.where())
-	case errors.Is(err, ErrLeaving):
-		return fmt.Errorf("station: the %s group's leave stopped midway; run it again to finish it first", s.other().groupName())
-	case err != nil && !errors.Is(err, ErrNotSetUp):
-		return err
-	}
-	if want.Folder != "" {
-		if recorded, err := s.Root(); err == nil && s.group == memoryGroup && overlaps(want.Folder, recorded) {
-			return fmt.Errorf("station: %s and the workspace root %s hold one another: a remote is never in the files synchronized", w, recorded)
+	for _, o := range s.others() {
+		switch other, err := o.recorded(); {
+		case err == nil && want.sharesRemote(other):
+			return fmt.Errorf("station: %s and the %s group's remote %s are one, or one holds the other: each group needs a remote of its own", w, o.groupName(), other.where())
+		case errors.Is(err, ErrLeaving):
+			return fmt.Errorf("station: the %s group's leave stopped midway; run it again to finish it first", o.groupName())
+		case err != nil && !errors.Is(err, ErrNotSetUp):
+			return err
 		}
 	}
-	if s.group == workspaceGroup {
+	// A folder remote is never in another group's root; its own root keeps
+	// clear of it when checked (checkRoot).
+	if want.Folder != "" {
+		for _, o := range s.others() {
+			if !o.info().rooted {
+				continue
+			}
+			if recorded, err := readRoot(o.rootPath()); err == nil && overlaps(want.Folder, recorded) {
+				return fmt.Errorf("station: %s and the %s root %s hold one another: a remote is never in the files synchronized", w, o.groupName(), recorded)
+			}
+		}
+	}
+	if s.info().rooted {
 		// The root may be named anew until this machine has a state for
 		// the group; then it is the group's (revision item 5).
 		if recorded, err := s.Root(); err == nil && recorded != root && reconcile.Joined(s.stateDir()) {
@@ -302,7 +306,7 @@ func (s Station) record(want config, secret, root string, kept bool) error {
 			return err
 		}
 	}
-	if s.group == workspaceGroup {
+	if s.info().rooted {
 		data, err := json.MarshalIndent(rootRecord{Format: rootFormat, Root: root}, "", "  ")
 		if err != nil {
 			return fmt.Errorf("station: %w", err)
@@ -334,7 +338,7 @@ func (s Station) Init(ctx context.Context, w Where) (string, error) {
 }
 
 func (s Station) initGroup(ctx context.Context, w Where, root string) (string, error) {
-	if (s.group == workspaceGroup) != (root != "") {
+	if s.info().rooted != (root != "") {
 		return "", errors.New("station: a workspace group is set up with its root, and only it")
 	}
 	id, err := s.identity(true)
@@ -354,7 +358,7 @@ func (s Station) Request(ctx context.Context, w Where) (machine, fingerprint str
 }
 
 func (s Station) requestGroup(ctx context.Context, w Where, root string) (machine, fingerprint string, err error) {
-	if (s.group == workspaceGroup) != (root != "") {
+	if s.info().rooted != (root != "") {
 		return "", "", errors.New("station: a workspace group is joined with its root, and only it")
 	}
 	id, err := s.identity(true)
@@ -399,7 +403,7 @@ func (s Station) Enroll(ctx context.Context, machine, fingerprint string) (strin
 // Join finishes letting this machine in, once enrolled by the machine whose
 // fingerprint is given.
 func (s Station) Join(ctx context.Context, fingerprint string) error {
-	if s.group == workspaceGroup {
+	if s.info().rooted {
 		return errors.New("station: a workspace group is joined with its group code")
 	}
 	id, err := s.identity(false)

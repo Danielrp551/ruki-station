@@ -48,7 +48,7 @@ func (s Station) policy(root string, o WorkspaceOptions) reconcile.WorkspacePoli
 		MaxRemoved: o.MaxRemoved, MaxOverwritten: o.MaxOverwritten, MaxEdits: o.MaxEdits, MaxRestored: o.MaxRestored,
 		MaxNewFiles: o.MaxNewFiles, MaxDeleted: o.MaxDeleted, DayVersions: o.DayVersions, MaxNewBytes: o.MaxNewBytes,
 		DayNewBytes: o.DayNewBytes, RewriteWait: o.RewriteWait, NoWait: !o.Unattended, MaxNewCopies: o.MaxNewCopies,
-		StopFile: s.Workspace().stopPath(), Scheduled: o.Unattended, Release: s.Release}
+		StopFile: s.rooted().stopPath(), Scheduled: o.Unattended, Release: s.Release}
 }
 
 // previewPolicy is the policy of a preview of root under o: a person reads
@@ -67,7 +67,7 @@ func (s Station) stopPath() string { return filepath.Join(s.syncDir(), "stop") }
 // PreviewPaths are where the last preview of the workspace's cycle is kept:
 // its manifest, to approve, and the whole of what it said.
 func (s Station) PreviewPaths() (manifest, text string) {
-	dir := s.Workspace().syncDir()
+	dir := s.rooted().syncDir()
 	return filepath.Join(dir, "preview.json"), filepath.Join(dir, "preview.txt")
 }
 
@@ -78,7 +78,7 @@ func (s Station) PreviewPaths() (manifest, text string) {
 // command took it away, and withdrawn however op ends; while it stands, no
 // scheduled cycle starts.
 func (s Station) asPerson(ctx context.Context, waiting func(), op func() error) error {
-	stop := s.Workspace().stopPath()
+	stop := s.rooted().stopPath()
 	if err := os.MkdirAll(filepath.Dir(stop), 0o700); err != nil {
 		return fmt.Errorf("station: %w", err)
 	}
@@ -126,7 +126,7 @@ var personWait = time.Second
 // o names its code. A machine never approved runs none
 // (reconcile.ErrNotApproved).
 func (s Station) WorkspaceSync(ctx context.Context, o WorkspaceOptions) (reconcile.WorkspaceReport, error) {
-	ws := s.Workspace()
+	ws := s.rooted()
 	// A cycle that fails before it begins, every cycle until a person looks,
 	// is kept as the last cycle's result, for a status to say (found by the
 	// independent review of step 13e). A group not set up keeps none.
@@ -215,7 +215,7 @@ const maxPreview = 256 << 20
 // and keeps its manifest in preview.json for an approval. It takes no lock:
 // a cycle may run meanwhile.
 func (s Station) WorkspacePreview(ctx context.Context, o WorkspaceOptions) (reconcile.WorkspacePlan, error) {
-	ws := s.Workspace()
+	ws := s.rooted()
 	m, err := ws.member()
 	if err != nil {
 		return reconcile.WorkspacePlan{}, err
@@ -257,7 +257,7 @@ type RootPlan struct {
 // synchronization would send and keep out (design, step 12, decision 6).
 // Nothing is written, and no group is needed.
 func (s Station) PreviewRoot(ctx context.Context, root string) (RootPlan, error) {
-	ws := s.Workspace()
+	ws := s.rooted()
 	clean, err := ws.checkRoot(root, ws.recordedFolders()...)
 	if err != nil {
 		return RootPlan{}, err

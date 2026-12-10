@@ -31,7 +31,7 @@ const WorkspaceDeadline = 8 * time.Minute
 // that may not be this machine's as it was is left unmarked, the group set
 // up all the same, and the error says so (reconcile.ErrMarkDoubt).
 func (s Station) InitWorkspace(ctx context.Context, w Where, root string) (string, error) {
-	ws := s.Workspace()
+	ws := s.rooted()
 	root, err := ws.checkRoot(root, ws.folders(w)...)
 	if err != nil {
 		return "", err
@@ -66,7 +66,7 @@ func (s Station) markRoot(ctx context.Context, root string) error {
 // marks a root that may not be this machine's as it last left it
 // (reconcile.MarkRoot, design, step 9). A cycle stops at a root not marked.
 func (s Station) MarkWorkspace(ctx context.Context, force bool) (reconcile.MarkReport, error) {
-	ws := s.Workspace()
+	ws := s.rooted()
 	m, err := ws.member()
 	if err != nil {
 		return reconcile.MarkReport{}, err
@@ -91,7 +91,7 @@ func (s Station) MarkWorkspace(ctx context.Context, force bool) (reconcile.MarkR
 // remote is w, with root as its workspace root, and returns its id and
 // fingerprint.
 func (s Station) RequestWorkspace(ctx context.Context, w Where, root string) (machine, fingerprint string, err error) {
-	ws := s.Workspace()
+	ws := s.rooted()
 	root, err = ws.checkRoot(root, ws.folders(w)...)
 	if err != nil {
 		return "", "", err
@@ -102,7 +102,7 @@ func (s Station) RequestWorkspace(ctx context.Context, w Where, root string) (ma
 // recordedFolders returns the folder remotes of this machine's groups.
 func (s Station) recordedFolders() []string {
 	var dirs []string
-	for _, g := range []Station{s, s.other()} {
+	for _, g := range append([]Station{s}, s.others()...) {
 		if c, err := g.recorded(); err == nil && c.Folder != "" {
 			dirs = append(dirs, c.Folder)
 		}
@@ -115,7 +115,7 @@ func (s Station) recordedFolders() []string {
 // code was read on that machine's screen, and marks its root as
 // InitWorkspace does.
 func (s Station) JoinWorkspace(ctx context.Context, fingerprint, group string) error {
-	ws := s.Workspace()
+	ws := s.rooted()
 	id, err := ws.identity(false)
 	if err != nil {
 		return err
@@ -143,8 +143,10 @@ func (s Station) folders(w Where) []string {
 	if w.Folder != "" {
 		dirs = append(dirs, w.Folder)
 	}
-	if c, err := s.other().recorded(); err == nil && c.Folder != "" {
-		dirs = append(dirs, c.Folder)
+	for _, o := range s.others() {
+		if c, err := o.recorded(); err == nil && c.Folder != "" {
+			dirs = append(dirs, c.Folder)
+		}
 	}
 	return dirs
 }
@@ -173,7 +175,7 @@ type WorkspaceStatus struct {
 // from its own state, read without the lock: a workspace cycle holds it for
 // minutes.
 func (s Station) WorkspaceStatus() (WorkspaceStatus, error) {
-	ws := s.Workspace()
+	ws := s.rooted()
 	id, err := ws.identity(false)
 	if err != nil {
 		return WorkspaceStatus{}, err

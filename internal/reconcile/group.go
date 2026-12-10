@@ -61,7 +61,7 @@ func groupOf(r ledger.Record) (string, error) {
 // workspace genesis, enroll or leave must name it. Memory's records name
 // none, and are not asked.
 func (s *session) inGroup(r ledger.Record) error {
-	if s.m.Class != ledger.Workspace || (r.Kind != ledger.Genesis && r.Kind != ledger.Enroll && r.Kind != ledger.Leave) {
+	if !s.m.Class.Stored() || (r.Kind != ledger.Genesis && r.Kind != ledger.Enroll && r.Kind != ledger.Leave) {
 		return nil
 	}
 	group, err := groupOf(r)
@@ -77,7 +77,7 @@ func (s *session) inGroup(r ledger.Record) error {
 // ownGroup returns what a membership body this session writes names as its
 // group: the workspace's digest, nothing for memory.
 func (s *session) ownGroup() string {
-	if s.m.Class != ledger.Workspace {
+	if !s.m.Class.Stored() {
 		return ""
 	}
 	return groupDigest(s.key)

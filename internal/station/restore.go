@@ -19,7 +19,7 @@ import (
 // as the operating system does; read from its state without the lock, as
 // status is.
 func (s Station) WorkspaceVersions(p string) (reconcile.PathVersions, error) {
-	ws := s.Workspace()
+	ws := s.rooted()
 	id, err := ws.identity(false)
 	if err != nil {
 		return reconcile.PathVersions{}, err
@@ -94,7 +94,7 @@ func (s Station) RestoreDeletedWorkspace(ctx context.Context, folder string) (re
 // restoring returns this machine's workspace member, the policy of a restore
 // into its root once the root's checks pass, and p below the root.
 func (s Station) restoring(p string) (reconcile.Machine, reconcile.RestorePolicy, string, error) {
-	ws := s.Workspace()
+	ws := s.rooted()
 	m, err := ws.member()
 	if err != nil {
 		return reconcile.Machine{}, reconcile.RestorePolicy{}, "", err

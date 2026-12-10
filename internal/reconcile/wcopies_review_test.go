@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Danielrp551/ruki-station/internal/ledger"
 	"github.com/Danielrp551/ruki-station/internal/workspace"
 )
 
@@ -102,7 +103,7 @@ func TestAWholeMergeOfALargeMarkersFileIsKnownUnread(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g, err := store.graph()
+	g, err := store.graph(ledger.Workspace)
 	if err != nil {
 		t.Fatal(err)
 	}

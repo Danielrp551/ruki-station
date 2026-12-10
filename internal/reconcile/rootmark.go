@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	"github.com/Danielrp551/ruki-station/internal/atomicfile"
-	"github.com/Danielrp551/ruki-station/internal/ledger"
 	"github.com/Danielrp551/ruki-station/internal/workspace"
 )
 
@@ -184,7 +183,7 @@ type MarkReport struct {
 // undid the guard the marker is. The root's other checks are the station's.
 func MarkRoot(ctx context.Context, m Machine, root string, force bool) (MarkReport, error) {
 	var r MarkReport
-	if m.Class != ledger.Workspace {
+	if !m.Class.Stored() {
 		return r, fmt.Errorf("reconcile: only a workspace root is marked, not the %s", className(m.Class))
 	}
 	if !filepath.IsAbs(root) {

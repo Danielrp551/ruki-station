@@ -417,7 +417,7 @@ func (s *store) state(dir, machine string) (*state, error) {
 	switch {
 	case st.Machine != machine:
 		return nil, fmt.Errorf("reconcile: the state in %s belongs to machine %s, not to this machine's identity %s", dir, st.Machine, machine)
-	case st.Class != ledger.Workspace:
+	case !st.Class.Stored():
 		return nil, fmt.Errorf("reconcile: the workspace state in %s says it is of the %s", dir, className(st.Class))
 	}
 	if st.Members == nil {
@@ -580,6 +580,10 @@ func (s *store) apply(p []byte) error {
 			if r.err != nil {
 				break
 			}
+			// The workspace's ids: the store's class is read after its
+			// versions. A store of another stored class is keyed by them
+			// too; its graph must then take each version by its own class's
+			// id (step 14c3, before any such store exists).
 			id := workspaceID(v)
 			if old, ok := s.versions[id]; ok {
 				s.live -= versionSize(old)
@@ -1036,8 +1040,8 @@ func (s *store) writeAll(out io.Writer) error {
 
 // graph is the graph of the versions the store holds, built in the order
 // they were written.
-func (s *store) graph() (*Graph, error) {
-	g := newGraph(ledger.Workspace)
+func (s *store) graph(c ledger.Class) (*Graph, error) {
+	g := newGraph(c)
 	for _, id := range s.order {
 		if err := g.addAs(id, s.versions[id]); err != nil {
 			return nil, fmt.Errorf("reconcile: the state holds a version that does not fit: %w", err)

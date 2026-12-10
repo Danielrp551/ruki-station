@@ -18,7 +18,6 @@ import (
 
 	"github.com/Danielrp551/ruki-station/internal/claudestate"
 	"github.com/Danielrp551/ruki-station/internal/identity"
-	"github.com/Danielrp551/ruki-station/internal/ledger"
 	"github.com/Danielrp551/ruki-station/internal/seal"
 	"github.com/Danielrp551/ruki-station/internal/workspace"
 )
@@ -88,16 +87,19 @@ func Versions(id *identity.Identity, state, path string, blobLimit int64) (PathV
 // readSession returns a session over a workspace machine's state, read
 // without the lock, with no remote.
 func readSession(id *identity.Identity, state string) (*session, error) {
-	m := Machine{Remote: noRemote{}, Identity: id, State: state, Class: ledger.Workspace}
+	m := Machine{Remote: noRemote{}, Identity: id, State: state}
 	store, st, err := readStore(state, id.Machine)
 	if err != nil {
 		return nil, err
 	}
+	// The class is the store's own, as every class's versions have ids of
+	// their own.
+	m.Class = st.Class
 	key, err := seal.Unwrap(st.Wrap, id.Age)
 	if err != nil {
 		return nil, fmt.Errorf("reconcile: the epoch key in this machine's state does not open with its identity: %w", err)
 	}
-	g, err := store.graph()
+	g, err := store.graph(st.Class)
 	if err != nil {
 		return nil, err
 	}
@@ -364,7 +366,7 @@ func Restore(ctx context.Context, m Machine, p RestorePolicy, path, version stri
 // root's marker this machine's and as the state left it, and the rules a
 // cycle judges by.
 func openToRestore(m Machine, p RestorePolicy) (*session, workspace.Rules, error) {
-	if m.Class != ledger.Workspace {
+	if !m.Class.Stored() {
 		return nil, workspace.Rules{}, fmt.Errorf("reconcile: a restore is of a workspace, not of the %s", className(m.Class))
 	}
 	s, err := open(m)

@@ -99,6 +99,24 @@ const (
 // under a purpose of its own and named its versions as memory does.
 func (c Class) Valid() bool { return c == Memory || c == Workspace }
 
+// Stored tells whether class c keeps a store of versions and runs the
+// workspace engine: every class this program knows but memory's.
+func (c Class) Stored() bool { return c.Valid() && c != Memory }
+
+// Group names class c's group for a person: memory, workspace. A class this
+// program does not know is named by itself, never taken for memory's: found
+// by the independent review of step 14c1, a new class with no case here was
+// told memory's commands.
+func (c Class) Group() string {
+	switch c {
+	case Memory:
+		return "memory"
+	case Workspace:
+		return "workspace"
+	}
+	return fmt.Sprintf("%q", string(c))
+}
+
 // Purpose returns base for memory, and base marked with the class for any
 // other: what a class signs, seals or digests under, so that nothing of one
 // class is taken for another's.

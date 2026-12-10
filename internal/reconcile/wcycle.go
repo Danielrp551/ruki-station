@@ -331,7 +331,7 @@ func workspaceCycle(ctx context.Context, m Machine, p WorkspacePolicy, crash fun
 	if err := p.check(); err != nil {
 		return WorkspaceReport{}, err
 	}
-	if m.Class != ledger.Workspace {
+	if !m.Class.Stored() {
 		return WorkspaceReport{}, fmt.Errorf("reconcile: this cycle synchronizes workspaces, not the %s", className(m.Class))
 	}
 	// A scheduled cycle gives way to a person's command waiting for the

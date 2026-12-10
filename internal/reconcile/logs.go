@@ -45,7 +45,7 @@ type changeBody struct {
 // log is read no further than its machine's leave: the program never writes
 // after it.
 func (s *session) readLogs(ctx context.Context) error {
-	if s.m.Class == ledger.Workspace {
+	if s.m.Class.Stored() {
 		return s.readWorkspaceLogs(ctx)
 	}
 	me := s.m.Identity.Machine
@@ -225,7 +225,7 @@ func (s *session) apply(r ledger.Record) error {
 		if err != nil {
 			return fmt.Errorf("%w: the body of record %d of %s does not open: %w", ErrTampered, r.Seq, r.Machine, err)
 		}
-		if s.m.Class == ledger.Workspace {
+		if s.m.Class.Stored() {
 			return s.applyWorkspace(r, plain)
 		}
 		var body changeBody

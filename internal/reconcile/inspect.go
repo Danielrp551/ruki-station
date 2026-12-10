@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/Danielrp551/ruki-station/internal/identity"
-	"github.com/Danielrp551/ruki-station/internal/ledger"
 	"github.com/Danielrp551/ruki-station/internal/seal"
 	"github.com/Danielrp551/ruki-station/internal/workspace"
 )
@@ -92,7 +91,6 @@ type MemberStatus struct {
 func Inspect(id *identity.Identity, state string) (Status, error) {
 	m := Machine{Remote: noRemote{}, Identity: id, State: state}
 	if storeExists(state) {
-		m.Class = ledger.Workspace
 		return inspectStore(m)
 	}
 	if st, err := loadState(state, id.Machine); err == nil {
@@ -113,11 +111,12 @@ func inspectStore(m Machine) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
+	m.Class = st.Class
 	key, err := seal.Unwrap(st.Wrap, m.Identity.Age)
 	if err != nil {
 		return Status{}, fmt.Errorf("reconcile: the epoch key in this machine's state does not open with its identity: %w", err)
 	}
-	g, err := store.graph()
+	g, err := store.graph(st.Class)
 	if err != nil {
 		return Status{}, err
 	}

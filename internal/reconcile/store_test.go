@@ -312,7 +312,7 @@ func TestAStoreKeepsParentsBeforeTheirChildren(t *testing.T) {
 			t.Fatalf("version %d of the chain is kept at %d, its parent at %d", i, at[chain[i]], at[chain[i-1]])
 		}
 	}
-	g2, err := again.graph()
+	g2, err := again.graph(ledger.Workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -621,7 +621,7 @@ func TestAWorkspaceGraphNotesWhatChanged(t *testing.T) {
 	if len(g.fresh) != 0 {
 		t.Fatalf("after a flush %d versions are still new", len(g.fresh))
 	}
-	g2, err := s.graph()
+	g2, err := s.graph(ledger.Workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1189,7 +1189,7 @@ func BenchmarkStoreLoad(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
-		if _, err := s.graph(); err != nil {
+		if _, err := s.graph(ledger.Workspace); err != nil {
 			b.Fatal(err)
 		}
 		s.close()

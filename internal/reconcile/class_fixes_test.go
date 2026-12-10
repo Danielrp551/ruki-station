@@ -252,3 +252,15 @@ func TestMemoryKeepsNoWorkspaceFieldInItsState(t *testing.T) {
 		t.Errorf("memory took a version with a size in and wrote a state the older binary refuses: %v", err)
 	}
 }
+
+// The engine names a group's commands as a person types them: memory's
+// bare, a stored class's after its group (found by the mutations of step
+// 14c1, nothing held the workspace's words).
+func TestTheEngineNamesEachGroupsCommands(t *testing.T) {
+	if got := verb(ledger.Memory, "leave"); got != "leave" {
+		t.Errorf("memory's leave: %q", got)
+	}
+	if got := verb(ledger.Workspace, "leave"); got != "workspace leave" {
+		t.Errorf("the workspace's leave: %q", got)
+	}
+}

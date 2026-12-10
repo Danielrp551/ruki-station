@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/Danielrp551/ruki-station/internal/atomicfile"
-	"github.com/Danielrp551/ruki-station/internal/ledger"
 	"github.com/Danielrp551/ruki-station/internal/remote"
 	"github.com/Danielrp551/ruki-station/internal/workspace"
 )
@@ -179,7 +178,7 @@ func WorkspacePreview(ctx context.Context, m Machine, p WorkspacePolicy) (Worksp
 	if err := p.check(); err != nil {
 		return WorkspacePlan{}, err
 	}
-	if m.Class != ledger.Workspace {
+	if !m.Class.Stored() {
 		return WorkspacePlan{}, fmt.Errorf("reconcile: a preview is of a workspace, not of the %s", className(m.Class))
 	}
 	if !storeExists(m.State) {
@@ -299,7 +298,7 @@ func (s *session) kindMade(g []Version, v Version) string {
 // or changed, or for seven days; and a machine never approved may now run
 // its cycles. The manifest must be of m, its group and root.
 func Approve(m Machine, root string, manifest Manifest, code string) error {
-	if m.Class != ledger.Workspace {
+	if !m.Class.Stored() {
 		return fmt.Errorf("reconcile: an approval is of a workspace, not of the %s", className(m.Class))
 	}
 	if manifest.Format != manifestFormat {

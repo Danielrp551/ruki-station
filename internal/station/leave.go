@@ -48,7 +48,7 @@ var ErrLeaving = errors.New("station: a leave stopped midway; run leave again to
 // one that took this machine away: the members that stay are not told, so it
 // takes no machine away.
 func (s Station) Leave(ctx context.Context, removed []string, note string, offline bool) (taken []string, kept string, err error) {
-	if s.group != workspaceGroup {
+	if !s.info().rooted {
 		return s.leave(ctx, removed, note, offline, leavePatiently)
 	}
 	// The workspace's cycle holds the lock for minutes: a leave asks it to
@@ -99,7 +99,7 @@ func (s Station) leave(ctx context.Context, removed []string, note string, offli
 	}
 	// Offline, no cycle may be running: the lock is taken a moment, so a
 	// leave asked as a person waits for it.
-	if offline && s.group == workspaceGroup {
+	if offline && s.info().rooted {
 		l, err := lockfile.Acquire(filepath.Join(s.stateDir(), "lock"))
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, "", err
@@ -127,7 +127,7 @@ func (s Station) leave(ctx context.Context, removed []string, note string, offli
 // moves, a stop between them, or a marker that could not be removed, left
 // it for good, and a later group at that root was refused its mark.
 func (s Station) moveAsideUnmarked(mark leaving) (string, error) {
-	if s.group == workspaceGroup {
+	if s.info().rooted {
 		root, err := readRoot(s.rootPath())
 		if errors.Is(err, ErrNoRoot) {
 			root, err = readRoot(filepath.Join(mark.Dir, filepath.Base(s.rootPath())))
@@ -186,10 +186,7 @@ func (s Station) leaveFailed(err error) error {
 // command names a command of this station's group as a person types it:
 // ruki-station leave, or ruki-station workspace leave.
 func (s Station) command(v string) string {
-	if s.group == workspaceGroup {
-		return "ruki-station workspace " + v
-	}
-	return "ruki-station " + v
+	return s.info().prefix + v
 }
 
 // RemoteName names the remote this machine synchronizes through, or is ""
@@ -249,7 +246,7 @@ func (s Station) newLeaving(taken []string) (leaving, error) {
 // workspace group, its root too.
 func (s Station) leftParts() []string {
 	parts := []string{s.stateDir(), s.configPath(), s.secretPath()}
-	if s.group == workspaceGroup {
+	if s.info().rooted {
 		manifest, text := s.PreviewPaths()
 		parts = append(parts, s.rootPath(), manifest, text)
 	}

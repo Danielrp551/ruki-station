@@ -45,10 +45,16 @@ type Version struct {
 // trading it back and forth.
 func (v Version) ID() string { return v.idFor("version") }
 
-// workspaceID is the id the workspace class gives a version: as memory's,
-// under a purpose of its own, so no version of one class has an id of the
-// other's.
-func workspaceID(v Version) string { return v.idFor(ledger.Workspace.Purpose("version")) }
+// classID returns the id a stored class gives a version: as memory's, under
+// a purpose of its own, so no version of one class has an id of another's.
+// The workspace's is ledger.Workspace.Purpose("version"), as it always was.
+func classID(c ledger.Class) func(Version) string {
+	purpose := c.Purpose("version")
+	return func(v Version) string { return v.idFor(purpose) }
+}
+
+// workspaceID is the id the workspace class gives a version.
+var workspaceID = classID(ledger.Workspace)
 
 func (v Version) idFor(purpose string) string {
 	parts := [][]byte{[]byte(v.Path), []byte(v.Content)}
@@ -105,11 +111,11 @@ func NewGraph() *Graph { return newGraph(ledger.Memory) }
 // operation checks is valid before it comes here.
 func newGraph(c ledger.Class) *Graph {
 	var id func(Version) string
-	switch c {
-	case ledger.Memory:
+	switch {
+	case c == ledger.Memory:
 		id = Version.ID
-	case ledger.Workspace:
-		id = workspaceID
+	case c.Stored():
+		id = classID(c)
 	default:
 		panic(fmt.Sprintf("reconcile: a graph of class %q, which this program does not know", c))
 	}
@@ -117,7 +123,7 @@ func newGraph(c ledger.Class) *Graph {
 		versions: map[string]Version{}, waiting: map[string]Version{}, children: map[string][]string{},
 		blocked: map[string][]string{}, byPath: map[string][]string{}, id: id,
 	}
-	if c == ledger.Workspace {
+	if c.Stored() {
 		g.fresh = map[string]bool{}
 	}
 	return g

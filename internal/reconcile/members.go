@@ -64,7 +64,7 @@ type formatMark struct {
 
 // markOf returns the format mark of a remote for class c.
 func markOf(c ledger.Class) formatMark {
-	if c == ledger.Workspace {
+	if c.Stored() {
 		return formatMark{Format: workspaceFormat, Class: c}
 	}
 	return formatMark{Format: remoteFormat}
@@ -106,7 +106,7 @@ func checkMark(data []byte, c ledger.Class) error {
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return fmt.Errorf("%w: its format mark does not read", ErrNotARemote)
 	}
-	known := (mark.Format == remoteFormat && mark.Class == ledger.Memory) || (mark.Format == workspaceFormat && mark.Class == ledger.Workspace)
+	known := (mark.Format == remoteFormat && mark.Class == ledger.Memory) || (mark.Format == workspaceFormat && mark.Class.Stored())
 	switch {
 	case !known && mark.Format > workspaceFormat:
 		return fmt.Errorf("reconcile: the remote is of format %d, and this program knows only %d and %d", mark.Format, remoteFormat, workspaceFormat)
@@ -121,12 +121,7 @@ func checkMark(data []byte, c ledger.Class) error {
 }
 
 // groupName names a class's group for a person.
-func groupName(c ledger.Class) string {
-	if c == ledger.Workspace {
-		return "workspace"
-	}
-	return "memory"
-}
+func groupName(c ledger.Class) string { return c.Group() }
 
 // CheckMade tells whether r is a remote Init finished for class c: its
 // format mark, and a genesis. Found by the second independent review: Init
@@ -155,7 +150,7 @@ func CheckMade(ctx context.Context, r remote.Remote, c ledger.Class) error {
 // recordLimit is the most bytes a record of class c read from a remote may
 // hold.
 func recordLimit(c ledger.Class) int64 {
-	if c == ledger.Workspace {
+	if c.Stored() {
 		return workspaceMaxRecord
 	}
 	return ledger.MaxRecord
@@ -166,7 +161,7 @@ func recordLimit(c ledger.Class) int64 {
 // machine joining does not read every change record in full. Found by the
 // independent review of the workspace's logs. Memory reads as it always did.
 func enrollmentLimit(c ledger.Class) int64 {
-	if c == ledger.Workspace {
+	if c.Stored() {
 		return maxGenesis
 	}
 	return ledger.MaxRecord
@@ -300,7 +295,7 @@ func open(m Machine) (*session, error) {
 		return nil, err
 	}
 	s := &session{m: m, lock: l, maxRecord: ledger.MaxRecord}
-	if m.Class == ledger.Workspace {
+	if m.Class.Stored() {
 		s.maxRecord, s.maxVersions = workspaceMaxStored, workspaceMaxVersions
 	}
 	if err := s.load(); err != nil {
@@ -311,10 +306,12 @@ func open(m Machine) (*session, error) {
 }
 
 func (s *session) load() error {
-	if s.m.Class == ledger.Workspace {
+	if s.m.Class.Stored() {
 		return s.loadStore()
 	}
 	if storeExists(s.m.State) {
+		// The workspace's is the only stored class yet; with another, the
+		// store's head names it (step 14c3).
 		return fmt.Errorf("reconcile: the state in %s is of the %s, not of the %s this operation was given", s.m.State, className(ledger.Workspace), className(s.m.Class))
 	}
 	st, err := loadState(s.m.State, s.m.Identity.Machine)
@@ -353,7 +350,7 @@ func (s *session) loadStore() error {
 		store.close()
 		return fmt.Errorf("reconcile: the epoch key in this machine's state does not open with its identity: %w", err)
 	}
-	g, err := store.graph()
+	g, err := store.graph(st.Class)
 	if err != nil {
 		store.close()
 		return err
@@ -415,7 +412,7 @@ func Init(ctx context.Context, m Machine) error {
 		}
 	}
 	object, err := m.Remote.Get(ctx, genesisName, ledger.MaxRecord)
-	if err == nil && m.Class == ledger.Workspace {
+	if err == nil && m.Class.Stored() {
 		// Found by the independent review of step 8a: a genesis this
 		// machine signed is not this init's for that alone; another
 		// group's, served here, would make this group with that one's key.
@@ -432,7 +429,7 @@ func Init(ctx context.Context, m Machine) error {
 	}
 
 	st := &state{Format: stateFormat, Machine: me, Epoch: 1, Members: map[string]memberKeys{me: keysOf(m.Identity)},
-		Logs: map[string]position{}, Local: map[string]string{}, Class: m.Class, Settling: m.Class == ledger.Workspace}
+		Logs: map[string]position{}, Local: map[string]string{}, Class: m.Class, Settling: m.Class.Stored()}
 	switch {
 	case err == nil:
 		// A genesis this machine published before it stopped.
@@ -452,7 +449,7 @@ func Init(ctx context.Context, m Machine) error {
 			return err
 		}
 		e := enrollment{Member: keysOf(m.Identity), Wrap: wrap, Members: st.Members}
-		if m.Class == ledger.Workspace {
+		if m.Class.Stored() {
 			e.Group = groupDigest(key)
 		}
 		body, err := json.Marshal(e)
@@ -463,7 +460,7 @@ func Init(ctx context.Context, m Machine) error {
 		if err != nil {
 			return err
 		}
-		if m.Class == ledger.Workspace {
+		if m.Class.Stored() {
 			if err := atomicfile.Replace(filepath.Join(m.State, keptGenesis), object); err != nil {
 				return err
 			}
@@ -491,7 +488,7 @@ const keptGenesis = "genesis"
 // saveNew saves the state of a machine that just made or joined a remote:
 // a workspace machine's as a store.
 func saveNew(m Machine, st *state) error {
-	if m.Class == ledger.Workspace {
+	if m.Class.Stored() {
 		return createStore(m.State, st)
 	}
 	return st.save(m.State)
@@ -685,7 +682,7 @@ func Enroll(ctx context.Context, m Machine, machine, fingerprint string) error {
 // taken and its wrap opened. A remote may hold forged enrollments beside the
 // real one; each is tried, and none can stand in for it.
 func Join(ctx context.Context, m Machine, enrollerFingerprint string) error {
-	if m.Class == ledger.Workspace {
+	if m.Class.Stored() {
 		return errors.New("reconcile: a workspace group is joined with its group code (JoinWorkspace)")
 	}
 	return join(ctx, m, enrollerFingerprint, "")
@@ -697,7 +694,7 @@ func Join(ctx context.Context, m Machine, enrollerFingerprint string) error {
 // the same machines may have enrolled it in another group of the class, as
 // a test bucket's (design, step 8, item 6).
 func JoinWorkspace(ctx context.Context, m Machine, enrollerFingerprint, group string) error {
-	if m.Class != ledger.Workspace {
+	if !m.Class.Stored() {
 		return fmt.Errorf("reconcile: JoinWorkspace joins a workspace group, not the %s's", className(m.Class))
 	}
 	if group == "" {
@@ -799,7 +796,7 @@ func (c candidate) check(ctx context.Context, m Machine, typed, group string) (*
 	if err != nil {
 		return nil, fmt.Errorf("reconcile: the enrollment's wrap does not open with this machine's identity: %w", err)
 	}
-	if m.Class == ledger.Workspace {
+	if m.Class.Stored() {
 		// The code is the key's, never the body's alone: a body may name
 		// any group.
 		if !sameFingerprint(groupCode(key), group) {
@@ -810,7 +807,7 @@ func (c candidate) check(ctx context.Context, m Machine, typed, group string) (*
 		}
 	}
 	return &state{Format: stateFormat, Machine: me, Epoch: c.record.Epoch, Wrap: c.body.Wrap, Members: c.body.Members,
-		Logs: map[string]position{}, Local: map[string]string{}, Class: m.Class, Settling: m.Class == ledger.Workspace}, nil
+		Logs: map[string]position{}, Local: map[string]string{}, Class: m.Class, Settling: m.Class.Stored()}, nil
 }
 
 // eachEnrollment calls try with each enroll record for machine on the remote

@@ -188,8 +188,8 @@ func (s *session) othersLeft() bool {
 // "workspace". Found by the independent review of step 8b: a workspace
 // machine was told to run memory's leave, which left memory's group.
 func verb(c ledger.Class, v string) string {
-	if c == ledger.Workspace {
-		return "workspace " + v
+	if c.Stored() {
+		return c.Group() + " " + v
 	}
 	return v
 }

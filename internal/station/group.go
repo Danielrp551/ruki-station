@@ -30,37 +30,63 @@ const (
 	workspaceGroup
 )
 
+// groupInfo is what a group is to this program (design, step 14c): every
+// group but memory's has a root and runs the workspace engine.
+type groupInfo struct {
+	// name names the group for a person.
+	name string
+	// dir is the group's folder under the program's.
+	dir string
+	// class is the class of files the group is for.
+	class ledger.Class
+	// prefix is what a person types before a verb of the group.
+	prefix string
+	// rooted tells a group with a root.
+	rooted bool
+}
+
+// groups are the groups this program knows, by their number.
+var groups = [...]groupInfo{
+	memoryGroup:    {name: "memory", dir: "sync", class: ledger.Memory, prefix: "ruki-station "},
+	workspaceGroup: {name: "workspace", dir: "workspace", class: ledger.Workspace, prefix: "ruki-station workspace ", rooted: true},
+}
+
+func (s Station) info() groupInfo { return groups[s.group] }
+
 // Workspace returns this machine's station for its workspace group.
 func (s Station) Workspace() Station {
 	s.group = workspaceGroup
 	return s
 }
 
-// other returns this machine's station for its other group.
-func (s Station) other() Station {
-	if s.group == workspaceGroup {
-		s.group = memoryGroup
-	} else {
-		s.group = workspaceGroup
+// others returns this machine's stations for its other groups.
+func (s Station) others() []Station {
+	var out []Station
+	for g := range groups {
+		if group(g) != s.group {
+			o := s
+			o.group = group(g)
+			out = append(out, o)
+		}
 	}
-	return s
+	return out
+}
+
+// rooted returns the station of the group with a root that a command named
+// for one is about: the station's own group when it has a root, else the
+// workspace's, as every such command meant before there were two.
+func (s Station) rooted() Station {
+	if s.info().rooted {
+		return s
+	}
+	return s.Workspace()
 }
 
 // class is the class of files the group is for.
-func (s Station) class() ledger.Class {
-	if s.group == workspaceGroup {
-		return ledger.Workspace
-	}
-	return ledger.Memory
-}
+func (s Station) class() ledger.Class { return s.info().class }
 
 // groupName names the group for a person.
-func (s Station) groupName() string {
-	if s.group == workspaceGroup {
-		return "workspace"
-	}
-	return "memory"
-}
+func (s Station) groupName() string { return s.info().name }
 
 func (s Station) rootPath() string { return filepath.Join(s.syncDir(), "root.json") }
 
@@ -75,9 +101,10 @@ type rootRecord struct {
 // ErrNoRoot reports a workspace group whose root is not recorded.
 var ErrNoRoot = errors.New("station: this machine's workspace root is not recorded: run workspace request again, or workspace init on the machine that made the group, with the same remote and --root")
 
-// Root returns the workspace root this machine recorded.
+// Root returns the root this machine recorded for the group a command named
+// for a group with a root is about (rooted).
 func (s Station) Root() (string, error) {
-	return readRoot(s.Workspace().rootPath())
+	return readRoot(s.rooted().rootPath())
 }
 
 // readRoot reads the record of a workspace root at path.
