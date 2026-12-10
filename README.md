@@ -405,6 +405,37 @@ the group's state, so a later group there starts empty.
 `scripts\schedule-sync.ps1 -Group config` registers its task, `ruki-station
 config sync`, once that machine's first config preview is approved.
 
+```
+ruki-station config adopt [--machine-only | --profile <id>]
+ruki-station config promote <key>...
+ruki-station config resolve <file> <pointer> --show | --take <digest>|absent
+```
+
+`config adopt` writes what `config adopt --preview` proposes into the config
+root, each declaration in its normal form, for the next cycle to publish
+behind its preview: `profiles/<id>/` for each profile (`default` for
+`.claude`, `work` for `.claude-work`), the shared layer, the default profile's
+`CLAUDE.md` and `rules/` under `global/files/`, the skills to reinstall, and
+this machine's own keys and profiles under `machines/<machine>/`. The whole of
+it is written only on the machine that made the group, while the group has
+published no declaration but machines' own; another machine adds its own
+layers with `--machine-only` (naming the profiles it has, as it has them),
+and, once it has read the group in a cycle, a profile the group lacks with
+`--profile <id>`. Adoption takes back this machine's approval before it
+writes: no cycle runs here before a preview of what it wrote is approved. It
+refuses while anything is to settle (a forbidding rule left out for a secret,
+two folders of one id, a setting named `$ruki`, a carried file too large, a
+file or folder the config cycle's own scan would hold), and a file in the root
+unlike what it would write; run again after a stop, it writes what is missing.
+`config promote` moves keys that are one value in every profile into the
+shared layer, of two profiles or more, never one adoption would not offer (as
+`permissions` or `env`), judging every key before it moves any. `config
+status` lists each setting in conflict with the first eight hex of each
+value's digest; `config resolve --show` says the values, and `--take` one of
+them, or `absent` for none, a resolution every machine takes. `config adopt
+--preview --out` writes the same root into a new folder to read, never into
+this program's folder.
+
 ## Install
 
 With Go 1.26 or later:

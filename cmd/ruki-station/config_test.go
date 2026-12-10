@@ -10,6 +10,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Danielrp551/ruki-station/internal/decl"
+	"github.com/Danielrp551/ruki-station/internal/station"
 )
 
 // TestMain lets the test binary act as a fake claude for claudeVersion:
@@ -160,9 +163,25 @@ func TestConfigAdoptPreviews(t *testing.T) {
 	}
 	write(".claude/settings.json", `{"model": "opus", "language": "es", "env": {"A_TOKEN": "do-not-show"}}`)
 	write(".claude-x/settings.json", `{"language": "es", "permissions": {"deny": ["Bash(curl -H 'x-api-key: Ab3dEf9hIjKlMn' x)"]}}`)
+	// A carried file the config cycle would hold, which the preview says
+	// as adoption judges it (found by the independent review of step 14c4).
+	write(".claude-x/agents/.env", "A=1\n")
 	before := snapshot(t, m.home)
-	if _, errs, code := m.cli(t, "config", "adopt"); code != 2 || !strings.Contains(errs, "--preview changes nothing") {
-		t.Errorf("adopt without --preview: %d %s", code, errs)
+	if _, errs, code := m.cli(t, "config", "adopt"); code != 1 || !strings.Contains(errs, "not in a config group") {
+		t.Errorf("adopt outside a config group: %d %s", code, errs)
+	}
+	if _, errs, code := m.cli(t, "config", "adopt", "--json"); code != 2 || !strings.Contains(errs, "usage: ruki-station config adopt") {
+		t.Errorf("adopt --json, no preview: %d %s", code, errs)
+	}
+	for _, args := range [][]string{{"--profile", ""}, {"--preview", "--machine-only"}, {"--preview", "--profile", "x"}, {"--machine-only", "--profile", "x"}} {
+		if _, errs, code := m.cli(t, append([]string{"config", "adopt"}, args...)...); code != 2 || !strings.Contains(errs, "usage: ruki-station config adopt") {
+			t.Errorf("adopt %v: %d %s", args, code, errs)
+		}
+	}
+	for _, args := range [][]string{{"f.json", "/p"}, {"f.json", "/p", "--show", "--take", "abcd"}} {
+		if _, errs, code := m.cli(t, append([]string{"config", "resolve"}, args...)...); code != 2 || !strings.Contains(errs, "usage: ruki-station config resolve") {
+			t.Errorf("resolve %v: %d %s", args, code, errs)
+		}
 	}
 	out, errs, code := m.cli(t, "config", "adopt", "--preview")
 	if code != 0 {
@@ -170,8 +189,9 @@ func TestConfigAdoptPreviews(t *testing.T) {
 	}
 	for _, want := range []string{"Declarations proposed from this machine's 2 Claude Code profiles; nothing is changed.",
 		"keys you could promote to it, one value in every profile:\n  language", "kept by each machine: 1 (model)",
-		"secret taken out: settings.json env A_TOKEN, set by its launcher as A_TOKEN", `.claude-x, its launcher "claude-x"`,
-		"To settle before these declarations can be published:\n  .claude-x: settings.json permissions.deny"} {
+		"secret taken out: settings.json env A_TOKEN, set by its launcher as A_TOKEN", `.claude-x, its launcher "claude-x", declared as profiles/x`,
+		"To settle before these declarations can be published:\n  .claude-x: settings.json permissions.deny",
+		"profiles/x/files/agents/.env: the config cycle would hold it"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("adopt --preview lacks %q:\n%s", want, out)
 		}
@@ -189,9 +209,13 @@ func TestConfigAdoptPreviews(t *testing.T) {
 	if _, errs, code := m.cli(t, "config", "adopt", "--preview", "--out", proposal); code != 0 {
 		t.Fatalf("--out: %d %s", code, errs)
 	}
-	data, err := os.ReadFile(filepath.Join(proposal, "profiles", ".claude", "secrets.json"))
+	data, err := os.ReadFile(filepath.Join(proposal, "profiles", "default", "launch-env.json"))
 	if err != nil || !strings.Contains(string(data), "A_TOKEN") || strings.Contains(string(data), "do-not-show") {
-		t.Errorf("secrets.json: %s, %v", data, err)
+		t.Errorf("launch-env.json: %s, %v", data, err)
+	}
+	if _, errs, code := m.cli(t, "config", "adopt", "--preview", "--out", filepath.Join(m.ruki, "config", "root")); code != 2 ||
+		!strings.Contains(errs, "this program's") {
+		t.Errorf("--out into the config root: %d %s", code, errs)
 	}
 	out, _, code = m.cli(t, "config", "adopt", "--preview", "--json")
 	var d struct {
@@ -201,5 +225,17 @@ func TestConfigAdoptPreviews(t *testing.T) {
 	}
 	if code != 0 || json.Unmarshal([]byte(out), &d) != nil || len(d.Profiles) != 2 || strings.Contains(out, "do-not-show") {
 		t.Errorf("adopt --preview --json: %d\n%s", code, out)
+	}
+}
+
+// Each setting in conflict is said with its values' digests, a value that
+// is none said so (found by the mutations of step 14c4).
+func TestKeyConflictsAreSaid(t *testing.T) {
+	var b strings.Builder
+	printKeyConflicts(&b, []station.KeyConflict{{File: "shared/settings.json", Conflict: decl.Conflict{Pointer: "/model",
+		Values: []decl.Value{{JSON: `"opus"`, Digest: "aaaa1111"}, {Absent: true, Digest: "bbbb2222"}}}}})
+	if got := b.String(); !strings.Contains(got, "Settings in conflict, applied nowhere until resolved (1)") ||
+		!strings.Contains(got, "  shared/settings.json /model: aaaa1111, bbbb2222 (no value)\n") {
+		t.Errorf("said:\n%s", got)
 	}
 }

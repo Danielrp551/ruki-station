@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -17,12 +18,16 @@ import (
 	"time"
 
 	"github.com/Danielrp551/ruki-station/internal/aiconfig"
+	"github.com/Danielrp551/ruki-station/internal/station"
 )
 
 const configUsage = `
 The AI tools' configuration (milestone 4):
   ruki-station config inspect [--json]
   ruki-station config adopt --preview [--json] [--out <new folder>]
+  ruki-station config adopt [--machine-only | --profile <id>]
+  ruki-station config promote <key>...
+  ruki-station config resolve <file> <pointer> --show | --take <digest>|absent
 
 The config group keeps the declarations of that configuration the same on
 every machine, in a group of its own beside memory's and the workspace's,
@@ -46,9 +51,12 @@ The settings files of the root (each profile's and machine's settings.json
 and local.json, the shared layer, profile.json, mcp.json and the skills'
 lists) are declarations: two machines' changes to one merge setting by
 setting, and a setting changed both ways is kept in the file as a conflict,
-with every value, applied nowhere until a person resolves it; each cycle and
-config status say which files hold one. A declaration edited by hand goes as
-the group writes them: an edit of a setting in conflict is its resolution.
+with every value, applied nowhere until a person resolves it; each cycle
+says which files hold one, and config status each setting, with its values'
+digests. config resolve --show says the values, and --take one of them, or
+none: the next cycle publishes the choice, which every machine takes. A
+declaration edited by hand goes as the group writes them: an edit of a
+setting in conflict is its resolution.
 One that does not read as a declaration is held, said, until mended. Files
 carried as files, under files/, travel as they are. leave moves the root
 aside with the group's state. The workspace's help says the rest: approval,
@@ -66,7 +74,18 @@ keeps for itself (model, effort, theme...), its MCP servers, its files; the
 home folder written as Z:\RUKI-HOME in each spelling it had; secrets taken
 out and named, never shown; the shared layer empty, with the keys that could
 be promoted to it; the skills to reinstall or carry. It changes nothing;
---out writes the proposal into a new folder, to read.
+--out writes the proposal into a new folder, to read: the config root as
+adoption would write it, and beside it, under proposal/, what is not
+published.
+
+config adopt, with no --preview, writes those declarations into the config
+root, for the next cycle to publish behind its preview: the whole of them
+only on the machine that made the group, before anything is published there
+or a preview approved; then --profile <id> adds one profile the group does
+not declare, and --machine-only this machine's own layers. It refuses while
+anything is to settle, and a file in the root that is not what it would
+write. config promote moves keys that are one value in every profile into
+the shared layer.
 `
 
 // configLaunchers are the folders whose scripts may start Claude Code
@@ -85,6 +104,10 @@ func configRun(args []string, stdout, stderr io.Writer) int {
 			return configInspect(args[1:], stdout, stderr)
 		case "adopt":
 			return configAdopt(args[1:], stdout, stderr)
+		case "promote":
+			return configPromote(args[1:], stdout, stderr)
+		case "resolve":
+			return configResolve(args[1:], stdout, stderr)
 		}
 		if code, ok := rootedRun(configCmd, args, stdout, stderr); ok {
 			return code
@@ -94,30 +117,44 @@ func configRun(args []string, stdout, stderr io.Writer) int {
 	return 2
 }
 
-// configAdopt shows the declarations milestone 4 would take from this
-// machine's profiles; publishing them is a later step (design, 14c), so
-// only --preview is taken.
+const adoptUsage = "usage: ruki-station config adopt --preview [--json] [--out <new folder>]\n" +
+	"       ruki-station config adopt [--machine-only | --profile <id>]\n"
+
+// configAdopt shows the declarations milestone 4 takes from this machine's
+// profiles (--preview), or writes them into the config root, for the next
+// cycle to publish behind its preview (design 28, "Publishing adoption").
 func configAdopt(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("config adopt", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	preview := fs.Bool("preview", false, "show the proposal, changing nothing")
 	asJSON := fs.Bool("json", false, "say it as JSON")
 	out := fs.String("out", "", "write the proposal into this new folder, to read")
-	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || !*preview {
-		fmt.Fprint(stderr, "usage: ruki-station config adopt --preview [--json] [--out <new folder>]\n(adopting for good comes in a later step; --preview changes nothing)\n")
+	machineOnly := fs.Bool("machine-only", false, "write this machine's layers alone, into a root that holds the others'")
+	profile := fs.String("profile", "", "write one profile the config group does not declare, by its id")
+	err := fs.Parse(args)
+	named := false
+	fs.Visit(func(f *flag.Flag) { named = named || f.Name == "profile" })
+	if err != nil || fs.NArg() != 0 || (*preview && (*machineOnly || *profile != "")) ||
+		(!*preview && (*asJSON || *out != "")) || (*machineOnly && *profile != "") || (named && *profile == "") {
+		fmt.Fprint(stderr, adoptUsage)
 		return 2
 	}
-	home, err := os.UserHomeDir()
+	st, err := newStation()
 	if err != nil {
 		return fail(stderr, err)
 	}
+	if !*preview {
+		return configPublish(st, station.AdoptOptions{MachineOnly: *machineOnly, Profile: *profile}, stdout, stderr)
+	}
+	home := st.UserHome
 	if *out != "" {
 		abs, err := filepath.Abs(*out)
 		if err != nil {
 			return fail(stderr, err)
 		}
-		// Never into a folder Claude Code reads, however the path reaches it.
-		if err := aiconfig.Guarded(home, abs); err != nil {
+		// Never into a folder Claude Code reads, nor this program's (where
+		// the config root is), however the path reaches it.
+		if err := aiconfig.Guarded(home, abs, st.Home); err != nil {
 			fmt.Fprintf(stderr, "ruki-station: %v; name a local folder of its own\n", err)
 			return 2
 		}
@@ -127,8 +164,14 @@ func configAdopt(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
+	// The layout's own judgement too, as adoption makes it: profile ids,
+	// and what the config cycle would hold (found by the independent review
+	// of step 14c4: the preview said less than what blocks).
+	if _, err := aiconfig.Layout(&d, home, "this-machine", false, ""); err != nil {
+		return fail(stderr, err)
+	}
 	if *out != "" {
-		if err := aiconfig.WriteTree(d, *out); err != nil {
+		if err := aiconfig.WriteTree(d, home, "this-machine", *out); err != nil {
 			return fail(stderr, err)
 		}
 	}
@@ -160,7 +203,11 @@ func sayAdopt(w io.Writer, d aiconfig.Declarations, out string) {
 		if p.Default {
 			name += " (the default)"
 		}
-		fmt.Fprintf(w, "\n%s, its launcher %q:\n", name, p.Launcher)
+		id := aiconfig.ProfileID(p.Folder)
+		if id == "" {
+			id = "none"
+		}
+		fmt.Fprintf(w, "\n%s, its launcher %q, declared as profiles/%s:\n", name, p.Launcher, id)
 		fmt.Fprintf(w, "  its own settings: %s\n", keysSaid(p.Settings))
 		fmt.Fprintf(w, "  kept by each machine: %s\n", keysSaid(p.Machine))
 		if len(p.Local)+len(p.LocalMachine) > 0 {
@@ -433,4 +480,112 @@ func spellings(m map[string]int) string {
 		parts = append(parts, fmt.Sprintf("%s %d", k, m[k]))
 	}
 	return strings.Join(parts, ", ")
+}
+
+// configPublish writes the adoption o names into the config root.
+func configPublish(st station.Station, o station.AdoptOptions, stdout, stderr io.Writer) int {
+	st.Waiting = waitingSaid(configCmd, stdout)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	r, err := st.AdoptConfig(ctx, o)
+	if errors.Is(err, station.ErrBlocking) {
+		fmt.Fprintf(stderr, "ruki-station: %v\nNothing was written. Settle each, then adopt again; config adopt --preview says all.\n", err)
+		return 1
+	}
+	if err != nil {
+		return workspaceFail(configCmd, stderr, err)
+	}
+	root, _ := st.Config().Root()
+	what := fmt.Sprintf("this machine's %d Claude Code profiles", len(r.Declarations.Profiles))
+	switch {
+	case o.Profile != "":
+		what = "the profile " + o.Profile
+	case o.MachineOnly:
+		what = "this machine's own layers"
+	}
+	fmt.Fprintf(stdout, "Adopted %s into %s: %d files written", what, root, len(r.Wrote))
+	if len(r.Same) > 0 {
+		fmt.Fprintf(stdout, ", %d there already as adoption writes them", len(r.Same))
+	}
+	fmt.Fprintln(stdout, ".")
+	// Every warning is said: one may name a file carried that holds what
+	// looks like a secret (found by the independent review of step 14c4).
+	for _, w := range r.Declarations.Warnings {
+		fmt.Fprintf(stdout, "  warning: %s\n", w)
+	}
+	if len(r.Wrote) == 0 {
+		fmt.Fprintln(stdout, "Nothing was to write: the config root holds it already.")
+		return 0
+	}
+	if r.Unapproved {
+		fmt.Fprintln(stdout, "This machine's approval was taken back: no cycle runs here, the scheduled task's neither, before a preview of what adoption wrote is approved.")
+	}
+	fmt.Fprintln(stdout, "Nothing is sent yet: see what the next config cycle would send, and approve it:\n  ruki-station config preview\n  ruki-station config sync --approve <code>")
+	return 0
+}
+
+// configPromote moves keys into the shared layer (design 28, R5).
+func configPromote(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		fmt.Fprint(stderr, "usage: ruki-station config promote <key>...\n")
+		return 2
+	}
+	st, err := newStation()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	st.Waiting = waitingSaid(configCmd, stdout)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	if err := st.PromoteConfig(ctx, args); err != nil {
+		return workspaceFail(configCmd, stderr, err)
+	}
+	fmt.Fprintf(stdout, "Promoted to the shared layer, taken out of every profile's: %s. The next config cycle publishes it.\n", strings.Join(args, ", "))
+	return 0
+}
+
+// configResolve shows, or settles, a setting in conflict (design 28, R12).
+func configResolve(args []string, stdout, stderr io.Writer) int {
+	const usage = "usage: ruki-station config resolve <file> <pointer> --show\n       ruki-station config resolve <file> <pointer> --take <digest>|absent\n"
+	if len(args) < 2 || strings.HasPrefix(args[0], "-") || strings.HasPrefix(args[1], "-") {
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	file, ptr := filepath.ToSlash(args[0]), args[1]
+	fs := flag.NewFlagSet("config resolve", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	show := fs.Bool("show", false, "say the competing values")
+	take := fs.String("take", "", "the digest of the value to take, or absent for none")
+	if err := fs.Parse(args[2:]); err != nil || fs.NArg() != 0 || *show == (*take != "") {
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	st, err := newStation()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	if *show {
+		values, err := st.ConflictValues(file, ptr)
+		if err != nil {
+			return workspaceFail(configCmd, stderr, err)
+		}
+		fmt.Fprintf(stdout, "%s %s, in conflict between %d values:\n", file, ptr, len(values))
+		for _, v := range values {
+			if v.Absent {
+				fmt.Fprintf(stdout, "  %s  (no value)\n", v.Digest)
+			} else {
+				fmt.Fprintf(stdout, "  %s  %s\n", v.Digest, v.JSON)
+			}
+		}
+		fmt.Fprintf(stdout, "Take one: ruki-station config resolve %s %s --take <digest>, or --take absent for none.\n", file, ptr)
+		return 0
+	}
+	st.Waiting = waitingSaid(configCmd, stdout)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	if err := st.ResolveConfig(ctx, file, ptr, *take); err != nil {
+		return workspaceFail(configCmd, stderr, err)
+	}
+	fmt.Fprintf(stdout, "%s %s is resolved here. The next config cycle publishes it, and every machine takes it.\n", file, ptr)
+	return 0
 }

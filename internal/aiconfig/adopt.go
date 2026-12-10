@@ -969,7 +969,12 @@ func cleanRemote(remote string) (string, bool) {
 // shared layer; the global files; the skills. Secrets' values are never in d.
 // The files are written into a new folder beside dir, which then takes its
 // place, so a failure leaves dir as it was.
-func WriteTree(d Declarations, dir string) (err error) {
+//
+// It writes the config root's layout of d (Layout), as adoption would
+// publish it, with this machine's layers under machines/<machine>/, and
+// beside it, under proposal/, what is not published: the candidates for the
+// shared layer, the warnings, what blocks, and the skills made by hand.
+func WriteTree(d Declarations, home, machine, dir string) (err error) {
 	// A trailing separator would put the new folder inside dir.
 	dir = filepath.Clean(dir)
 	// A link would be replaced by the folder written: refused.
@@ -1006,35 +1011,37 @@ func WriteTree(d Declarations, dir string) (err error) {
 		}
 		return os.WriteFile(path, b.Bytes(), 0o600)
 	}
+	layout, err := Layout(&d, home, machine, false, "")
+	if err != nil {
+		return err
+	}
+	// Judged by Layout before, as the preview is, it says each once.
+	var seen []string
+	for _, b := range d.Blocking {
+		if !slices.Contains(seen, b) {
+			seen = append(seen, b)
+		}
+	}
+	d.Blocking = seen
+	for rel, data := range layout {
+		path := filepath.Join(tmp, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			return err
+		}
+	}
 	type entry struct {
 		rel string
 		v   any
 	}
-	writes := []entry{
-		{"shared/settings.json", d.Shared},
-		{"shared/candidates.json", nonNil(d.Candidates)},
-		{"global/files.json", nonNil(d.Global)},
-		{"skills/locked.json", d.Skills.Locked},
-		{"skills/clones.json", d.Skills.Clones},
-		{"skills/hand-made.json", nonNil(d.Skills.HandMade)},
-		{"warnings.json", nonNil(d.Warnings)},
-		{"blocking.json", nonNil(d.Blocking)},
-	}
-	for _, p := range d.Profiles {
-		base := "profiles/" + p.Name + "/"
-		writes = append(writes,
-			entry{base + "profile.json", map[string]any{"folder": p.Folder, "default": p.Default, "shared": nonNil(p.Shared),
-				"notShared": nonNil(p.NotShared), "links": p.Links, "launcher": p.Launcher}},
-			entry{base + "settings.json", p.Settings},
-			entry{base + "machine.json", p.Machine},
-			entry{base + "local.json", p.Local},
-			entry{base + "local-machine.json", p.LocalMachine},
-			entry{base + "mcp.json", p.MCP},
-			entry{base + "secrets.json", nonNil(p.Secrets)},
-			entry{base + "files.json", nonNil(p.Files)},
-		)
-	}
-	for _, w := range writes {
+	for _, w := range []entry{
+		{"proposal/candidates.json", nonNil(d.Candidates)},
+		{"proposal/warnings.json", nonNil(d.Warnings)},
+		{"proposal/blocking.json", nonNil(d.Blocking)},
+		{"proposal/skills-hand-made.json", nonNil(d.Skills.HandMade)},
+	} {
 		if err := put(w.rel, w.v); err != nil {
 			return err
 		}
@@ -1091,7 +1098,10 @@ func notShared(found []claudestate.Profile, decls []ProfileDecl) {
 // or device path, which resolves to no local folder to compare. Paths are
 // compared as the file system resolves them, through links, junctions and
 // short names.
-func Guarded(home, dir string) error {
+//
+// also are other folders refused the same way, as this program's own, whose
+// config root a proposal must never be written into (design 28, R7).
+func Guarded(home, dir string, also ...string) error {
 	real := resolve(dir)
 	for _, p := range []string{dir, real} {
 		if strings.HasPrefix(p, `\\`) || strings.HasPrefix(p, "//") {
@@ -1119,6 +1129,11 @@ func Guarded(home, dir string) error {
 		}
 	}
 	guarded = append(guarded, filepath.Join(home, ".agents"))
+	for _, a := range also {
+		if within(real, resolve(a)) || within(resolve(a), real) {
+			return fmt.Errorf("%s and %s, this program's, hold one another", dir, a)
+		}
+	}
 	for _, g := range guarded {
 		// A guarded folder not made yet is guarded where it would be.
 		if within(real, resolve(g)) {

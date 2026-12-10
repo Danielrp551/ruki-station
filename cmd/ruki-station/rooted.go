@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"io"
 	"strings"
 
@@ -77,5 +78,26 @@ func sayOtherGroups(w io.Writer, st station.Station, g *rootedCmd) {
 		if g == nil || o.name != g.name {
 			sayRootedGroup(o, w, st)
 		}
+	}
+}
+
+// printKeyConflicts lists the config root's settings in conflict, each by
+// its file and pointer, with its values' digests (design 28, R12): every
+// one is a person's to resolve, so none is left out.
+func printKeyConflicts(w io.Writer, ks []station.KeyConflict) {
+	if len(ks) == 0 {
+		return
+	}
+	fmt.Fprintf(w, "Settings in conflict, applied nowhere until resolved (%d); see the values with ruki-station config resolve <file> <pointer> --show, take one with --take <digest>, or none with --take absent:\n", len(ks))
+	for _, k := range ks {
+		var vs []string
+		for _, v := range k.Values {
+			if v.Absent {
+				vs = append(vs, v.Digest+" (no value)")
+			} else {
+				vs = append(vs, v.Digest)
+			}
+		}
+		fmt.Fprintf(w, "  %s %s: %s\n", k.File, k.Pointer, strings.Join(vs, ", "))
 	}
 }

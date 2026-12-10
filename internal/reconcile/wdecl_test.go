@@ -422,3 +422,18 @@ func TestAVersionNoDeclarationMergesWhole(t *testing.T) {
 		t.Errorf("two declarations: %+v", m)
 	}
 }
+
+// Published names the paths the group keeps as files, not one it deleted.
+func TestPublishedLeavesDeletionsOut(t *testing.T) {
+	t.Parallel()
+	laptop, _ := configStations(t)
+	laptop.putDecl(t, workSettings, `{"model":"opus"}`)
+	laptop.putDecl(t, "shared/settings.json", `{"language":"es"}`)
+	laptop.cycle(t)
+	laptop.remove(t, workSettings)
+	laptop.cycle(t)
+	got, err := Published(laptop.Identity, laptop.State)
+	if err != nil || !slices.Equal(got, []string{"shared/settings.json"}) {
+		t.Errorf("published %v, %v", got, err)
+	}
+}

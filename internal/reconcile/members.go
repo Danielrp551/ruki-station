@@ -850,3 +850,19 @@ func (s *session) workspaceRelease() string {
 	}
 	return s.release
 }
+
+// Founded tells whether this machine made m's group: its log's first record
+// on the remote is its own genesis (design 28, R4: adoption is published
+// only from the machine that made the config group). A remote that holds no
+// such record says no; one that does not answer, an error.
+func Founded(ctx context.Context, m Machine) (bool, error) {
+	object, err := m.Remote.Get(ctx, ledger.Name(m.Identity.Machine, 1), maxGenesis)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reconcile: whether this machine made the group cannot be told now: %w", err)
+	}
+	rec, err := ledger.Peek(object)
+	return err == nil && rec.Kind == ledger.Genesis && rec.Machine == m.Identity.Machine, nil
+}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -131,7 +132,7 @@ func TestTheConfigGroupThroughTheCommandLine(t *testing.T) {
 	out, _, code = pc.cli(t, "config", "status")
 	if code != 0 || !strings.Contains(out, "Root:        "+pc.configRoot()) || !strings.Contains(out, "\nMemory's group: none here") ||
 		!strings.Contains(out, "\nWorkspace group: none here") || strings.Contains(out, "\nConfig group:") ||
-		!strings.Contains(out, "Declarations holding settings in conflict, applied nowhere until resolved (1):\n  "+settings+" (1)\n") {
+		!regexp.MustCompile(`Settings in conflict, applied nowhere until resolved \(1\); .*\n  `+regexp.QuoteMeta(settings)+` /model: [0-9a-f]{8}, [0-9a-f]{8}\n`).MatchString(out) {
 		t.Errorf("config status:\n%s", out)
 	}
 	out, _, _ = laptop.cli(t, "status")
@@ -230,5 +231,104 @@ func TestALeaveSaysTheConfigGroupStillHasTheMachine(t *testing.T) {
 	}
 	if strings.Count(out, "cuts it from every group") != 1 {
 		t.Errorf("the access key's line, not once:\n%s", out)
+	}
+}
+
+// Adoption through the command line, as the design's proof for 14c4 asks:
+// the laptop adopts and publishes, the PC receives; both change one setting
+// apart; status lists it with its values' digests; the PC resolves it by a
+// digest, and the laptop takes the resolution.
+func TestAdoptionAndResolutionThroughTheCommandLine(t *testing.T) {
+	laptop, pc := newMachine(t), newMachine(t)
+	for _, m := range []machine{laptop, pc} {
+		if err := os.WriteFile(filepath.Join(m.home, ".claude", "settings.json"), []byte(`{"language": "es", "model": "opus"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remote := t.TempDir()
+	out, errs, code := laptop.cli(t, "config", "init", "--remote", remote)
+	if code != 0 {
+		t.Fatalf("config init: %d %s", code, errs)
+	}
+	laptopFP, group := field(t, out, `Fingerprint: (\S+)`), field(t, out, `Group code:  (\S+)`)
+	out, _, _ = pc.cli(t, "config", "request", "--remote", remote)
+	pcID, pcFP := field(t, out, `Machine:     (\S+)`), field(t, out, `Fingerprint: (\S+)`)
+	if _, errs, code := laptop.cli(t, "config", "enroll", pcID, "--fingerprint", pcFP); code != 0 {
+		t.Fatal(errs)
+	}
+	if _, errs, code := pc.cli(t, "config", "join", "--fingerprint", laptopFP, "--group", group); code != 0 {
+		t.Fatal(errs)
+	}
+	// What blocks an adoption is said, and nothing is written.
+	if err := os.MkdirAll(filepath.Join(laptop.home, ".claude-x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(laptop.home, ".claude-x", "settings.json"), []byte(`{"permissions": {"deny": ["Bash(curl -H 'x-api-key: Ab3dEf9hIjKlMn' x)"]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, errs, code := laptop.cli(t, "config", "adopt"); code != 1 || !strings.Contains(errs, "Nothing was written") || !strings.Contains(errs, "permissions.deny") {
+		t.Errorf("a blocked adoption: %d %s", code, errs)
+	}
+	if err := os.RemoveAll(filepath.Join(laptop.home, ".claude-x")); err != nil {
+		t.Fatal(err)
+	}
+	// Every warning is said.
+	if err := os.WriteFile(filepath.Join(laptop.home, ".claude", "CLAUDE.md"), []byte("@C:/elsewhere/notes.md\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, errs, code = laptop.cli(t, "config", "adopt")
+	if code != 0 || !strings.Contains(out, "Adopted this machine's 1 Claude Code profiles") || !strings.Contains(out, "ruki-station config preview") ||
+		!strings.Contains(out, "warning: .claude: CLAUDE.md imports") {
+		t.Fatalf("config adopt: %d %s\n%s", code, errs, out)
+	}
+	if _, errs, code := pc.cli(t, "config", "adopt"); code != 1 || !strings.Contains(errs, "made the config group") {
+		t.Errorf("the PC's whole adoption: %d %s", code, errs)
+	}
+	if _, errs, code := pc.cli(t, "config", "adopt", "--machine-only"); code != 0 {
+		t.Errorf("the PC's machine layers: %d %s", code, errs)
+	}
+	approveConfig(t, laptop)
+	approveConfig(t, pc)
+	settings := "profiles/default/settings.json"
+	l, _ := os.ReadFile(filepath.Join(laptop.configRoot(), filepath.FromSlash(settings)))
+	p, _ := os.ReadFile(filepath.Join(pc.configRoot(), filepath.FromSlash(settings)))
+	if len(l) == 0 || !bytes.Equal(l, p) {
+		t.Fatalf("the PC received:\n%s\nthe laptop has:\n%s", p, l)
+	}
+
+	laptop.putDecl(t, settings, strings.Replace(string(l), `"es"`, `"en"`, 1))
+	pc.putDecl(t, settings, strings.Replace(string(l), `"es"`, `"pt"`, 1))
+	for _, m := range []machine{laptop, pc, laptop} {
+		if _, errs, code := m.cli(t, "config", "sync"); code != 0 {
+			t.Fatalf("config sync: %d %s", code, errs)
+		}
+	}
+	out, _, _ = pc.cli(t, "config", "status")
+	d := regexp.MustCompile(`  ` + regexp.QuoteMeta(settings) + ` /language: ([0-9a-f]{8}), ([0-9a-f]{8})\n`).FindStringSubmatch(out)
+	if d == nil {
+		t.Fatalf("config status:\n%s", out)
+	}
+	out, errs, code = pc.cli(t, "config", "resolve", settings, "/language", "--show")
+	if code != 0 || !strings.Contains(out, `"en"`) || !strings.Contains(out, `"pt"`) {
+		t.Fatalf("resolve --show: %d %s\n%s", code, errs, out)
+	}
+	pt := regexp.MustCompile(`  ([0-9a-f]{8})  "pt"`).FindStringSubmatch(out)
+	if _, errs, code := pc.cli(t, "config", "resolve", settings, "/language", "--take", "zzzz"); code != 1 {
+		t.Errorf("a digest of no value: %d %s", code, errs)
+	}
+	if out, errs, code := pc.cli(t, "config", "resolve", settings, "/language", "--take", pt[1]); code != 0 || !strings.Contains(out, "is resolved here") {
+		t.Fatalf("resolve --take: %d %s\n%s", code, errs, out)
+	}
+	for _, m := range []machine{pc, laptop} {
+		if _, errs, code := m.cli(t, "config", "sync"); code != 0 {
+			t.Fatalf("config sync: %d %s", code, errs)
+		}
+	}
+	l, _ = os.ReadFile(filepath.Join(laptop.configRoot(), filepath.FromSlash(settings)))
+	if !strings.Contains(string(l), `"pt"`) || strings.Contains(string(l), "conflicts") {
+		t.Errorf("the laptop after the resolution:\n%s", l)
+	}
+	if out, _, _ := laptop.cli(t, "config", "status"); strings.Contains(out, "Settings in conflict") {
+		t.Errorf("still in conflict:\n%s", out)
 	}
 }

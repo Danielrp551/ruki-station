@@ -380,12 +380,7 @@ func workspaceStatus(g rootedCmd, args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	printUnresolved(stdout, s.Copies, s.Marked)
-	if len(s.KeyConflicts) > 0 {
-		fmt.Fprintf(stdout, "Declarations holding settings in conflict, applied nowhere until resolved (%d):\n", len(s.KeyConflicts))
-		for _, p := range s.KeyConflicts {
-			fmt.Fprintf(stdout, "  %s\n", p)
-		}
-	}
+	printKeyConflicts(stdout, s.KeyConflicts)
 	printNotSent(stdout, s.NotSent)
 	printRewriting(stdout, s.Rewriting)
 	if s.Unread > 0 {

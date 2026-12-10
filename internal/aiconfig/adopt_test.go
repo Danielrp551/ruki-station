@@ -235,16 +235,17 @@ func TestWriteTreeWritesANewFolderOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := filepath.Join(t.TempDir(), "proposal")
-	if err := WriteTree(d, out); err != nil {
+	if err := WriteTree(d, m.home, "this-machine", out); err != nil {
 		t.Fatal(err)
 	}
-	for _, rel := range []string{"shared/settings.json", "global/files.json", "skills/locked.json", "profiles/.claude/settings.json",
-		"profiles/.claude/machine.json", "profiles/.claude/secrets.json", "profiles/.claude-a/profile.json"} {
+	for _, rel := range []string{"shared/settings.json", "global/files/CLAUDE.md", "skills/locked.json", "profiles/default/settings.json",
+		"machines/this-machine/default/settings.json", "profiles/default/launch-env.json", "profiles/a/profile.json",
+		"proposal/candidates.json", "proposal/blocking.json"} {
 		if _, err := os.Stat(filepath.Join(out, filepath.FromSlash(rel))); err != nil {
 			t.Errorf("%s: %v", rel, err)
 		}
 	}
-	if err := WriteTree(d, out); err == nil {
+	if err := WriteTree(d, m.home, "this-machine", out); err == nil {
 		t.Error("a folder that is not empty was written into")
 	}
 	// An empty folder that exists, named with a trailing separator, is
@@ -254,13 +255,13 @@ func TestWriteTreeWritesANewFolderOnly(t *testing.T) {
 	if err := os.Mkdir(empty, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteTree(d, empty+string(filepath.Separator)); err != nil {
+	if err := WriteTree(d, m.home, "this-machine", empty+string(filepath.Separator)); err != nil {
 		t.Fatal(err)
 	}
 	if entries, err := os.ReadDir(parent); err != nil || len(entries) != 1 {
 		t.Errorf("beside the proposal: %v %v", entries, err)
 	}
-	if _, err := os.Stat(filepath.Join(empty, "warnings.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(empty, "proposal", "warnings.json")); err != nil {
 		t.Error(err)
 	}
 }
@@ -622,11 +623,20 @@ func TestGuarded(t *testing.T) {
 			t.Errorf("%s: %v", dir, err)
 		}
 	}
+	// This program's folder, and so the config root in it, is refused as
+	// Claude Code's are (design 28, R7); a folder holding it too.
+	ruki := filepath.Join(m.home, ".ruki-station")
+	for dir, want := range map[string]bool{filepath.Join(ruki, "config", "root"): true, m.home: true,
+		filepath.Join(m.home, "proposal"): false} {
+		if err := Guarded(m.home, dir, ruki); (err != nil) != want {
+			t.Errorf("with this program's folder, %s: %v", dir, err)
+		}
+	}
 	empty := m.dir("empty")
 	if err := link.Dir(filepath.Join(outside, "to-empty"), empty); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteTree(Declarations{}, filepath.Join(outside, "to-empty")); err == nil {
+	if err := WriteTree(Declarations{}, m.home, "this-machine", filepath.Join(outside, "to-empty")); err == nil {
 		t.Error("a link was written into")
 	}
 }

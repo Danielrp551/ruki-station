@@ -8,6 +8,17 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- `config adopt` writes the declarations into the config root, in normal
+  form, and takes back this machine's approval, so that a preview of them is
+  approved before any cycle sends them: the whole of them only on the
+  machine that made the group, while the group has published none;
+  `--machine-only`, and `--profile <id>` for a profile the group lacks once
+  this machine has read it. What the config cycle would hold, by name,
+  folder or content, blocks it, and the preview says so. `config promote
+  <key>...` moves keys one value in every profile into the shared layer.
+  `config status` lists each setting in conflict with its values' digests,
+  and `config resolve <file> <pointer> --show | --take <digest>|absent`
+  settles one. `config adopt --preview --out` writes the same layout.
 - The config group, a third group beside memory's and the workspace's
   (class `c1`, its formats pinned by tests from its first commit): `config
   init, request, enroll, join, preview, sync, status, mark, leave, versions,

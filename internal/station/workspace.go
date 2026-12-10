@@ -186,10 +186,10 @@ type WorkspaceStatus struct {
 	// read.
 	UnderWay bool
 	Began    time.Time
-	// KeyConflicts are, for the config group, the declarations under its
-	// root holding settings in conflict, with how many, read from the
-	// root's files (design 28, R9).
-	KeyConflicts []string
+	// KeyConflicts are, for the config group, the settings in conflict in
+	// the declarations under its root, read from the root's files (design
+	// 28, R9, R12).
+	KeyConflicts []KeyConflict
 }
 
 // WorkspaceStatus returns what this machine knows of its workspace group,
@@ -286,13 +286,20 @@ func (s Station) Lists(machine string) (bool, error) {
 // kilobytes.
 const maxDeclaration = 16 << 20
 
-// keyConflicts names the declarations under root holding settings in
-// conflict, with how many, as a config cycle's report does: from the files,
-// never the store, so that a status of an older program reads the same
-// store (design 28, "Conflicts, status and resolve"). A file that does not
-// read is left to the cycle, which holds it and says why.
-func keyConflicts(root string) []string {
-	var out []string
+// KeyConflict is a setting in conflict in the declaration File, below the
+// config root.
+type KeyConflict struct {
+	File string
+	decl.Conflict
+}
+
+// keyConflicts lists the settings in conflict in the declarations under
+// root: from the files, never the store, so that a status of an older
+// program reads the same store (design 28, "Conflicts, status and
+// resolve"). A file that does not read is left to the cycle, which holds it
+// and says why.
+func keyConflicts(root string) []KeyConflict {
+	var out []KeyConflict
 	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return nil //nolint:nilerr // a folder that does not read is the cycle's to say
@@ -305,8 +312,10 @@ func keyConflicts(root string) []string {
 		if err != nil {
 			return nil //nolint:nilerr // the cycle says it
 		}
-		if cs, err := decl.Conflicts(filepath.ToSlash(rel), data); err == nil && len(cs) > 0 {
-			out = append(out, fmt.Sprintf("%s (%d)", filepath.ToSlash(rel), len(cs)))
+		if cs, err := decl.Conflicts(filepath.ToSlash(rel), data); err == nil {
+			for _, c := range cs {
+				out = append(out, KeyConflict{File: filepath.ToSlash(rel), Conflict: c})
+			}
 		}
 		return nil
 	})
