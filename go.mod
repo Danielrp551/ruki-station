@@ -2,7 +2,7 @@ module github.com/Danielrp551/ruki-station
 
 go 1.26.0
 
-toolchain go1.26.11
+toolchain go1.26.12
 
 require (
 	filippo.io/age v1.4.0

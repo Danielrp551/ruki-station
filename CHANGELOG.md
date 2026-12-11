@@ -224,6 +224,12 @@ All notable changes to this project are recorded here. The format follows
 - Only Claude Code counts as a running session: another program that
   registers in its sessions folder does not hold a move or a bridge.
 
+### Security
+
+- Built with Go 1.26.12, which fixes GO-2026-7049, GO-2026-7051 and
+  GO-2026-7052 in `net/http`: the client of a bucket and the served remote
+  reach all three.
+
 ### Fixed
 
 - A bucket that refuses the access key (a secret that is not the key's, a
