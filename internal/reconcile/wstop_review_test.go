@@ -54,8 +54,8 @@ func TestACutPublishAfterAWholeFirstScanKeepsAFileMadeAgain(t *testing.T) {
 	}
 	stop := filepath.Join(t.TempDir(), "stop")
 	slow := pc
-	slow.Remote = &stopAtPut{Folder: f, n: 1, file: stop, t: t}
-	p := slow.policy()
+	var p WorkspacePolicy
+	slow.Remote, p = stopWatched(t, f, 1, stop, slow.policy())
 	p.StopFile, p.stopPoll, p.versions = stop, 5*time.Millisecond, 2
 	r, err := WorkspaceCycle(ctx, slow.Machine, p)
 	if err != nil || !r.Cut || r.Published == 0 || r.Published >= files+1 {
@@ -243,8 +243,8 @@ func TestMergesPublishedBeforeAStopAreReported(t *testing.T) {
 	}
 	stop := filepath.Join(t.TempDir(), "stop")
 	slow := pc
-	slow.Remote = &stopAtPut{Folder: f, n: 3, file: stop, t: t} // the PC's two edits, then the first merge
-	p := slow.policy()
+	var p WorkspacePolicy
+	slow.Remote, p = stopWatched(t, f, 3, stop, slow.policy()) // the PC's two edits, then the first merge
 	p.StopFile, p.stopPoll, p.versions = stop, 5*time.Millisecond, 1
 	r, err := WorkspaceCycle(ctx, slow.Machine, p)
 	if err != nil {

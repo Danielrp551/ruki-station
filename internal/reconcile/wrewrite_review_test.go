@@ -48,8 +48,9 @@ func stoppedRewriteCycle(t *testing.T, w wstation, wait time.Duration, at string
 // settles: it goes nowhere for as long as the clock was ahead (a year here),
 // though the wait passes again and again by this clock; the entry is never
 // forgotten meanwhile. The sender's day budget drops a time ahead of the
-// clock (wsend.go, sendCaps). What should happen: a time ahead of this clock
-// is no time to count from; the file goes once the wait has passed by it.
+// clock (wsend.go, sendCaps). What should happen: a time far ahead of this
+// clock (the wait or more) is no time to count from; the file goes once the
+// wait has passed by it.
 func TestAClockSetBackDoesNotHoldARewrittenFile(t *testing.T) {
 	t.Parallel()
 	laptop, _ := workspaceStations(t)
@@ -88,6 +89,43 @@ func TestAClockSetBackDoesNotHoldARewrittenFile(t *testing.T) {
 		}
 	}
 	t.Errorf("a program's file rewritten every cycle has waited 4 cycles, each past the wait of %v by this clock, for a last version a year ahead of it", wait)
+}
+
+// Defect (found as a test that failed now and then under load in WSL, whose
+// clock is set to the host's from time to time): any time ahead of the clock
+// was none, so a clock stepped back a moment between two cycles let go a file
+// that should have waited (waitRewrites, gone). What should happen: a time
+// less than the wait ahead of the clock is waited out.
+func TestAClockSteppedBackAMomentStillHoldsARewrittenFile(t *testing.T) {
+	t.Parallel()
+	laptop, _ := workspaceStations(t)
+	const wait = time.Hour
+	for i := range 2 {
+		laptop.put(t, "state.json", strings.Repeat("m", i+1))
+		if r := rewriteCycle(t, laptop, wait); r.Published != 1 {
+			t.Fatalf("change %d: %+v", i+1, r)
+		}
+	}
+	// The clock stepped back two seconds since the last version went.
+	s, err := open(laptop.Machine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := maps.Clone(s.store.rewrites)
+	e := m["state.json"]
+	e.At = time.Now().Add(2 * time.Second).UnixNano()
+	m["state.json"] = e
+	if err := s.store.keepRewrites(m); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.commit(); err != nil {
+		t.Fatal(err)
+	}
+	s.close()
+	laptop.put(t, "state.json", "mmm")
+	if r := rewriteCycle(t, laptop, wait); r.Published != 0 || !slices.Equal(r.Rewriting, []string{"state.json"}) {
+		t.Errorf("rewritten in a third cycle in a row, its last version two seconds ahead of the clock: published %d, waiting %v", r.Published, r.Rewriting)
+	}
 }
 
 // Defect: a deletion published here, or a removal written here, is not the
@@ -229,17 +267,18 @@ func TestAStopAfterPublishingKeepsTheVersionsTime(t *testing.T) {
 		laptop.put(t, "state.json", strings.Repeat("x", i+1))
 		rewriteCycle(t, laptop, wait)
 	}
-	// Its last version an hour old, past the wait: aged in the store rather
+	// Its last version two hours old, past the wait: aged in the store rather
 	// than slept through, so a loaded machine's slow cycles do not pass the
 	// wait meanwhile (taken in so: a wait of two seconds passed under the
-	// whole package's load).
+	// whole package's load), and by twice the wait, so a clock stepped back
+	// a moment since still finds it past.
 	s, err := open(laptop.Machine)
 	if err != nil {
 		t.Fatal(err)
 	}
 	aged := maps.Clone(s.store.rewrites)
 	e := aged["state.json"]
-	e.At -= int64(wait)
+	e.At -= 2 * int64(wait)
 	aged["state.json"] = e
 	err = s.store.keepRewrites(aged)
 	s.close()
@@ -252,9 +291,19 @@ func TestAStopAfterPublishingKeepsTheVersionsTime(t *testing.T) {
 	if got := pc.files(t)["state.json"]; got != "xxxx" {
 		t.Fatalf("the stopped cycle did not publish: the PC holds %q", got)
 	}
+	// What the store kept, and the clock, to tell a lost entry from a clock
+	// set back should it fail again.
+	s, err = open(laptop.Machine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := s.store.rewrites["state.json"]
+	s.close()
 	laptop.put(t, "state.json", "xxxxx")
+	now := time.Now().UnixNano()
 	if r := rewriteCycle(t, laptop, wait); r.Published != 0 {
-		t.Errorf("rewritten in the cycle after one that published it and stopped: published %d, waiting %v", r.Published, r.Rewriting)
+		t.Errorf("rewritten in the cycle after one that published it and stopped: published %d, waiting %v; kept %+v, now %d",
+			r.Published, r.Rewriting, kept, now)
 	}
 }
 

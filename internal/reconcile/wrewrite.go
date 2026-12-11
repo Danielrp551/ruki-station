@@ -92,7 +92,14 @@ func (c *wrun) waitRewrites() {
 	look := s.state.Looks
 	wait := int64(c.p.rewriteWait())
 	now := time.Now().UnixNano()
-	gone := func(e rewrite) bool { return e.At > now || now-e.At >= wait } // a time ahead of the clock is none
+	// A time the wait or more ahead of the clock (the clock set back) is
+	// none. One less ahead is waited out: a clock stepped back a moment, as
+	// a virtual machine's is when it is set to its host's, let a file go
+	// that should have waited. The bound is the wait, not a fixed time as a
+	// stop request's minute or the day budget's hour (wsend.go): a file
+	// waits at most the step and the wait, under twice the wait, which is
+	// what a person chose to wait.
+	gone := func(e rewrite) bool { return e.At-now >= wait || now-e.At >= wait }
 	rw := maps.Clone(s.store.rewrites)
 	for path, e := range rw {
 		// A path this look could not see (frozen: its scan cut, say) neither

@@ -153,6 +153,9 @@ func (c *wrun) watchStop(file string, poll time.Duration, done <-chan struct{}) 
 	for {
 		if asked, _ := StopAsked(file, time.Now()); asked {
 			c.stop.Store(true)
+			if c.p.stopSeen != nil {
+				c.p.stopSeen()
+			}
 			return
 		}
 		select {

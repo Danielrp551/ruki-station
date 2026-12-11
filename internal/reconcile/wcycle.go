@@ -111,8 +111,11 @@ type WorkspacePolicy struct {
 	versions   int
 	batchBytes int64
 	// stopPoll, when set, is how often the stop request is read, in place
-	// of once a second: a test's way to see it at once.
+	// of once a second: a test's way to see it at once. stopSeen, when set,
+	// is called once the watch has seen a stop request (watchStop): a test's
+	// way to hold its remote's puts until the cycle hands out no more.
 	stopPoll time.Duration
+	stopSeen func()
 	// ungated runs a cycle on a machine whose preview no person approved:
 	// the tests' cycles, whose roots hold what each test put there.
 	ungated bool

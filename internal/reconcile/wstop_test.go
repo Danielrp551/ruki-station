@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -137,21 +138,49 @@ func TestACycleAskedToStopStops(t *testing.T) {
 	}
 }
 
-// stopAtPut is a remote that, once n blobs are put, asks the cycle to stop
-// and lets the stop be seen before it answers.
+// stopAtPut is a remote that, once n blobs are put, asks the cycle to stop,
+// and answers no put from the n-th on before the cycle has seen the stop:
+// its policy's stopSeen is the remote's seenBy (stopWatched).
+//
+// It slept 300 ms after the n-th put before: the cycle's other puts went on
+// meanwhile, and on a loaded machine (the CI's Ubuntu) every blob was put
+// before the watch read the request, so the cycle was not cut.
 type stopAtPut struct {
 	*remote.Folder
-	n    int64
-	file string
-	t    *testing.T
-	puts atomic.Int64
+	n      int64
+	file   string
+	t      *testing.T
+	puts   atomic.Int64
+	seen   chan struct{}
+	seenBy func()
+}
+
+// stopWatched returns a stopAtPut over f, and p with the watch to tell it.
+func stopWatched(t *testing.T, f *remote.Folder, n int64, file string, p WorkspacePolicy) (*stopAtPut, WorkspacePolicy) {
+	s := &stopAtPut{Folder: f, n: n, file: file, t: t, seen: make(chan struct{})}
+	s.seenBy = sync.OnceFunc(func() { close(s.seen) })
+	p.stopSeen = s.seenBy
+	return s, p
 }
 
 func (s *stopAtPut) PutFile(ctx context.Context, name string, f io.ReaderAt, size int64, sum [32]byte) error {
 	err := s.Folder.PutFile(ctx, name, f, size, sum)
-	if strings.HasPrefix(name, "blobs/") && s.puts.Add(1) == s.n {
+	if !strings.HasPrefix(name, "blobs/") {
+		return err
+	}
+	put := s.puts.Add(1)
+	if put == s.n {
 		askedBy(s.t, s.file, time.Now())
-		time.Sleep(300 * time.Millisecond)
+	}
+	if put >= s.n {
+		select {
+		case <-s.seen:
+		case <-ctx.Done():
+		case <-time.After(time.Minute):
+			// Said once: the others waiting go on with it.
+			s.seenBy()
+			s.t.Error("the cycle never saw the stop it was asked")
+		}
 	}
 	return err
 }
@@ -175,8 +204,8 @@ func TestACycleStoppedWhileItPutsPublishesWhatItStored(t *testing.T) {
 	}
 	stop := filepath.Join(t.TempDir(), "stop")
 	slow := laptop
-	slow.Remote = &stopAtPut{Folder: f, n: 5, file: stop, t: t}
-	p := slow.policy()
+	var p WorkspacePolicy
+	slow.Remote, p = stopWatched(t, f, 5, stop, slow.policy())
 	p.StopFile, p.stopPoll = stop, 10*time.Millisecond
 	r, err := WorkspaceCycle(ctx, slow.Machine, p)
 	if err != nil || !r.Cut || r.Published == 0 || r.Published >= files+2 {
@@ -260,12 +289,19 @@ func TestAStopBeforeTheMergesKeepsTheCopiesSaid(t *testing.T) {
 	// A change of the PC's own, published; then a stop, seen before the
 	// merges begin.
 	pc.put(t, "x.md", "x\n")
+	// The cycle goes on only once its watch has seen the stop: a sleep of
+	// 300 ms let a loaded machine's watch read the request too late.
 	stop := filepath.Join(t.TempDir(), "stop")
-	p.StopFile, p.stopPoll = stop, 10*time.Millisecond
+	seen := make(chan struct{})
+	p.StopFile, p.stopPoll, p.stopSeen = stop, 10*time.Millisecond, sync.OnceFunc(func() { close(seen) })
 	r, err := workspaceCycle(ctx, pc.Machine, p, func(step string) error {
 		if step == "record" {
 			askedBy(t, stop, time.Now())
-			time.Sleep(300 * time.Millisecond)
+			select {
+			case <-seen:
+			case <-time.After(time.Minute):
+				t.Error("the cycle never saw the stop it was asked")
+			}
 		}
 		return nil
 	})

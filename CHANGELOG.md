@@ -284,6 +284,10 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- A file a program keeps rewriting waits to settle even when the clock was
+  set back a moment since its last version here, as a virtual machine's is
+  when it is set to its host's: any time ahead of the clock let it go at
+  once. A time the wait or more ahead still counts for none.
 - A bucket that refuses the access key (a secret that is not the key's, a
   key id it does not know, a key that may not reach the bucket) is said as
   such, with what to mend, where a request said the folder was not a remote.

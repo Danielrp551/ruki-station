@@ -75,14 +75,16 @@ func TestAFileNeverSettlingGoesOnceAWait(t *testing.T) {
 		rewriteCycle(t, laptop, wait)
 	}
 	// Its last version past the wait: aged in the store, not slept through
-	// (a loaded machine's slow cycle would pass a short wait meanwhile).
+	// (a loaded machine's slow cycle would pass a short wait meanwhile), by
+	// twice the wait, so a clock stepped back a moment since still finds it
+	// past.
 	s, err := open(laptop.Machine)
 	if err != nil {
 		t.Fatal(err)
 	}
 	aged := maps.Clone(s.store.rewrites)
 	e := aged["log.txt"]
-	e.At -= int64(wait)
+	e.At -= 2 * int64(wait)
 	aged["log.txt"] = e
 	err = s.store.keepRewrites(aged)
 	s.close()
