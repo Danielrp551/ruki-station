@@ -20,9 +20,25 @@ builds:
       - -s -w -X main.version={{ .Version }}
     # Reproducible: the same commit gives the same binaries.
     mod_timestamp: "{{ .CommitTimestamp }}"
+  # The profile launcher: Windows only, where a script cannot pass arguments
+  # on unchanged; elsewhere an alias does its job.
+  - id: ruki-launch
+    main: ./cmd/ruki-launch
+    binary: ruki-launch
+    env:
+      - CGO_ENABLED=0
+    goos: [windows]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
 
 archives:
   - formats: [tar.gz]
+    # Windows archives hold the launcher too; the others, ruki-station alone.
+    allow_different_binary_count: true
     format_overrides:
       - goos: windows
         formats: [zip]

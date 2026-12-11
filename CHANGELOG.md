@@ -8,6 +8,21 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- `ruki-launch`, a launcher for one Claude Code profile on Windows, copied as
+  `<launcher>.exe` beside a `<launcher>.launch` that names the real program
+  by absolute path and the profile's folder (none for the default profile,
+  whose launcher removes an inherited `CLAUDE_CONFIG_DIR`, but keeps a
+  Claude Code session's own when started inside one). It passes its command
+  line on as it came, after the program's name, so arguments reach Claude
+  Code as typed (no second reading by `cmd`); refuses a line whose own name
+  cannot be told (one that begins with a blank, or holds a quote in it) or
+  that is too long for Windows; leaves Ctrl-C and Ctrl-Break to the program,
+  waits for it and exits with its code; removes variables without regard to
+  case; refuses to start a launcher, a copy of itself, a script or anything
+  in its own folder, and stops when launchers have started each other
+  through other programs eight deep. `RUKI_LAUNCH_EXPLAIN=1` says what it
+  would do, exits 3 and starts nothing. On other systems it says that an
+  alias does the same.
 - A machine is asked for an access key's secret once: an init or a request
   on a bucket of the same endpoint, region and key id as another of its
   groups takes the secret that group keeps, once the bucket takes it, and
