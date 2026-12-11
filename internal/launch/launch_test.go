@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Danielrp551/ruki-station/internal/link"
 )
@@ -338,6 +339,38 @@ func TestCheckRefusesALauncherAsTheProgram(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tc.says) {
 			t.Errorf("%s: got %v, want an error saying %q", name, err, tc.says)
 		}
+	}
+}
+
+// A launcher whose own file is not there for a moment, as when config
+// launchers --apply moves it aside and puts the new one in its place, waits
+// for it; one whose file stays gone is refused, said (found in step 14d's
+// third commit). Not parallel: it sets selfPatience.
+func TestCheckWaitsAMomentForItsOwnFile(t *testing.T) {
+	dir := t.TempDir()
+	self := filepath.Join(dir, "L", "claude-w.exe")
+	real := fakeProgram(t, filepath.Join(dir, "R", "claude.exe"), "the real program")
+	if err := os.MkdirAll(filepath.Dir(self), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := selfPatience
+	t.Cleanup(func() { selfPatience = old })
+	selfPatience = 2 * time.Second
+	put := make(chan error, 1)
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		put <- os.WriteFile(self, []byte("MZthe next launcher"), 0o755)
+	}()
+	err := Check(File{Format: 1, Tool: "claude", Program: real}, self)
+	if werr := <-put; werr != nil {
+		t.Fatal(werr)
+	}
+	if err != nil {
+		t.Errorf("a launcher put back in a moment: %v", err)
+	}
+	selfPatience = 100 * time.Millisecond
+	if err := Check(File{Format: 1, Tool: "claude", Program: real}, filepath.Join(dir, "L", "gone.exe")); err == nil || !strings.Contains(err.Error(), "whose own file cannot be read") {
+		t.Errorf("a launcher whose file stays gone: %v", err)
 	}
 }
 

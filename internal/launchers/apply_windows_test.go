@@ -105,39 +105,53 @@ func TestApplyMovesARunningLauncherAside(t *testing.T) {
 
 // A launcher started again and again while Apply replaces it, release
 // after release, either runs, whole, or is not found for the moment between
-// the two renames: never anything else (design 33, L14).
+// the two renames: never anything else (design 33, L14). The moment is made
+// longer than it is, as when Windows holds the new file a while: a launcher
+// started just before it waits for its own file, and runs (found in step
+// 14d's third commit: it refused, its own file gone).
 func TestALauncherStartedWhileApplyReplacesIt(t *testing.T) {
 	w, stop := runningWorld(t)
 	write(t, stop, "")
 	one := twoProfiles()[:1]
 	apply(t, preview(t, one, w.options()))
 	exe := filepath.Join(w.dir, "claude.exe")
+	old := rename
+	t.Cleanup(func() { rename = old })
+	rename = func(from, to string) error {
+		err := old(from, to)
+		if strings.Contains(to, ".old-") {
+			time.Sleep(300 * time.Millisecond)
+		}
+		return err
+	}
 	done := make(chan struct{})
 	var mu sync.Mutex
 	ran, missing := 0, 0
 	var other []string
 	var wg sync.WaitGroup
-	wg.Go(func() {
-		for {
-			select {
-			case <-done:
-				return
-			default:
+	for range 4 {
+		wg.Go(func() {
+			for {
+				select {
+				case <-done:
+					return
+				default:
+				}
+				out, err := startLauncher(t, exe, stop).CombinedOutput()
+				mu.Lock()
+				switch {
+				case err == nil:
+					ran++
+				case errors.Is(err, fs.ErrNotExist):
+					missing++
+				default:
+					other = append(other, err.Error()+": "+string(out))
+				}
+				mu.Unlock()
 			}
-			out, err := startLauncher(t, exe, stop).CombinedOutput()
-			mu.Lock()
-			switch {
-			case err == nil:
-				ran++
-			case errors.Is(err, fs.ErrNotExist):
-				missing++
-			default:
-				other = append(other, err.Error()+": "+string(out))
-			}
-			mu.Unlock()
-		}
-	})
-	for i := range 8 {
+		})
+	}
+	for i := range 6 {
 		write(t, w.source, read(t, []string{launcherB, launcherA}[i%2]))
 		apply(t, preview(t, one, w.options()))
 		time.Sleep(50 * time.Millisecond)

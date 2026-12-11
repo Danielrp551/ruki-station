@@ -342,9 +342,10 @@ ruki-station config adopt --preview [--json] [--out <new folder>]
 `config inspect` says this machine's Claude Code profiles, the folders they
 share and where they differ, their settings, plugins (enabled against
 installed) and MCP servers, the launchers that start them (scripts in
-`C:\Scripts`, on Windows), the skills, and configuration files that do not
-read (empty, or all zero bytes after a crash). It changes nothing, and of a
-setting or a server it says key names, never a value that may be a secret.
+`C:\Scripts`, on Windows, and Ruki's own, with a word for one of another
+release than the installed one), the skills, and configuration files that do
+not read (empty, or all zero bytes after a crash). It changes nothing, and of
+a setting or a server it says key names, never a value that may be a secret.
 
 `config adopt --preview` proposes what would be carried from this machine's
 profiles: each profile's own settings and the keys each machine keeps for
@@ -475,6 +476,23 @@ removed by a later `--apply` once it ends. Ruki's launchers are told by what
 they are, builds of `ruki-launch` of any release; any other file in the
 folder is refused and never touched. The real Claude Code is
 `~\.local\bin\claude.exe` unless `--claude` names another.
+
+```
+ruki-station config profiles --preview [--json]
+```
+
+`config profiles --preview` says how the profiles the config group declares
+this machine enables stand on it. First this machine's store of each folder
+the profiles share (`projects`, `sessions`, `skills` and the four history
+folders): the folder most profiles use, the default's on a tie. Then, for
+each profile, each of those folders: the store, linked to it, linked
+elsewhere, a folder of its own (with its files and size), missing, or a link
+to a folder that is gone; against its declaration, and against milestone 4,
+which shares them all. Then its declared links, as declared or not; its other
+links to folders that are gone; the links one level inside the projects
+folders (`<key>\memory`), which nothing touches; and how many Claude Code
+programs run now. It changes nothing: making the profiles as milestone 4
+wants them is a later step's.
 
 ## Install
 

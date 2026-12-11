@@ -1,9 +1,11 @@
-package launchers
+package profiles
 
 import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -59,14 +61,61 @@ func TestDeclaredReadsTheRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Profile{{ID: "default", Folder: ".claude", Default: true, Launcher: "claude"}, {ID: "work", Folder: ".claude-work", Launcher: "claude-work"}}
-	if len(got) != len(want) {
-		t.Fatalf("got %+v", got)
+	want := []Profile{{ID: "default", Folder: ".claude", Default: true, Launcher: "claude", Shared: []string{"projects"}},
+		{ID: "work", Folder: ".claude-work", Launcher: "claude-work", Links: map[string]string{"agents": `Z:\RUKI-HOME\.claude\agents`}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v\nwant %+v", got, want)
 	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Errorf("profile %d: %+v, want %+v", i, got[i], want[i])
-		}
+}
+
+// A profile whose launcher cannot be made as declared keeps its shared
+// folders and links: the layout read needs them (found by the independent
+// review of step 14d's third commit).
+func TestDeclaredKeepsTheLayoutOfAProfileWithAProblem(t *testing.T) {
+	root := t.TempDir()
+	putDecl(t, root, enabledRel(), `{"codex": ".claude-codex"}`)
+	putDecl(t, root, "profiles/codex/profile.json", `{"folder": ".claude-codex", "launcher": "con", "links": {"agents": "a"}, "shared": ["projects"]}`)
+	got, err := Declared(root, machineID)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if p := got[0]; p.Problem == "" || !slices.Equal(p.Shared, []string{"projects"}) || p.Links["agents"] != "a" {
+		t.Errorf("got %+v", p)
+	}
+}
+
+// A declaration's shared folders and links are read as the group writes
+// them; a link in conflict is said, and is no launcher's concern.
+func TestDeclaredReadsSharedFoldersAndLinks(t *testing.T) {
+	rel := "profiles/codex/profile.json"
+	base := `{"folder": ".claude-codex", "launcher": "claude-codex", "links": {"agents": "a", "x": "b"}, "shared": ["projects", "sessions"]}`
+	for _, c := range []struct {
+		name, text, problem string
+		links               []string
+	}{
+		{"a link in conflict", conflicted(t, rel, base, strings.Replace(base, `"a"`, `"a1"`, 1), strings.Replace(base, `"a"`, `"a2"`, 1)), "", []string{"agents"}},
+		{"shared as no list", `{"folder": ".claude-codex", "launcher": "claude-codex", "shared": "projects"}`, "a set is a list of strings", nil},
+		{"links as no map", `{"folder": ".claude-codex", "launcher": "claude-codex", "links": ["a"]}`, "links is not an object", nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root := t.TempDir()
+			putDecl(t, root, enabledRel(), `{"codex": ".claude-codex"}`)
+			putDecl(t, root, rel, c.text)
+			got, err := Declared(root, machineID)
+			if err != nil || len(got) != 1 {
+				t.Fatalf("%+v %v", got, err)
+			}
+			p := got[0]
+			if c.problem != "" {
+				if !strings.Contains(p.Problem, c.problem) {
+					t.Errorf("problem %q", p.Problem)
+				}
+				return
+			}
+			if p.Problem != "" || !slices.Equal(p.LinksInConflict, c.links) || p.Links["x"] != "b" || !slices.Equal(p.Shared, []string{"projects", "sessions"}) {
+				t.Errorf("got %+v", p)
+			}
+		})
 	}
 }
 

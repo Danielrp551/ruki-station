@@ -31,6 +31,8 @@ func (m machine) cli(t *testing.T, args ...string) (stdout, stderr string, code 
 	t.Setenv("RUKI_STATION_HOME", m.ruki)
 	t.Setenv("USERPROFILE", m.home)
 	t.Setenv("HOME", m.home)
+	// The launchers' folder is under it: never this machine's own.
+	t.Setenv("LOCALAPPDATA", filepath.Join(m.home, "AppData", "Local"))
 	var out, errb bytes.Buffer
 	code = run(args, &out, &errb)
 	return out.String(), errb.String(), code

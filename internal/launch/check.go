@@ -5,10 +5,33 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
+
+// selfPatience bounds how long a launcher waits for its own file when it is
+// not there: config launchers --apply moves a launcher aside and renames the
+// new one into its place back to back, each rename tried again for up to
+// two seconds while Windows refuses it for a moment (atomicfile), and a
+// launcher started just before reads its own file in between (found in
+// step 14d's third commit: it refused). A test sets its own.
+var selfPatience = 3 * time.Second
+
+// statSelf is os.Stat of the launcher's own file, waiting selfPatience for
+// it when it is not there.
+func statSelf(self string) (os.FileInfo, error) {
+	deadline := time.Now().Add(selfPatience)
+	for {
+		st, err := os.Stat(self)
+		if err == nil || !errors.Is(err, fs.ErrNotExist) || time.Now().After(deadline) {
+			return st, err
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
 
 // FileFor is the .launch beside the launcher at exe: the path as it was
 // started, never resolved through a link (a junction does not resolve, and a
@@ -65,7 +88,7 @@ func checkProgram(program, self string) error {
 	if _, err := os.Lstat(FileFor(program)); err == nil {
 		return errors.New("is a launcher: a launcher's file is beside it")
 	}
-	me, err := os.Stat(self)
+	me, err := statSelf(self)
 	if err != nil {
 		return fmt.Errorf("cannot be told apart from this launcher, whose own file cannot be read: %w", err)
 	}

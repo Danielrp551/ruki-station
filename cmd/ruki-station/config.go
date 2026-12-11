@@ -29,6 +29,7 @@ The AI tools' configuration (milestone 4):
   ruki-station config promote <key>...
   ruki-station config resolve <file> <pointer> --show | --take <digest>|absent
   ruki-station config launchers --preview | --apply [--claude <claude.exe>]
+  ruki-station config profiles --preview [--json]
 
 The config group keeps the declarations of that configuration the same on
 every machine, in a group of its own beside memory's and the workspace's,
@@ -66,8 +67,9 @@ caps, lets, marks.
 config inspect says how Claude Code is set up on this machine: its profiles,
 the folders they share, their settings, plugins and MCP servers (names, never
 values that may be secrets), the launchers that start them (scripts in
-C:\Scripts, on Windows), the skills, and configuration files that do not read.
-It changes nothing.
+C:\Scripts, on Windows, and Ruki's own, with a word for one of another
+release than the installed one), the skills, and configuration files that do
+not read. It changes nothing.
 
 config adopt --preview proposes the declarations milestone 4 would carry from
 this machine's profiles: each profile's own settings, the keys each machine
@@ -106,6 +108,18 @@ this program never changes. --apply makes them: each launcher's program,
 then its .launch, each written whole; a launcher in use is moved aside, and
 removed by a later --apply once it ends. It refuses a file in the folder that
 is not Ruki's (a build of ruki-launch, or its .launch), and never touches one.
+
+config profiles --preview says how the profiles the config group declares
+this machine enables stand on it: this machine's store of each folder the
+profiles share (projects, sessions, skills and the four history folders: the
+folder most profiles use, the default's on a tie); for each profile, each of
+those folders as the store, linked to it, linked elsewhere, a folder of its
+own (with its files and size), missing or a link to a folder that is gone,
+against its declaration and against milestone 4, which shares them all; its
+declared links, as declared or not; its other links to folders that are
+gone; the links one level inside the projects folders (<key>\memory), which
+nothing touches; and how many Claude Code programs run now. It changes
+nothing: making the profiles as milestone 4 wants them is a later step's.
 `
 
 // configLaunchers are the folders whose scripts may start Claude Code
@@ -130,6 +144,8 @@ func configRun(args []string, stdout, stderr io.Writer) int {
 			return configResolve(args[1:], stdout, stderr)
 		case "launchers":
 			return launchersRun(args[1:], stdout, stderr)
+		case "profiles":
+			return profilesRun(args[1:], stdout, stderr)
 		}
 		if code, ok := rootedRun(configCmd, args, stdout, stderr); ok {
 			return code
@@ -356,6 +372,7 @@ func configInspect(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
+	inspectLaunchers(&r)
 	exe := claudeExe(home)
 	version := claudeVersion(exe)
 	if *asJSON {

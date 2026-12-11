@@ -19,7 +19,12 @@ import (
 	"github.com/Danielrp551/ruki-station/internal/atomicfile"
 	"github.com/Danielrp551/ruki-station/internal/claudestate"
 	"github.com/Danielrp551/ruki-station/internal/launch"
+	"github.com/Danielrp551/ruki-station/internal/profiles"
 )
+
+// Profile is one profile this machine enables, as its config root declares
+// it (profiles.Declared).
+type Profile = profiles.Profile
 
 // Unset are the variables every launcher clears, as the scripts it takes
 // the place of did.

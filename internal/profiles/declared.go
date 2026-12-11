@@ -1,10 +1,9 @@
-// Package launchers makes the launchers that start this machine's Claude
-// Code profiles (design 33, step 14d): a copy of ruki-launch per profile,
-// named for it, with its .launch beside it, all in one folder of their own,
-// for the profiles the config group declares this machine enables. Preview
-// reads and changes nothing; Apply does what a preview says, or refuses one
-// that has a problem before changing anything.
-package launchers
+// Package profiles reads the Claude Code profiles the config group declares
+// a machine enables (design 33, step 14d): their declarations, from the
+// config root, for config launchers and config profiles; and how each
+// profile's folder stands against them on the machine, which nothing here
+// changes.
+package profiles
 
 import (
 	"bytes"
@@ -35,6 +34,13 @@ type Profile struct {
 	Default bool
 	// Launcher is its launcher's name, without .exe.
 	Launcher string
+	// Shared are the folders its declaration says it links to the shared
+	// ones (what adoption found linked); Links its other top-level links, by
+	// the folder each leads to, the home written as adoption writes it; and
+	// LinksInConflict the links whose target is in conflict.
+	Shared          []string
+	Links           map[string]string
+	LinksInConflict []string
 	// Problem says why no launcher can be made for it as declared, "" when
 	// one can.
 	Problem string
@@ -42,7 +48,7 @@ type Profile struct {
 
 // ErrNoProfiles reports a config root that declares no profile this machine
 // enables.
-var ErrNoProfiles = errors.New("launchers: the config root declares no profile for this machine")
+var ErrNoProfiles = errors.New("profiles: the config root declares no profile for this machine")
 
 // Declared reads the profiles the config root at root declares machine
 // enables: machines/<machine>/profiles.json, and for each its
@@ -101,6 +107,18 @@ func readProfile(root, enabledIn string, p *Profile) string {
 	if err != nil {
 		return err.Error()
 	}
+	// The layout read needs these whatever keeps a launcher from being made
+	// (found by the independent review of step 14d's third commit: a
+	// launcher's problem lost them). decl has read shared as a set of names
+	// and links as a map: their shapes are a profile.json's.
+	_ = json.Unmarshal(members["shared"], &p.Shared)
+	_ = json.Unmarshal(members["links"], &p.Links)
+	for k := range conflicted {
+		if name, ok := strings.CutPrefix(k, "links/"); ok {
+			p.LinksInConflict = append(p.LinksInConflict, name)
+		}
+	}
+	slices.Sort(p.LinksInConflict)
 	for _, name := range []string{"folder", "default", "launcher"} {
 		if conflicted[name] {
 			return fmt.Sprintf("%s holds its %s in conflict: config resolve settles it", rel, name)
@@ -132,7 +150,8 @@ func readProfile(root, enabledIn string, p *Profile) string {
 
 // readDecl reads the declaration at rel, a path in the config root with
 // forward slashes: its members agreed on, by name, and the names of those
-// with a unit in conflict.
+// with a unit in conflict, each also with its second step when it has one
+// ("links/agents" beside "links").
 func readDecl(root, rel string) (map[string]json.RawMessage, map[string]bool, error) {
 	data, err := atomicfile.ReadFileLimit(filepath.Join(root, filepath.FromSlash(rel)), maxDecl)
 	if err != nil {
@@ -145,17 +164,21 @@ func readDecl(root, rel string) (map[string]json.RawMessage, map[string]bool, er
 	if err != nil {
 		// As a person may leave it, resolving a conflict by hand: the next
 		// config cycle writes it as the group does.
-		return nil, nil, fmt.Errorf("launchers: %s does not read as the config group writes it (%w): if a conflict in it was resolved by hand, the next config sync settles that; then preview again", rel, err)
+		return nil, nil, fmt.Errorf("profiles: %s does not read as the config group writes it (%w): if a conflict in it was resolved by hand, the next config sync settles that; then preview again", rel, err)
 	}
 	var members map[string]json.RawMessage
 	if err := json.Unmarshal(data, &members); err != nil {
-		return nil, nil, fmt.Errorf("launchers: %s: %w", rel, err)
+		return nil, nil, fmt.Errorf("profiles: %s: %w", rel, err)
 	}
 	delete(members, decl.Reserved)
 	conflicted := map[string]bool{}
+	unescape := func(s string) string { return strings.ReplaceAll(strings.ReplaceAll(s, "~1", "/"), "~0", "~") }
 	for _, c := range conflicts {
-		name, _, _ := strings.Cut(strings.TrimPrefix(c.Pointer, "/"), "/")
-		conflicted[strings.ReplaceAll(strings.ReplaceAll(name, "~1", "/"), "~0", "~")] = true
+		steps := strings.Split(strings.TrimPrefix(c.Pointer, "/"), "/")
+		conflicted[unescape(steps[0])] = true
+		if len(steps) > 1 {
+			conflicted[unescape(steps[0])+"/"+unescape(steps[1])] = true
+		}
 	}
 	return members, conflicted, nil
 }

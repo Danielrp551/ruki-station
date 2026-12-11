@@ -8,6 +8,22 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- `config profiles --preview [--json]` says how the profiles the config
+  group declares this machine enables stand on it: the machine's store of
+  each shared folder (the folder most profiles use); for each profile, each
+  shared folder as the store, linked to it, linked elsewhere, a folder of its
+  own with its size, missing, a link to a folder that is gone, not a folder,
+  or one that does not read, against its declaration and milestone 4, a link
+  through another profile's link said so; its declared links; its other
+  broken links; the links one level inside the projects folders; and how
+  many Claude Code programs run (`claude.exe`, a launcher and its program
+  counted once). It changes nothing.
+- `config inspect` reads Ruki's launchers' folder too, each launcher with
+  the profile it starts, and says one of another release than the installed
+  `ruki-launch.exe` (when one is installed), one with no program or no
+  `.launch`, a program beside a `.launch` that is no launcher, one naming
+  the default profile's folder, and one that starts no profile of the
+  machine.
 - `config launchers --preview | --apply [--claude <claude.exe>]` makes, in
   `%LOCALAPPDATA%\Programs\ruki-launchers`, a copy of `ruki-launch.exe`
   (installed beside this program) for each profile the config group declares
@@ -40,9 +56,10 @@ All notable changes to this project are recorded here. The format follows
   waits for it and exits with its code; removes variables without regard to
   case; refuses to start a launcher, a copy of itself, a script or anything
   in its own folder, and stops when launchers have started each other
-  through other programs eight deep. `RUKI_LAUNCH_EXPLAIN=1` says what it
-  would do, exits 3 and starts nothing. On other systems it says that an
-  alias does the same.
+  through other programs eight deep. Started just as `config launchers
+  --apply` replaces it, it waits a moment for its own file. `RUKI_LAUNCH_EXPLAIN=1`
+  says what it would do, exits 3 and starts nothing. On other systems it says
+  that an alias does the same.
 - A machine is asked for an access key's secret once: an init or a request
   on a bucket of the same endpoint, region and key id as another of its
   groups takes the secret that group keeps, once the bucket takes it, and

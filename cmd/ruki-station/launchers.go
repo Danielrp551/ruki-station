@@ -14,6 +14,7 @@ import (
 	"github.com/Danielrp551/ruki-station/internal/launch"
 	"github.com/Danielrp551/ruki-station/internal/launchers"
 	"github.com/Danielrp551/ruki-station/internal/lockfile"
+	"github.com/Danielrp551/ruki-station/internal/profiles"
 )
 
 const launchersUsage = "usage: ruki-station config launchers --preview | --apply [--claude <claude.exe>]\n"
@@ -78,7 +79,7 @@ func launchersRun(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return workspaceFail(configCmd, stderr, err)
 	}
-	profiles, err := launchers.Declared(root, machine)
+	declared, err := profiles.Declared(root, machine)
 	if err != nil {
 		return fail(stderr, err)
 	}
@@ -115,7 +116,7 @@ func launchersRun(args []string, stdout, stderr io.Writer) int {
 	}
 	o := launchers.Options{Home: st.UserHome, Dir: dir, Source: source, Program: program,
 		Searches: launcherSearches(), Exts: pathExts()}
-	plan, err := launchers.Preview(profiles, o)
+	plan, err := launchers.Preview(declared, o)
 	if err != nil {
 		return fail(stderr, err)
 	}
