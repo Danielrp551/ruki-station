@@ -8,6 +8,26 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- `config launchers --preview | --apply [--claude <claude.exe>]` makes, in
+  `%LOCALAPPDATA%\Programs\ruki-launchers`, a copy of `ruki-launch.exe`
+  (installed beside this program) for each profile the config group declares
+  this machine enables, named as its launcher, with its `.launch`. A name
+  gets a launcher when what it runs today, in every shell's own lookup order
+  (cmd, PowerShell, Git Bash, Node and Python), is nothing, the real
+  program, a launcher of Ruki's, or a cmd script that only sets
+  `CLAUDE_CONFIG_DIR` to its profile's folder, or clears it, and starts
+  Claude Code with its arguments alone; a name that runs anything else keeps
+  it, said. A profile whose `projects` or `sessions` folder is not the one
+  this machine's profiles share, a declaration in conflict or that disagrees
+  with another, two profiles with one launcher's name, a real program that
+  is no program or is a launcher, and a file in the folder that is not
+  Ruki's (told by its build: `ruki-launch`, of any release) keep `--apply`
+  from changing anything, each said. The preview says what each name runs
+  now, in each shell, and the command that puts the folder first in the user
+  `PATH`, which the program never changes. `--apply`, one at a time, writes
+  each launcher's program, then its `.launch`, each whole; a launcher in use
+  is moved aside, never overwritten, and removed by a later `--apply` once it
+  ends.
 - `ruki-launch`, a launcher for one Claude Code profile on Windows, copied as
   `<launcher>.exe` beside a `<launcher>.launch` that names the real program
   by absolute path and the profile's folder (none for the default profile,

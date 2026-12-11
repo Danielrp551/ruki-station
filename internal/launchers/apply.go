@@ -1,0 +1,131 @@
+package launchers
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/Danielrp551/ruki-station/internal/atomicfile"
+	"github.com/Danielrp551/ruki-station/internal/launch"
+)
+
+// ErrProblems reports a plan Apply refuses: it has problems, each said.
+var ErrProblems = errors.New("launchers: nothing is made while the preview says a problem")
+
+// rename renames a file within one folder, as atomicfile does: tried again
+// for a moment when Windows refuses for a reason that passes, as a scanner
+// reading a new program. A test sets its own.
+var rename = atomicfile.Rename
+
+// Done is what Apply did.
+type Done struct {
+	// Exes are the launchers whose program it wrote, Launches those whose
+	// .launch it wrote, by name.
+	Exes, Launches []string
+	// Removed are the leftovers it removed; Running those it left, which
+	// something still runs: the next Apply removes them.
+	Removed, Running []string
+}
+
+// Apply does what p says in p.Dir: each launcher's program, then its
+// .launch, each written whole; a program in use is moved aside, never
+// overwritten (design 33, L10). Then it removes the leftovers nothing runs.
+// It refuses a plan with a problem, and a launcher program that is not the
+// one previewed, before changing anything. now names the asides.
+func Apply(p Plan, now time.Time) (Done, error) {
+	var d Done
+	if len(p.Problems) > 0 {
+		return d, fmt.Errorf("%w:\n  %s", ErrProblems, strings.Join(p.Problems, "\n  "))
+	}
+	src, err := os.ReadFile(p.Source)
+	if err != nil {
+		return d, fmt.Errorf("launchers: %w", err)
+	}
+	if sum := sha256.Sum256(src); hex.EncodeToString(sum[:]) != p.SourceDigest {
+		return d, fmt.Errorf("launchers: %s changed since the preview: preview again", p.Source)
+	}
+	if err := os.MkdirAll(p.Dir, 0o700); err != nil {
+		return d, fmt.Errorf("launchers: %w", err)
+	}
+	stamp := now.UTC().Format("20060102T150405.000000000Z")
+	for _, l := range p.Launchers {
+		name := l.Profile.Launcher
+		if l.Exe != Same {
+			if err := putExe(filepath.Join(p.Dir, name+".exe"), src, stamp); err != nil {
+				return d, err
+			}
+			d.Exes = append(d.Exes, name)
+		}
+		if l.Launch != Same {
+			data, err := launch.Encode(l.File)
+			if err != nil {
+				return d, err
+			}
+			if err := atomicfile.Replace(filepath.Join(p.Dir, name+launch.Ext), data); err != nil {
+				return d, fmt.Errorf("launchers: %w", err)
+			}
+			d.Launches = append(d.Launches, name)
+		}
+	}
+	entries, err := os.ReadDir(p.Dir)
+	if err != nil {
+		return d, fmt.Errorf("launchers: %w", err)
+	}
+	for _, e := range entries {
+		path := filepath.Join(p.Dir, e.Name())
+		switch {
+		case !e.Type().IsRegular():
+			continue
+		case strings.HasPrefix(e.Name(), atomicfile.TempPrefix):
+		case leftover.MatchString(e.Name()) && IsLauncher(path):
+		default:
+			continue
+		}
+		if err := os.Remove(path); err != nil {
+			d.Running = append(d.Running, path)
+			continue
+		}
+		d.Removed = append(d.Removed, path)
+	}
+	return d, nil
+}
+
+// putExe puts the launcher program, data, at exe: written whole beside it
+// first, then the one there, which must be a build of ruki-launch, moved
+// aside (Windows lets a running program be renamed, never overwritten) and
+// the new one renamed into place, back to back. If the last rename fails,
+// the old one is put back; if that fails too, the error says where it is.
+func putExe(exe string, data []byte, stamp string) error {
+	if _, err := os.Lstat(exe); err == nil && !IsLauncher(exe) {
+		return fmt.Errorf("launchers: %s is no build of ruki-launch: nothing was done to it; preview again", exe)
+	}
+	staged := exe + ".new-" + stamp
+	if err := atomicfile.CreateNew(staged, data); err != nil {
+		return fmt.Errorf("launchers: %w", err)
+	}
+	aside := exe + ".old-" + stamp
+	moved := true
+	if err := rename(exe, aside); errors.Is(err, fs.ErrNotExist) {
+		moved = false
+	} else if err != nil {
+		_ = os.Remove(staged)
+		return fmt.Errorf("launchers: moving %s aside: %w", exe, err)
+	}
+	if err := rename(staged, exe); err != nil {
+		_ = os.Remove(staged)
+		if !moved {
+			return fmt.Errorf("launchers: putting %s in place: %w", exe, err)
+		}
+		if back := rename(aside, exe); back != nil {
+			return fmt.Errorf("launchers: putting %s in place: %w; the launcher it replaces is at %s, and could not be put back (%w): --apply again makes it", exe, err, aside, back)
+		}
+		return fmt.Errorf("launchers: putting %s in place: %w; the launcher it replaces is back", exe, err)
+	}
+	return nil
+}

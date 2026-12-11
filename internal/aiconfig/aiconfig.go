@@ -584,6 +584,84 @@ func readLauncher(path string) (l launcher, ok bool) {
 	return l, named
 }
 
+// plainLine are the lines a plain launcher script is made of, comments and
+// blank lines apart (design 33, "Making the launchers"): turning echo off,
+// setlocal and endlocal; giving CLAUDE_CONFIG_DIR a value or clearing it;
+// clearing CLAUDE_CODE_PLUGIN_CACHE_DIR, which a launcher clears too; running
+// Sync-ClaudePlugins.ps1 in PowerShell, and a warning echoed when it fails,
+// which a launcher leaves out (D14d-1); keeping the exit code in a variable;
+// exiting with it. The one start of Claude Code is startLine.
+var plainLine = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)^@?echo\s+off$`),
+	regexp.MustCompile(`(?i)^@?(setlocal|endlocal)$`),
+	regexp.MustCompile(`(?i)^set\s+"CLAUDE_CONFIG_DIR=[^"&|<>]*"$`),
+	regexp.MustCompile(`(?i)^set\s+CLAUDE_CONFIG_DIR=[^"&|<>]*$`),
+	regexp.MustCompile(`(?i)^set\s+"?CLAUDE_CODE_PLUGIN_CACHE_DIR="?$`),
+	regexp.MustCompile(`(?i)^"?([a-z]:\\[^"&|<>]*\\)?(powershell|pwsh)(\.exe)?"?(\s+-[a-z]+(\s+[a-z]+)?)*\s+-file\s+"?[^"&|<>]*\\sync-claudeplugins\.ps1"?(\s+-[a-z]+(\s+[a-z]+)?)*$`),
+	regexp.MustCompile(`(?i)^if\s+errorlevel\s+[0-9]+\s+echo\s[^&|<>]*(\s1?>&2)?$`),
+	regexp.MustCompile(`(?i)^set\s+"?[a-z_][a-z0-9_]*=%errorlevel%"?$`),
+	regexp.MustCompile(`(?i)^(endlocal\s*&\s*)?exit(\s+/b)?(\s+(%[a-z_][a-z0-9_]*%|[0-9]+))?$`),
+}
+
+// startLine starts Claude Code with the script's arguments and nothing else:
+// claude or claude.exe by name, or claude.exe by its path.
+var startLine = regexp.MustCompile(`(?i)^(call\s+)?("[^"&|<>]*\\claude\.exe"|[a-z]:\\[^\s"&|<>]*\\claude\.exe|claude(\.exe)?)\s+%\*$`)
+
+// ScriptProfile reads the script at path as config launchers judges one a
+// launcher of Ruki's may take the place of (design 33, "Making the
+// launchers"): plain is set when it is a cmd script (.cmd, .bat) whose every
+// line, comments and blank lines apart, is one of plainLine's but one, which
+// starts Claude Code with its arguments alone (startLine), and which gives
+// CLAUDE_CONFIG_DIR a value written out, the home named in any of its
+// spellings, or clears it; folder is that value, "" when it clears it.
+// Anything more, as a variable of another name, another argument, another
+// program, or a folder computed, is not plain: a launcher would lose it.
+func ScriptProfile(path, home string) (folder string, plain bool) {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".cmd", ".bat":
+	default:
+		return "", false
+	}
+	l, ok := readLauncher(path)
+	if !ok || !l.set || !plainScript(path) {
+		return "", false
+	}
+	if l.value == "" {
+		return "", true
+	}
+	value := expandHome(l.value, home)
+	if strings.ContainsAny(value, "%$`(") {
+		return "", false
+	}
+	// Scripts write paths with either slash, as sayLaunchers reads them.
+	return filepath.Clean(filepath.FromSlash(strings.ReplaceAll(value, `\`, "/"))), true
+}
+
+// plainScript tells whether every line of the cmd script at path, comments
+// and blank lines apart, is a plain launcher's, with one start of Claude
+// Code.
+func plainScript(path string) bool {
+	data, err := readLimited(path, maxLauncher)
+	if err != nil {
+		return false
+	}
+	starts := 0
+	for _, line := range strings.Split(string(data), "\n") {
+		t := strings.TrimSpace(line)
+		if t == "" || comment(".cmd", t) {
+			continue
+		}
+		if startLine.MatchString(t) {
+			starts++
+			continue
+		}
+		if !slices.ContainsFunc(plainLine, func(r *regexp.Regexp) bool { return r.MatchString(t) }) {
+			return false
+		}
+	}
+	return starts == 1
+}
+
 // sayLaunchers finds which scripts start which profile: the value they give
 // CLAUDE_CONFIG_DIR (none for the default), or, when they compute it (a Node
 // launcher), the one profile folder they name. dirs are in PATH order.

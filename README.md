@@ -441,6 +441,41 @@ them, or `absent` for none, a resolution every machine takes. `config adopt
 --preview --out` writes the same root into a new folder to read, never into
 this program's folder.
 
+### Launchers
+
+On Windows, each profile is started by a launcher of its own: `ruki-launch`,
+copied as `<launcher>.exe` (`claude`, `claude-work`...) beside a
+`<launcher>.launch` that names the real Claude Code by absolute path and the
+profile's folder (none for the default profile). Through it, arguments reach
+Claude Code as typed: `cmd` does not read `&`, `^` or `%NAME%` in them a
+second time. `RUKI_LAUNCH_EXPLAIN=1` makes a launcher say what it would
+start, and start nothing.
+
+```
+ruki-station config launchers --preview | --apply [--claude <claude.exe>]
+```
+
+`config launchers --preview` says the launchers this machine's profiles get,
+as the config group declares the profiles it enables, in
+`%LOCALAPPDATA%\Programs\ruki-launchers`; what each launcher's name runs now,
+in each shell's own order (`cmd`, PowerShell, which tries a `.ps1` first, Git
+Bash, and Node and Python, which find an `.exe` alone); and the command that
+puts the folder first in the user `PATH`, which the program never changes
+itself. A name gets a launcher when what it runs today, in every shell, is
+nothing, the real Claude Code, a launcher of Ruki's, or a `cmd` script that
+only sets `CLAUDE_CONFIG_DIR` to its profile's folder (or clears it) and
+starts Claude Code with its arguments alone; running `Sync-ClaudePlugins`
+first is allowed, and dropped. A name that runs anything else, as a Node
+launcher, a PowerShell script or a script that sets other variables, keeps
+it, said. A profile whose `projects` or `sessions` folder is not the one this
+machine's profiles share gets none, and nothing is made until that is
+settled. `--apply` makes them: each launcher's program, then its `.launch`,
+each written whole; a launcher in use is moved aside, never overwritten, and
+removed by a later `--apply` once it ends. Ruki's launchers are told by what
+they are, builds of `ruki-launch` of any release; any other file in the
+folder is refused and never touched. The real Claude Code is
+`~\.local\bin\claude.exe` unless `--claude` names another.
+
 ## Install
 
 With Go 1.26 or later:

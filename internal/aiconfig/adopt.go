@@ -1071,27 +1071,10 @@ func nonNil[T any](s []T) []T {
 
 // notShared says, for each profile, the folders of Shared it does not share
 // with most profiles: the folder most profiles use is the shared one, and on
-// a tie the default profile's.
+// a tie the default profile's (majority).
 func notShared(found []claudestate.Profile, decls []ProfileDecl) {
 	for _, name := range Shared {
-		real := make([]string, len(found))
-		count := map[string]int{}
-		def := ""
-		for i, p := range found {
-			if r, err := claudestate.RealPath(filepath.Join(p.ConfigDir, name)); err == nil {
-				real[i] = filepath.Clean(r)
-				count[real[i]]++
-				if decls[i].Default {
-					def = real[i]
-				}
-			}
-		}
-		most := ""
-		for _, folder := range slices.Sorted(maps.Keys(count)) {
-			if count[folder] > count[most] || count[folder] == count[most] && folder == def {
-				most = folder
-			}
-		}
+		most, real := majority(found, name)
 		for i := range decls {
 			if real[i] == "" || real[i] != most {
 				decls[i].NotShared = append(decls[i].NotShared, name)

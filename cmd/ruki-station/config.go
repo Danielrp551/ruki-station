@@ -28,6 +28,7 @@ The AI tools' configuration (milestone 4):
   ruki-station config adopt [--machine-only | --profile <id>]
   ruki-station config promote <key>...
   ruki-station config resolve <file> <pointer> --show | --take <digest>|absent
+  ruki-station config launchers --preview | --apply [--claude <claude.exe>]
 
 The config group keeps the declarations of that configuration the same on
 every machine, in a group of its own beside memory's and the workspace's,
@@ -86,6 +87,25 @@ not declare, and --machine-only this machine's own layers. It refuses while
 anything is to settle, and a file in the root that is not what it would
 write. config promote moves keys that are one value in every profile into
 the shared layer.
+
+config launchers --preview says the launchers this machine's profiles get,
+as the config group declares the profiles it enables: for each, a copy of
+ruki-launch.exe (installed beside this program) named as its launcher, with
+a .launch beside it that names the real Claude Code (--claude, by default
+~\.local\bin\claude.exe) and the profile's folder, in
+%LOCALAPPDATA%\Programs\ruki-launchers. A profile gets one when what its
+name runs today, in every shell (cmd, PowerShell, Git Bash, Node and
+Python), is nothing, the real Claude Code, a launcher of Ruki's, or a cmd
+script that only sets CLAUDE_CONFIG_DIR to its folder, or clears it, and
+starts Claude Code with its arguments alone; one whose name runs anything
+else (a Node launcher, a PowerShell script) keeps it, said. A profile whose
+projects or sessions folder is not the one this machine's profiles share
+gets none, and nothing is made until that is settled. It says what each name
+runs now, and the command that puts the folder first in the user PATH, which
+this program never changes. --apply makes them: each launcher's program,
+then its .launch, each written whole; a launcher in use is moved aside, and
+removed by a later --apply once it ends. It refuses a file in the folder that
+is not Ruki's (a build of ruki-launch, or its .launch), and never touches one.
 `
 
 // configLaunchers are the folders whose scripts may start Claude Code
@@ -108,6 +128,8 @@ func configRun(args []string, stdout, stderr io.Writer) int {
 			return configPromote(args[1:], stdout, stderr)
 		case "resolve":
 			return configResolve(args[1:], stdout, stderr)
+		case "launchers":
+			return launchersRun(args[1:], stdout, stderr)
 		}
 		if code, ok := rootedRun(configCmd, args, stdout, stderr); ok {
 			return code
