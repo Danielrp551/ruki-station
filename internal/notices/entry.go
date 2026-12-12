@@ -5,6 +5,7 @@ package notices
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 )
@@ -13,6 +14,23 @@ import (
 // of the user's own, whatever that one is: the second is the workspace
 // cycle's copy.
 var programs = []string{"/programs/ruki-station/ruki-station.exe", "/programs/ruki-station-workspace/ruki-station.exe"}
+
+// hookTimeout is how long Claude Code lets the entry run, in seconds: it ends
+// by itself long before.
+const hookTimeout = 10
+
+// Entry is the entry of the program installed at program, whose folder is
+// home: in exec form, so that no shell reads its paths.
+func Entry(program, home string) (string, error) {
+	data, err := json.Marshal(map[string]any{"type": "command", "command": program, "args": []string{"notices", "--hook", "--home", home}, "timeout": hookTimeout})
+	if err != nil {
+		return "", fmt.Errorf("notices: %w", err)
+	}
+	if !Ours(string(data)) {
+		return "", fmt.Errorf("notices: %s is not where this program is installed", program)
+	}
+	return string(data), nil
+}
 
 // Ours tells whether a handler of an event's hooks, by its JSON, is the entry
 // this program puts there: its installed program, started without a shell,

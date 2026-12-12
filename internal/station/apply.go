@@ -89,9 +89,14 @@ func (s Station) ProfileRun(id, claude string) (apply.Run, error) {
 	if err != nil {
 		return apply.Run{}, err
 	}
+	entry, err := s.noticesEntry(root, id)
+	if err != nil {
+		return apply.Run{}, err
+	}
 	applied := s.Config().appliedPath()
 	return apply.Run{
-		ID: id, File: filepath.Join(s.UserHome, declared[i].Folder, "settings.json"), Dir: filepath.Join(applied, id),
+		Entry: entry,
+		ID:    id, File: filepath.Join(s.UserHome, declared[i].Folder, "settings.json"), Dir: filepath.Join(applied, id),
 		Root: root, Machine: machine, Home: aiconfig.HomeOf(s.UserHome), Policy: policy,
 		Quiet: applyQuiet, Patience: applyPatience,
 		Doctor: apply.Claude{Exe: claude, Dir: filepath.Join(applied, ".claude-code"), Timeout: doctorTimeout},

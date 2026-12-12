@@ -8,6 +8,26 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- `ruki-station notices` says what waits for you on this machine, in a line or
+  a few, each with the command that looks at it: a preview of the config group
+  to approve, settings in conflict between the machines, changes that wait for
+  a word in a profile, a settings file that does not read or lost most of what
+  it held, a group that has not synchronized well for a day and why when that
+  is known (the clock, the access key, the remote, the disk), and, once, what
+  the group published that widens what a profile may do. Nothing when nothing
+  waits, and never a value.
+- A Claude Code session is told it as it starts, on the screen and for Claude,
+  by one hook of `SessionStart` that runs the installed program
+  (`notices --hook`: under two seconds, and never a failure). `config apply`
+  puts it in each profile it is run over; `notices --install --profile <id>`
+  in the settings file of any other, every other byte as it was, with
+  `--preview`; `--uninstall` takes it out, with `--all` of every profile here
+  that has it, and `--off` and `--on` turn a
+  profile's notices off and on for every machine. The hook is each machine's
+  own, and is never published.
+- Memory's group keeps how its last cycle went, as the others do, and each
+  keeps what a failed one failed for, since when they fail, and when the last
+  good one was.
 - `config apply --profile <id>` brings a profile's `settings.json` and what
   the config group declares of it together. What the group changed goes into
   the file, keeping every byte it does not change, once the installed Claude

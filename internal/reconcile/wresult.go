@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Danielrp551/ruki-station/internal/atomicfile"
+	"github.com/Danielrp551/ruki-station/internal/remote"
 )
 
 // lastCycle is the file, in a workspace group's state folder, that says
@@ -36,6 +37,14 @@ type CycleResult struct {
 	// on; or "failed", Error saying why.
 	Outcome string
 	Error   string `json:",omitempty"`
+	// Cause names what it failed for, by the error's type (remote.Cause), ""
+	// for another; Good is when the last one that did not fail ended, this one
+	// or one before, zero when none is known.
+	// Since is when the first of those that failed after it, or of all when
+	// none is known to have been good, began.
+	Cause string    `json:",omitempty"`
+	Good  time.Time `json:",omitzero"`
+	Since time.Time `json:",omitzero"`
 	// The counts are the report's (WorkspaceReport).
 	Read, Published, Written, Removed, Merged, Kept, Copies, Conflicts int
 }
@@ -48,7 +57,7 @@ func resultOf(c *wrun, err error, now time.Time) CycleResult {
 		Merged: len(r.Merged), Kept: len(r.Kept), Copies: len(r.Copies) + len(r.CopiesLater), Conflicts: len(r.Conflicts)}
 	switch {
 	case err != nil:
-		res.Outcome, res.Error = "failed", err.Error()
+		res.Outcome, res.Error, res.Cause = "failed", err.Error(), remote.Cause(err)
 	case r.Cut:
 		res.Outcome = "cut"
 	}
@@ -58,6 +67,21 @@ func resultOf(c *wrun, err error, now time.Time) CycleResult {
 // keepLastCycle writes res in the state folder state; a result not kept
 // leaves the one before, which a status says with its time.
 func keepLastCycle(state string, res CycleResult) {
+	if res.Outcome != "failed" {
+		res.Good = res.Ended
+	} else {
+		res.Since = res.Began
+		if was, found, err := LastCycle(state); found && err == nil {
+			if res.Good = was.Good; res.Good.IsZero() && was.Outcome != "failed" {
+				res.Good = was.Ended // one a release before this one kept
+			}
+			if was.Outcome == "failed" && !was.Since.IsZero() {
+				res.Since = was.Since
+			} else if was.Outcome == "failed" {
+				res.Since = was.Began
+			}
+		}
+	}
 	if data := encodeResult(res); data != nil {
 		_ = replaceUnflushed(filepath.Join(state, lastCycle), data)
 	}
@@ -69,7 +93,17 @@ func keepLastCycle(state string, res CycleResult) {
 // step 13e: a root that became part of a repository failed every cycle for
 // days under "done").
 func KeepFailedCycle(state string, began time.Time, err error) {
-	keepLastCycle(state, CycleResult{Began: began.UTC(), Ended: time.Now().UTC(), Outcome: "failed", Error: err.Error()})
+	keepLastCycle(state, CycleResult{Began: began.UTC(), Ended: time.Now().UTC(), Outcome: "failed", Error: err.Error(), Cause: remote.Cause(err)})
+}
+
+// KeepMemoryCycle keeps, in the state folder state of memory's group, how a
+// cycle of it begun at began ended: its own engine keeps none.
+func KeepMemoryCycle(state string, began time.Time, r Report, err error) {
+	if err != nil {
+		KeepFailedCycle(state, began, err)
+		return
+	}
+	keepLastCycle(state, CycleResult{Began: began.UTC(), Ended: time.Now().UTC(), Outcome: "done", Read: r.Read, Published: r.Published})
 }
 
 // encodeResult is res as JSON within maxResult, its error cut to fit (found

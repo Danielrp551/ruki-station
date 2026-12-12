@@ -45,24 +45,9 @@ var errPatch = errors.New("render: the settings file is not one this program can
 // written, the line ends, a byte order mark. What is new goes last, sorted,
 // in the file's own indentation. A nil raw is a new file.
 func Patch(raw []byte, e Edit, home Home) ([]byte, error) {
-	fresh := raw == nil
-	if fresh {
-		raw = []byte("{}\n")
-	}
-	at := bytes.IndexByte(raw, '{')
-	if body := bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf")); at < 0 || !json.Valid(body) || len(bytes.TrimSpace(raw[:at])) > 0 && !bytes.Equal(bytes.TrimSpace(raw[:at]), []byte("\xef\xbb\xbf")) {
-		return nil, errPatch
-	}
-	p := patcher{home: home, newline: "\n", unit: "  "}
-	if bytes.Contains(raw, []byte("\r\n")) {
-		p.newline = "\r\n"
-	}
-	top := scan(raw, at)
-	if len(top.parts) > 0 {
-		lead := string(raw[top.parts[0].start:top.parts[0].key])
-		if i := strings.LastIndexByte(lead, '\n'); i >= 0 && i+1 < len(lead) {
-			p.unit = lead[i+1:]
-		}
+	raw, p, top, err := opened(raw, home)
+	if err != nil {
+		return nil, err
 	}
 	// What changes, by the top member it is in.
 	whole := map[string]string{}
@@ -121,7 +106,36 @@ func Patch(raw []byte, e Edit, home Home) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	out = slices.Concat(raw[:at], out, raw[top.end:])
+	return closed(raw, top, out)
+}
+
+// opened reads raw, a settings file, to be patched: its text, a new file's
+// for nil, how it is written, and its members.
+func opened(raw []byte, home Home) ([]byte, patcher, span, error) {
+	if raw == nil {
+		raw = []byte("{}\n")
+	}
+	at := bytes.IndexByte(raw, '{')
+	if body := bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf")); at < 0 || !json.Valid(body) || len(bytes.TrimSpace(raw[:at])) > 0 && !bytes.Equal(bytes.TrimSpace(raw[:at]), []byte("\xef\xbb\xbf")) {
+		return nil, patcher{}, span{}, errPatch
+	}
+	p := patcher{home: home, newline: "\n", unit: "  "}
+	if bytes.Contains(raw, []byte("\r\n")) {
+		p.newline = "\r\n"
+	}
+	top := scan(raw, at)
+	if len(top.parts) > 0 {
+		lead := string(raw[top.parts[0].start:top.parts[0].key])
+		if i := strings.LastIndexByte(lead, '\n'); i >= 0 && i+1 < len(lead) {
+			p.unit = lead[i+1:]
+		}
+	}
+	return raw, p, top, nil
+}
+
+// closed is raw with out in the place of its object, top.
+func closed(raw []byte, top span, out []byte) ([]byte, error) {
+	out = slices.Concat(raw[:top.start], out, raw[top.end:])
 	if !json.Valid(bytes.TrimPrefix(out, []byte("\xef\xbb\xbf"))) {
 		return nil, errors.New("render: the patched file would not read: not written")
 	}

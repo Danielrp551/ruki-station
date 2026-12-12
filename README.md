@@ -573,6 +573,40 @@ only the file has stays its own, and what it says otherwise waits. What it
 remembers of each profile is in `config/applied/<id>` of the program's folder,
 on this machine alone.
 
+### Notices
+
+```
+ruki-station notices
+ruki-station notices --install --profile <id> [--preview] [--claude <claude.exe>]
+ruki-station notices --uninstall --profile <id> | --all [--preview]
+ruki-station notices --off | --on --profile <id>
+```
+
+`notices` says what waits for you, or needs your care, on this machine: a
+preview of the config group to approve, settings in conflict between the
+machines, changes that wait for a word, a settings file that does not read or
+lost most of what it held, a group that has not synchronized well for a day, and
+what the group published since it was last said that widens what a profile may
+do. At most six lines, each with the command that looks at it, never a value,
+and nothing when nothing waits. A name is said only when it is one a profile or
+a setting can have: whoever writes a declaration chooses it, and Claude reads
+this.
+
+A Claude Code session is told the same as it starts, on your screen and for
+Claude, who is told to ask you before running anything. One hook of
+`SessionStart` in the profile's `settings.json` runs the installed program for
+it: it reads this machine's own files alone, ends within two seconds and never
+fails. `config apply` puts it in each profile it is run over. `--install` puts
+it in any other, and changes no other byte of the file: it waits for the file
+to be still, has Claude Code check the result over a copy, keeps what the file
+held, and refuses a file that does not read, that lost what it held, that Claude
+Code says anything of, or whose profile has a hook of its own for a change of its
+settings. `--uninstall` takes it out, and gives back the very file there was when
+nobody wrote it since; `--all` does it in every profile of this machine that has
+it, declared or not, and with no config group too. `--off` turns a profile's
+notices off on every machine. The notices are for Windows so far, where a release
+is installed.
+
 ## Install
 
 With Go 1.26 or later:

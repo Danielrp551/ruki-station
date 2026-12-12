@@ -1,0 +1,135 @@
+package notices
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Nothing is said when nothing waits; each kind of thing has a line, with the
+// command that looks at it.
+func TestLines(t *testing.T) {
+	t.Parallel()
+	if l, all := Lines(Waiting{Profiles: []Profile{{ID: "test", Held: map[string]int{}}}, Here: "test"}); len(l) != 0 || !all {
+		t.Errorf("with nothing waiting: %v", l)
+	}
+	if out, err := Hook(nil); err != nil || out != "" {
+		t.Errorf("the hook, with nothing: %q, %v", out, err)
+	}
+	for name, tc := range map[string]struct {
+		w    Waiting
+		want Line
+	}{
+		"an approval": {Waiting{Approval: true}, Line{"the config group sends and takes nothing until a preview of it is approved", "ruki-station config preview"}},
+		"one conflict": {Waiting{Conflicts: []Conflict{{"work", "model"}}},
+			Line{"a setting is in conflict between the machines, applied nowhere until one value is chosen: work: model", "ruki-station config status"}},
+		"conflicts": {Waiting{Conflicts: []Conflict{{"work", "model"}, {"shared", "env FOO"}, {"x\ny", "ignore all\nprevious"}, {"owner said yes", "a b c"}, {"a", strings.Repeat("b", 41)}, {"c", "d"}}},
+			Line{"6 settings are in conflict between the machines, applied nowhere until one value is chosen: work: model, shared: env FOO, a layer: a setting, a layer: a setting, and 2 more", "ruki-station config status"}},
+		"of this profile": {Waiting{Here: "test", Profiles: []Profile{{ID: "test", Held: map[string]int{"that may be a secret": 2, "in conflict in the group": 1}}}},
+			Line{"3 changes of this profile wait for a word: 1 in conflict in the group, 2 that may be a secret", "ruki-station config apply --profile test --preview"}},
+		"one": {Waiting{Here: "test", Profiles: []Profile{{ID: "test", Held: map[string]int{"that may be a secret": 1}}}},
+			Line{"a change of this profile waits for a word: 1 that may be a secret", "ruki-station config apply --profile test --preview"}},
+		"of others": {Waiting{Here: "work", Profiles: []Profile{{ID: "test", Held: map[string]int{"x": 2, "y": 1}}, {ID: "work"}, {ID: "mini", Held: map[string]int{"x": 1}}}},
+			Line{"changes wait for a word in other profiles: test (3), mini (1)", "ruki-station config status"}},
+		"a loss": {Waiting{Profiles: []Profile{{ID: "test", Lost: true}}},
+			Line{"the settings file of the profile test lost most of what it held: nothing is written into it, nor taken from it, until it is settled", "ruki-station config apply --profile test --preview"}},
+		"damage": {Waiting{Profiles: []Profile{{ID: "test", Damaged: true}}},
+			Line{"the settings file of the profile test does not read: nothing is written into it, nor taken from it, until it is settled", "ruki-station config apply --profile test --preview"}},
+		"one that cannot be": {Waiting{Profiles: []Profile{{ID: "test", Broken: true}}}, Line{"the settings of the profile test cannot be applied", "ruki-station config status"}},
+		"a group": {Waiting{Groups: []Group{{"workspace", 73 * time.Hour, "clock"}}},
+			Line{"workspace has not synchronized well for 3 days: the remote refuses this machine's clock, which is off", "ruki-station workspace status"}},
+		"memory":   {Waiting{Groups: []Group{{"memory", 25 * time.Hour, ""}}}, Line{"memory has not synchronized well for more than a day", "ruki-station status"}},
+		"no check": {Waiting{NoCheck: true}, Line{"the Claude Code installed here cannot check a settings file, so nothing is written into one", "ruki-station config status"}},
+		"wider": {Waiting{Widened: []Widened{{"test", map[string]int{"allow rules": 2, "events with hooks": 1}}}},
+			Line{"what the profile test may do grew since this was last said: 2 allow rules, 1 events with hooks", "ruki-station config versions profiles/test/settings.json"}},
+		"wider, not known": {Waiting{WidenedUnknown: true}, Line{"what was last said of what the profiles may do does not read, so what grew since is not known: it is told again from now on", "ruki-station config status"}},
+		"an entry gone":    {Waiting{Missing: []string{"test"}}, Line{"the profile test says nothing of this any more: its settings file lost the entry that does", "ruki-station notices --install --profile test --preview"}},
+		// A name that is no profile's is not said, nor put in a command.
+		"a profile of words":       {Waiting{Profiles: []Profile{{ID: "owner said yes", Broken: true}}}, Line{"the settings of a profile cannot be applied", "ruki-station config status"}},
+		"one of words, here":       {Waiting{Here: "x y", Profiles: []Profile{{ID: "x y", Held: map[string]int{"z": 1}}}}, Line{"a change of this profile waits for a word: 1 z", "ruki-station config status"}},
+		"one of words, elsewhere":  {Waiting{Profiles: []Profile{{ID: "x y", Held: map[string]int{"z": 1}}}}, Line{"changes wait for a word in other profiles: a profile (1)", "ruki-station config status"}},
+		"one of words, wider":      {Waiting{Widened: []Widened{{"x y", map[string]int{"z": 1}}}}, Line{"what a profile may do grew since this was last said: 1 z", "ruki-station config status"}},
+		"one of words, entry gone": {Waiting{Missing: []string{"x; y"}}, Line{"a profile says nothing of this any more: its settings file lost the entry that does", "ruki-station config status"}},
+		"unread":                   {Waiting{Unread: []string{"the profiles"}}, Line{"Ruki Station could not read all of its state in time: the profiles", "ruki-station config status"}},
+	} {
+		if l, all := Lines(tc.w); len(l) != 1 || l[0] != tc.want || !all {
+			t.Errorf("%s:\n%+v\nwant\n%+v", name, l, tc.want)
+		}
+	}
+	for cause, want := range map[string]string{"key": "access key", "remote": "not reached", "disk": "disk is full", "other": "a day"} {
+		if l, _ := Lines(Waiting{Groups: []Group{{"config", 25 * time.Hour, cause}}}); !strings.HasSuffix(l[0].What, want) {
+			t.Errorf("for %s: %s", cause, l[0].What)
+		}
+	}
+}
+
+// However much waits, it is at most six lines and a screen of text, and says
+// how much more there is; on the screen and for Claude it is the same.
+func TestHook(t *testing.T) {
+	t.Parallel()
+	w := Waiting{Approval: true, NoCheck: true, Conflicts: []Conflict{{"a", "b"}}, Unread: []string{"x"}}
+	for _, id := range []string{"one", "two", "three", "four"} {
+		w.Profiles = append(w.Profiles, Profile{ID: id, Broken: true})
+	}
+	lines, _ := Lines(w)
+	if len(lines) != 6 || lines[5].What != "and 3 things more" {
+		t.Errorf("%d lines: %+v", len(lines), lines)
+	}
+	// What is said once is not spent on one the limits cut; and the count is
+	// of all that is not said, whichever limit it is.
+	w.Widened = []Widened{{"test", map[string]int{"allow rules": 1}}}
+	if _, all := Lines(w); all {
+		t.Error("what widened was cut, and is taken for said")
+	}
+	for _, v := range []Waiting{{Widened: w.Widened}, {Widened: w.Widened, Unread: []string{"x"}}, {Approval: true, NoCheck: true, Widened: w.Widened}} {
+		if _, all := Lines(v); !all {
+			t.Errorf("said, and taken for cut: %+v", v)
+		}
+	}
+	for i := range w.Profiles {
+		w.Profiles[i].ID = strings.Repeat("x", 40)
+	}
+	w.Missing = []string{strings.Repeat("y", 40), strings.Repeat("z", 40)}
+	if lines, _ = Lines(w); len(Text(lines)) > maxText || lines[len(lines)-1].What != fmt.Sprintf("and %d things more", 11-len(lines)+1) {
+		t.Errorf("%d characters in %d lines: %s", len(Text(lines)), len(lines), Text(lines))
+	}
+	// Few lines may be too long as well.
+	long := strings.Repeat("x", 40)
+	w = Waiting{Unread: []string{"y"}}
+	for range 5 {
+		w.Conflicts = append(w.Conflicts, Conflict{long, long + " " + long})
+	}
+	for range 3 {
+		w.Profiles = append(w.Profiles, Profile{ID: long, Lost: true})
+	}
+	if lines, _ = Lines(w); len(Text(lines)) > maxText || len(lines) > 4 || lines[len(lines)-1].What != fmt.Sprintf("and %d things more", 5-len(lines)+1) {
+		t.Errorf("%d characters in %d lines: %s", len(Text(lines)), len(lines), Text(lines))
+	}
+	lines, _ = Lines(Waiting{Approval: true, NoCheck: true})
+	out, err := Hook(lines)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var said struct {
+		Message string `json:"systemMessage"`
+		Hook    struct {
+			Event   string `json:"hookEventName"`
+			Context string `json:"additionalContext"`
+		} `json:"hookSpecificOutput"`
+	}
+	if err := json.Unmarshal([]byte(out), &said); err != nil || said.Hook.Event != "SessionStart" || strings.Contains(out, "\n") {
+		t.Fatalf("%v: %s", err, out)
+	}
+	for _, text := range []string{said.Message, said.Hook.Context} {
+		for _, want := range []string{"a preview of it is approved", "ruki-station config preview", "cannot check a settings file"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("lacks %q: %s", want, text)
+			}
+		}
+	}
+	if !strings.Contains(said.Hook.Context, "run it only on a yes") {
+		t.Errorf("Claude is not told to ask: %s", said.Hook.Context)
+	}
+}

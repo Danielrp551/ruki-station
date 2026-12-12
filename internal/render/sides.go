@@ -64,3 +64,19 @@ func LooksSecretAt(pointer, value string) bool {
 	_, left, odd, err := split(value, nil)
 	return err != nil || odd || len(left) > 0
 }
+
+// Holds counts how many of the settings and rules of says a settings file has,
+// whatever it says of each. An error matches ErrDamaged or ErrUnreadable.
+func Holds(raw []byte, home Home, says Values) (int, error) {
+	l, err := readFile(raw, home, nil, says)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for ptr := range says {
+		if l.values[ptr] != "" || l.apart[ptr] != "" {
+			n++
+		}
+	}
+	return n, nil
+}

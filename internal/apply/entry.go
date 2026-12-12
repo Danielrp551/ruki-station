@@ -1,0 +1,301 @@
+package apply
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/Danielrp551/ruki-station/internal/atomicfile"
+	"github.com/Danielrp551/ruki-station/internal/render"
+)
+
+// entryEvent is the event this program's own handler is of (design 35,
+// "Notices").
+const entryEvent = "SessionStart"
+
+// entryTimes is how often in a day the entry is put back in a file that had
+// it: past that, a session keeps writing an old copy of the file, and is left
+// to (S13).
+const entryTimes = 3
+
+// EntryDone is what became of this program's own entry in a run.
+type EntryDone int
+
+// What becomes of it: nothing, as it was as it should be; it was put in, or
+// right; it was taken out; it is not put back any more today; Claude Code
+// would refuse the file with it, or could not be asked; or the event is
+// written in a way this program does not touch.
+const (
+	EntryLeft EntryDone = iota
+	EntryPut
+	EntryTaken
+	EntryGoes
+	EntryRefused
+	EntryOdd
+)
+
+// entryDone remembers whether the file has the entry, and when it was put
+// back in one that had lost it.
+func (f *stateFile) entryDone(d EntryDone, want bool, now time.Time) {
+	f.Entry = f.entryToday(now)
+	if d == EntryPut && f.HasEntry {
+		f.Entry = append(f.Entry, now.UTC())
+	}
+	switch d {
+	case EntryPut:
+		f.HasEntry = true
+	case EntryLeft:
+		f.HasEntry = want
+	case EntryTaken:
+		f.HasEntry = false
+	case EntryGoes, EntryRefused, EntryOdd: // as it was
+	}
+}
+
+func (f stateFile) entryToday(now time.Time) []time.Time {
+	return slices.DeleteFunc(slices.Clone(f.Entry), func(at time.Time) bool { return now.Sub(at).Abs() > 24*time.Hour })
+}
+
+// entry puts this program's own entry in what the plan p makes of live, or
+// takes it out. The rest of the plan stands whatever becomes of it.
+func (r Run) entry(ctx context.Context, live []byte, f stateFile, p *render.Plan, out *Result) error {
+	out.Entry = EntryLeft
+	if r.Entry == nil || p.Lost() {
+		return nil
+	}
+	file := p.Live
+	if file == nil {
+		file = live
+	}
+	if file == nil && *r.Entry == "" {
+		return nil
+	}
+	with, err := render.PutEntry(file, entryEvent, *r.Entry, r.Policy.Ours)
+	if err != nil {
+		out.Entry = EntryOdd
+		return nil //nolint:nilerr // the file goes without it, which is said
+	}
+	if slices.Equal(with, file) {
+		return nil
+	}
+	if *r.Entry == "" {
+		// Nothing to ask of Claude Code: there is one hook less.
+		p.Live, out.Entry = with, EntryTaken
+		return nil
+	}
+	if len(f.entryToday(r.now())) >= entryTimes {
+		out.Entry = EntryGoes
+		return nil
+	}
+	if r.Doctor == nil {
+		out.Entry = EntryRefused
+		return nil
+	}
+	a := asker{doctor: r.Doctor, now: live}
+	if r.strict {
+		a.now = nil // a file it says anything of already is none to add to
+	}
+	problems, err := a.problems(ctx, with)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil || len(problems) > 0 {
+		out.Entry = EntryRefused
+		return nil //nolint:nilerr // the file goes without it, which is said
+	}
+	p.Live, out.Entry = with, EntryPut
+	return nil
+}
+
+var (
+	// ErrBare reports a settings file that holds next to nothing of what its
+	// profile declares: that is a loss, and nothing is added to it.
+	ErrBare = errors.New("apply: the settings file holds next to nothing of what the profile declares: it may have lost it, so it is left as it is")
+	// ErrWatched reports a profile with a hook of its own on a change of its
+	// settings: writing them would run it.
+	ErrWatched = errors.New("apply: the profile has a hook that runs when its settings change (ConfigChange): it is left as it is")
+	// ErrNoFile reports a profile with no settings file.
+	ErrNoFile = errors.New("apply: the profile has no settings file")
+	// ErrEntry reports an entry Claude Code would refuse, or could not be
+	// asked about.
+	ErrEntry = errors.New("apply: Claude Code says something is wrong with the settings file, or cannot be asked: it is left as it is")
+	// ErrOdd reports hooks written in a way this program does not touch.
+	ErrOdd = errors.New("apply: the settings file does not read, or its hooks of a session's start are no list: it is left as it is")
+)
+
+// PutEntry puts this program's own entry in the settings file, or takes it
+// out, and does nothing else: nothing is compared, declared, published nor
+// remembered, so it is for a profile no run is over too. It keeps what the
+// file held, writes as a run does, and puts nothing in a file that is not
+// whole; out of one it is taken all the same, as a hook whose program is gone
+// fails at every session. Taken out of the very file an earlier one made, given as made, what
+// is left is the file as it was before that one, to the byte.
+func (r Run) PutEntry(ctx context.Context, preview bool, made *Made) (Result, error) {
+	var out Result
+	if r.Entry == nil {
+		return out, errors.New("apply: no entry to put")
+	}
+	r.strict = true
+	s := r.store()
+	if !preview {
+		var release func()
+		var err error
+		if s, release, err = r.hold(); err != nil {
+			return out, err
+		}
+		defer release()
+	}
+	for n := 1; ; n++ {
+		err := r.putEntry(ctx, s, preview, made, &out)
+		if !errors.Is(err, errMoved) {
+			return out, err
+		}
+		if n == passes {
+			return out, fmt.Errorf("%w: %w, %d times", ErrBusy, err, n)
+		}
+	}
+}
+
+// Made is a file PutEntry put the entry in: where what it held before is
+// kept, and the entry.
+type Made struct {
+	Before string `json:"before"`
+	Entry  string `json:"entry"`
+}
+
+func (r Run) putEntry(ctx context.Context, s store, preview bool, made *Made, out *Result) error {
+	file, err := r.still(ctx)
+	if err != nil {
+		return err
+	}
+	switch {
+	case file.data != nil:
+	case *r.Entry == "":
+		return nil // there is none to take out
+	default:
+		return ErrNoFile
+	}
+	if *r.Entry != "" {
+		layers, err := r.lockedLayers(ctx)
+		if err != nil {
+			return err
+		}
+		if err := r.whole(file.data, layers); err != nil {
+			return err
+		}
+	}
+	p := render.Plan{}
+	if err := r.entry(ctx, file.data, stateFile{}, &p, out); err != nil {
+		return err
+	}
+	switch out.Entry {
+	case EntryRefused:
+		return ErrEntry
+	case EntryOdd:
+		return ErrOdd
+	case EntryTaken:
+		if was := r.before(file.data, made); was != nil {
+			p.Live = was
+		}
+	case EntryLeft, EntryPut, EntryGoes:
+	}
+	if preview || p.Live == nil {
+		return nil
+	}
+	// Beside what a repair takes the place of, and not a run's copies: this
+	// is no run, and a profile is not known by it.
+	if out.Copy, err = s.keep("replaced", file.data, r.now()); err != nil {
+		return err
+	}
+	return r.replace(file, p.Live)
+}
+
+// before is the file as it was before made, when now is what that made of it:
+// nobody wrote it since. Nil when it is not, or is not known.
+func (r Run) before(now []byte, made *Made) []byte {
+	if made == nil {
+		return nil
+	}
+	was, err := atomicfile.ReadFileLimit(made.Before, maxSettings)
+	if err != nil {
+		return nil
+	}
+	with, err := render.PutEntry(was, entryEvent, made.Entry, r.Policy.Ours)
+	if err != nil || !slices.Equal(with, now) {
+		return nil
+	}
+	return was
+}
+
+// whole tells whether a settings file is one to add to: it reads, holds most
+// of what its profile declares, and none of its hooks would run for the
+// change.
+func (r Run) whole(data []byte, layers render.Sources) error {
+	says, _, err := render.Says(layers, r.Home)
+	if err != nil {
+		return err
+	}
+	has, err := render.Holds(data, r.Home, says)
+	if err != nil {
+		return err
+	}
+	if has == 0 && len(says) > 0 || len(says) >= 5 && has*2 < len(says) {
+		return ErrBare
+	}
+	var f struct {
+		Hooks map[string]json.RawMessage `json:"hooks"`
+	}
+	if err := json.Unmarshal(trimMark(data), &f); err == nil {
+		if v, ok := f.Hooks["ConfigChange"]; ok && string(v) != "[]" {
+			return ErrWatched
+		}
+	}
+	return nil
+}
+
+// NoHooks tells whether the settings file turns every hook off.
+func (r Run) NoHooks() bool {
+	file, err := r.read()
+	if err != nil {
+		return false
+	}
+	var f struct {
+		Off bool `json:"disableAllHooks"`
+	}
+	return json.Unmarshal(trimMark(file.data), &f) == nil && f.Off
+}
+
+// HasEntry tells whether the settings file has this program's own entry. One
+// that does not read, or whose hooks are of another shape, has none when it
+// does not even name what the entry runs.
+func (r Run) HasEntry() (bool, error) {
+	file, err := r.read()
+	if err != nil || file.data == nil {
+		return false, err
+	}
+	without, err := render.PutEntry(file.data, entryEvent, "", r.Policy.Ours)
+	if err != nil && !bytes.Contains(file.data, []byte("ruki-station")) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("apply: %w", err)
+	}
+	return !slices.Equal(without, file.data), nil
+}
+
+// LostEntry tells whether the settings file reads, and has no entry.
+func (r Run) LostEntry() (bool, error) {
+	file, err := r.read()
+	if err != nil || file.data == nil {
+		return file.data == nil, err
+	}
+	without, err := render.PutEntry(file.data, entryEvent, "", r.Policy.Ours)
+	if err != nil {
+		return false, fmt.Errorf("apply: %w", err)
+	}
+	return slices.Equal(without, file.data), nil
+}

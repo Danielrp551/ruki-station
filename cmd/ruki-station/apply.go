@@ -193,6 +193,11 @@ func applyRun(args []string, stdout, stderr io.Writer) int {
 		}
 		return workspaceFail(configCmd, stderr, err)
 	}
+	if !a.preview {
+		if err := st.KeepEntry(r, res.Entry); err != nil {
+			fmt.Fprintln(stderr, "ruki-station:", err)
+		}
+	}
 	if a.asJSON {
 		return sayJSON(stdout, stderr, applied(r, res, a.preview))
 	}
@@ -271,12 +276,13 @@ type appliedJSON struct {
 	Unchecked string      `json:"unchecked,omitempty"`
 	Problems  int         `json:"claudeCodeRefuses,omitempty"`
 	Copy      string      `json:"copy,omitempty"`
+	Notices   string      `json:"noticesEntry,omitempty"`
 }
 
 func applied(r apply.Run, res apply.Result, preview bool) appliedJSON {
 	out := appliedJSON{Profile: r.ID, File: r.File, Preview: preview, Lost: res.Plan.Gone, Writes: []written{}, Publishes: []published{},
 		Waits: waits(res.Plan.Held), Own: waits(res.Plan.Kept), NotDone: waits(res.Plan.Untaken), Late: res.Late, Unseen: res.Unseen,
-		Problems: len(res.Problems), Copy: res.Copy}
+		Problems: len(res.Problems), Copy: res.Copy, Notices: saidEntry(res.Entry, preview)}
 	wrote := res.Wrote
 	if preview {
 		wrote = res.Plan.Wrote
@@ -300,6 +306,30 @@ func applied(r apply.Run, res apply.Result, preview bool) appliedJSON {
 		out.Unchecked = res.Unchecked.Error()
 	}
 	return out
+}
+
+// saidEntry says what became of the entry that tells a session what waits.
+func saidEntry(d apply.EntryDone, preview bool) string {
+	would := func(done, planned string) string {
+		if preview {
+			return planned
+		}
+		return done
+	}
+	switch d {
+	case apply.EntryPut:
+		return would("put in the file", "would be put in the file")
+	case apply.EntryTaken:
+		return would("taken out of the file", "would be taken out of the file")
+	case apply.EntryGoes:
+		return "not put back any more today: it keeps going, most likely as a session writes an old copy of the settings"
+	case apply.EntryRefused:
+		return "not put in the file: Claude Code does not take it with it, or cannot be asked"
+	case apply.EntryOdd:
+		return "left as it is: the hooks of a session's start are no list in the file"
+	case apply.EntryLeft:
+	}
+	return ""
 }
 
 func where(machine bool) string {
@@ -354,7 +384,10 @@ func sayApplied(w io.Writer, r apply.Run, res apply.Result, preview bool, again 
 		sayNotDone(w, v)
 		return
 	}
-	if len(v.Writes)+len(v.Publishes)+len(v.Resumed)+len(v.Waits)+len(v.Own)+len(v.NotDone)+len(v.Late) == 0 {
+	if v.Notices != "" {
+		fmt.Fprintf(w, "\nThe entry that tells this profile's sessions what waits (ruki-station notices): %s.\n", v.Notices)
+	}
+	if len(v.Writes)+len(v.Publishes)+len(v.Resumed)+len(v.Waits)+len(v.Own)+len(v.NotDone)+len(v.Late)+len(v.Notices) == 0 {
 		fmt.Fprintln(w, "They say the same: nothing to do.")
 	}
 	if len(v.Waits) > 0 {

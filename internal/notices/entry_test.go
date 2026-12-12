@@ -1,6 +1,21 @@
 package notices
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
+
+// The entry is made for an installed program alone, and is known as one.
+func TestEntry(t *testing.T) {
+	t.Parallel()
+	e, err := Entry(`C:\Users\Person\AppData\Local\Programs\ruki-station\ruki-station.exe`, `C:\Users\Person\.ruki-station`)
+	if err != nil || !Ours(e) || !strings.Contains(e, `"args":["notices","--hook","--home","C:\\Users\\Person\\.ruki-station"]`) || !strings.Contains(e, `"timeout":10`) {
+		t.Errorf("%s, %v", e, err)
+	}
+	if e, err := Entry(`C:\src\ruki-station.exe`, `C:\x`); err == nil {
+		t.Errorf("a program installed nowhere: %s", e)
+	}
+}
 
 // The entry is known by its program and what it is asked, however the path is
 // written, and nothing else is.

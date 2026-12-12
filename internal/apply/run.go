@@ -51,12 +51,19 @@ type Run struct {
 	Home    render.Home
 	Policy  render.Policy
 	Doctor  Doctor
+	// Entry is this program's own handler of a session's start, to be in the
+	// file beside what is declared: nil leaves what there is of it, and one
+	// that says nothing takes it out (Policy.Ours tells it).
+	Entry *string
 	// Quiet is how long the file must have been still before it is read, and
 	// Patience how long a run waits for that.
 	Quiet, Patience time.Duration
 	// Now and Sleep are the clock's, for tests; nil for the system's.
 	Now   func() time.Time
 	Sleep func(ctx context.Context, d time.Duration) error
+	// strict has Claude Code say nothing at all of a file that is given the
+	// entry, and not only nothing new.
+	strict bool
 	// at is told each step as it is about to be done: a test stops there.
 	at func(step string) error
 }
@@ -86,6 +93,8 @@ type Result struct {
 	Problems  []string
 	Unchecked error
 	Unseen    []string
+	// Entry is what became of this program's own entry.
+	Entry EntryDone
 	// Late are the answers for what changed while the run was at it, by the
 	// name each was for: nothing was done of them.
 	Late []string
@@ -323,8 +332,11 @@ func (r Run) Preview(ctx context.Context) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	out.Plan, err = r.look(ctx, in, r.Policy.Take, &out)
+	if out.Plan, err = r.look(ctx, in, r.Policy.Take, &out); err != nil {
+		return out, err
+	}
 	out.with(out.Plan, refused)
+	err = r.entry(ctx, in.Live, f, &out.Plan, &out)
 	return out, err
 }
 
@@ -397,10 +409,13 @@ func (r Run) pass(ctx context.Context, s store, g *progress, out *Result) error 
 	g.late(p, out)
 	g.untaken = append(g.untaken, p.Untaken...)
 	p.Untaken = g.untaken
-	out.Plan = p
+	out.Plan, out.Entry = p, EntryLeft
 	out.with(p, refused)
 	if p.Lost() {
 		return nil // nothing is done over it, nor remembered
+	}
+	if err := r.entry(ctx, in.Live, f, &p, out); err != nil {
+		return err
 	}
 	if p.Begin != nil {
 		// Claude Code was asked in between, which takes seconds: nothing is
@@ -441,6 +456,9 @@ func (r Run) pass(ctx context.Context, s store, g *progress, out *Result) error 
 		return err
 	}
 	f.State, f.Applied = p.State, r.now().UTC()
+	if r.Entry != nil {
+		f.entryDone(out.Entry, *r.Entry != "", r.now())
+	}
 	if key != "" {
 		f.Asked = key
 	}

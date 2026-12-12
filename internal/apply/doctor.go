@@ -82,6 +82,9 @@ func (c Claude) Native() error {
 	return fmt.Errorf("%w: %s is a script: name the program it starts", ErrNoDoctor, c.Exe)
 }
 
+// trimMark is a file's text without its byte order mark.
+func trimMark(data []byte) []byte { return bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")) }
+
 // Build names the program: its path, size and time, and the version it says,
 // as what is started may be a script that stays while the program behind it
 // changes.
@@ -101,14 +104,28 @@ func (c Claude) Hidden() []string {
 	return nil
 }
 
-// learnt is what is known of build, if it was asked.
+// Useless tells whether this build, when it was last asked what its check is
+// worth, was worth nothing: no settings file is written until that changes.
+func (c Claude) Useless() bool {
+	l, ok := c.recorded(c.Build())
+	return ok && !l.Usable
+}
+
+// learnt is what is known of build, if it was asked; what was not usable some
+// time ago is to be asked again.
 func (c Claude) learnt(build string) (learnt, bool) {
+	l, ok := c.recorded(build)
+	return l, ok && (l.Usable || time.Since(l.At).Abs() <= again)
+}
+
+// recorded is what was last learnt of build, whenever it was.
+func (c Claude) recorded(build string) (learnt, bool) {
 	data, err := atomicfile.ReadFileLimit(filepath.Join(c.Dir, "doctor.json"), 1<<16)
 	if err != nil {
 		return learnt{}, false
 	}
 	var l learnt
-	if json.Unmarshal(data, &l) != nil || l.Build != build || !l.Usable && time.Since(l.At).Abs() > again {
+	if json.Unmarshal(data, &l) != nil || l.Build != build {
 		return learnt{}, false
 	}
 	return l, true

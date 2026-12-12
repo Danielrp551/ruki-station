@@ -1,0 +1,312 @@
+package notices
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+)
+
+// Waiting is what waits for the owner on this machine, or needs their care:
+// counted, and named by nothing that is a value, or the text of a rule.
+type Waiting struct {
+	// Approval is set when no cycle of the config group runs before a preview
+	// of it is approved.
+	Approval bool
+	// Conflicts are the settings the group holds in conflict, by layer and
+	// name, as they were given: said only when plainly a name.
+	Conflicts []Conflict
+	// Profiles are those applied here. Here is the one the session is of, ""
+	// for none of them.
+	Profiles []Profile
+	Here     string
+	// NoCheck is set when the Claude Code here cannot check a settings file:
+	// nothing is written into one.
+	NoCheck bool
+	// Missing are the profiles that had this program's own entry, and do not
+	// now: nothing is told in their sessions.
+	Missing []string
+	// Groups are those with no good cycle for longer than they should.
+	Groups []Group
+	// Widened are the profiles for which the group published, since it was
+	// last said, what widens what they may do.
+	Widened []Widened
+	// WidenedUnknown is set when what was last said of it does not read: what
+	// is new cannot be told.
+	WidenedUnknown bool
+	// Unread are the parts that could not be read, or not in time.
+	Unread []string
+}
+
+// Conflict is a setting in conflict in one layer.
+type Conflict struct{ Layer, Name string }
+
+// Profile is one profile applied here, and what waits of it.
+type Profile struct {
+	ID string
+	// Held counts what waits for a word, by why.
+	Held map[string]int
+	// Lost is a settings file that lost most of what it held, Damaged one
+	// that does not read, and Broken one that cannot be applied for another
+	// reason.
+	Lost, Damaged, Broken bool
+}
+
+// Group is a group of files that does not synchronize, for how long, and
+// why, when that is known (remote.Cause).
+type Group struct {
+	Name  string
+	For   time.Duration
+	Cause string
+}
+
+// Widened counts, by kind, what widens a profile.
+type Widened struct {
+	Profile string
+	Kinds   map[string]int
+}
+
+// Line is one thing said: what waits, and the command that looks at it.
+type Line struct{ What, Command string }
+
+const (
+	maxLines = 6
+	maxText  = 900
+)
+
+// Any writer of a declaration chooses the names in it, and this text is read
+// by Claude: plain is what a setting's must be to be said, with no space to
+// make words with, and id a profile's, as the group's layout has them.
+var (
+	plain = regexp.MustCompile(`^[A-Za-z0-9._@:/-]{1,40}$`)
+	id    = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,39}$`)
+)
+
+// setting is a setting's name, an entry's after the one it is in, when each
+// may be said.
+func setting(name string) string {
+	parts := strings.Split(name, " ")
+	if len(parts) > 2 || slices.ContainsFunc(parts, func(p string) bool { return !plain.MatchString(p) }) {
+		return "a setting"
+	}
+	return name
+}
+
+// the says the profile id, when that is one.
+func the(profile string) string {
+	if id.MatchString(profile) {
+		return "the profile " + profile
+	}
+	return "a profile"
+}
+
+// of is a command over a profile, or the one that says them all when its
+// name is none to say.
+func of(command, profile, then string) string {
+	if !id.MatchString(profile) {
+		return "ruki-station config status"
+	}
+	return command + " --profile " + profile + then
+}
+
+// Lines are what is said of w, none when nothing waits: one for each kind of
+// thing, the most pressing first, at most six. all tells whether what is said
+// once, what widened, is among them: the next time says it otherwise.
+func Lines(w Waiting) (lines []Line, all bool) {
+	var out []Line
+	add := func(command, format string, args ...any) {
+		out = append(out, Line{fmt.Sprintf(format, args...), command})
+	}
+	if w.Approval {
+		add("ruki-station config preview", "the config group sends and takes nothing until a preview of it is approved")
+	}
+	if n := len(w.Conflicts); n > 0 {
+		add("ruki-station config status", "%s in conflict between the machines, applied nowhere until one value is chosen: %s", settings(n), names(w.Conflicts))
+	}
+	var others []string
+	for _, p := range w.Profiles {
+		command := of("ruki-station config apply", p.ID, " --preview")
+		switch {
+		case p.Lost, p.Damaged:
+			why := "does not read"
+			if p.Lost {
+				why = "lost most of what it held"
+			}
+			add(command, "the settings file of %s %s: nothing is written into it, nor taken from it, until it is settled", the(p.ID), why)
+		case p.Broken:
+			add("ruki-station config status", "the settings of %s cannot be applied", the(p.ID))
+		case len(p.Held) == 0:
+		case p.ID == w.Here:
+			add(command, "%s of this profile %s for a word: %s", changes(sum(p.Held)), wait(sum(p.Held)), counted(p.Held))
+		default:
+			others = append(others, fmt.Sprintf("%s (%d)", strings.TrimPrefix(the(p.ID), "the profile "), sum(p.Held)))
+		}
+	}
+	if len(others) > 0 {
+		add("ruki-station config status", "changes wait for a word in other profiles: %s", strings.Join(others, ", "))
+	}
+	for _, g := range w.Groups {
+		add("ruki-station "+map[bool]string{true: "", false: g.Name + " "}[g.Name == "memory"]+"status", "%s has not synchronized well for %s%s", g.Name, days(g.For), because(g.Cause))
+	}
+	if w.NoCheck {
+		add("ruki-station config status", "the Claude Code installed here cannot check a settings file, so nothing is written into one")
+	}
+	for _, p := range w.Missing {
+		add(of("ruki-station notices --install", p, " --preview"), "%s says nothing of this any more: its settings file lost the entry that does", the(p))
+	}
+	once := len(out)
+	for _, v := range w.Widened {
+		add("ruki-station config versions profiles/"+v.Profile+"/settings.json", "what %s may do grew since this was last said: %s", the(v.Profile), counted(v.Kinds))
+		if !id.MatchString(v.Profile) {
+			out[len(out)-1].Command = "ruki-station config status"
+		}
+	}
+	if w.WidenedUnknown {
+		add("ruki-station config status", "what was last said of what the profiles may do does not read, so what grew since is not known: it is told again from now on")
+	}
+	once = len(out) - once
+	if len(w.Unread) > 0 {
+		add("ruki-station config status", "Ruki Station could not read all of its state in time: %s", strings.Join(w.Unread, ", "))
+	}
+	last := len(out)
+	if len(w.Unread) > 0 {
+		last--
+	}
+	kept := capped(out)
+	return kept, once == 0 || len(kept) == len(out) || last < len(kept)
+}
+
+// capped keeps the first lines, and says how many more there are: no more than
+// six, nor more text than a screen takes.
+func capped(lines []Line) []Line {
+	for n := len(lines); n > 1; n-- {
+		out := lines
+		if n < len(lines) {
+			out = append(slices.Clone(lines[:n-1]), Line{fmt.Sprintf("and %d things more", len(lines)-n+1), "ruki-station config status"})
+		}
+		if len(out) <= maxLines && len(text(out)) <= maxText {
+			return out
+		}
+	}
+	return lines
+}
+
+// text is what is shown on the owner's screen.
+func text(lines []Line) string {
+	var b strings.Builder
+	for i, l := range lines {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString("Ruki Station: " + l.What + " (" + l.Command + ")")
+	}
+	return b.String()
+}
+
+// Text is lines as a person reads them, "" for none.
+func Text(lines []Line) string { return text(lines) }
+
+// context is what Claude is told: the same, and what to do with it.
+func context(lines []Line) string {
+	var b strings.Builder
+	b.WriteString("Ruki Station, for the owner of this machine. Tell them, in their language, at the first chance, and ask in the chat before running anything that changes something; run it only on a yes.")
+	for _, l := range lines {
+		b.WriteString("\n- " + l.What + ". To look, changing nothing: " + l.Command)
+	}
+	return b.String()
+}
+
+// Hook is what a SessionStart hook prints for lines: the same on the owner's
+// screen and for Claude. "" for none: a session is not told that all is well.
+func Hook(lines []Line) (string, error) {
+	if len(lines) == 0 {
+		return "", nil
+	}
+	data, err := json.Marshal(map[string]any{
+		"systemMessage":      text(lines),
+		"hookSpecificOutput": map[string]string{"hookEventName": "SessionStart", "additionalContext": context(lines)},
+	})
+	if err != nil {
+		return "", fmt.Errorf("notices: %w", err)
+	}
+	return string(data), nil
+}
+
+func settings(n int) string {
+	if n == 1 {
+		return "a setting is"
+	}
+	return fmt.Sprintf("%d settings are", n)
+}
+
+func changes(n int) string {
+	if n == 1 {
+		return "a change"
+	}
+	return fmt.Sprintf("%d changes", n)
+}
+
+func wait(n int) string {
+	if n == 1 {
+		return "waits"
+	}
+	return "wait"
+}
+
+// names says the first of cs, each by its layer.
+func names(cs []Conflict) string {
+	var out []string
+	for i, c := range cs {
+		if i == 4 {
+			out = append(out, fmt.Sprintf("and %d more", len(cs)-i))
+			break
+		}
+		layer := "a layer"
+		if id.MatchString(c.Layer) {
+			layer = c.Layer
+		}
+		out = append(out, layer+": "+setting(c.Name))
+	}
+	return strings.Join(out, ", ")
+}
+
+func sum(counts map[string]int) int {
+	n := 0
+	for _, c := range counts {
+		n += c
+	}
+	return n
+}
+
+func counted(counts map[string]int) string {
+	var out []string
+	for _, what := range slices.Sorted(maps.Keys(counts)) {
+		out = append(out, fmt.Sprintf("%d %s", counts[what], what))
+	}
+	return strings.Join(out, ", ")
+}
+
+func days(d time.Duration) string {
+	if n := int(d / (24 * time.Hour)); n > 1 {
+		return fmt.Sprintf("%d days", n)
+	}
+	return "more than a day"
+}
+
+// because says a cause, as remote.Cause names it.
+func because(cause string) string {
+	switch cause {
+	case "clock":
+		return ": the remote refuses this machine's clock, which is off"
+	case "key":
+		return ": the remote refuses this machine's access key"
+	case "remote":
+		return ": the remote is not reached"
+	case "disk":
+		return ": the disk is full"
+	}
+	return ""
+}

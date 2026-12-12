@@ -116,3 +116,13 @@ func (r Run) Show(ctx context.Context, id string) (Shown, error) {
 	}
 	return Shown{}, fmt.Errorf("%w: %s", ErrNoName, id)
 }
+
+// Widens are what the group's layers give the profile now that widens what it
+// may do.
+func (r Run) Widens() ([]render.Wide, error) {
+	layers, err := r.layers()
+	if err != nil {
+		return nil, err
+	}
+	return render.WideOf(layers, r.Home)
+}

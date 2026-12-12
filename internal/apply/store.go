@@ -76,6 +76,11 @@ type stateFile struct {
 	// last asked about, and which: what it refused then, it would again.
 	Applied time.Time `json:"applied,omitzero"`
 	Asked   string    `json:"asked,omitempty"`
+	// HasEntry is that the file was left with this program's own entry, and
+	// Entry when it was put back in one that had lost it, the last times
+	// (entryTimes).
+	HasEntry bool        `json:"hasEntry,omitempty"`
+	Entry    []time.Time `json:"entry,omitempty"`
 }
 
 const stateVersion = 1

@@ -11,9 +11,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/Danielrp551/ruki-station/internal/atomicfile"
 	"github.com/Danielrp551/ruki-station/internal/identity"
+	"github.com/Danielrp551/ruki-station/internal/lockfile"
 	"github.com/Danielrp551/ruki-station/internal/memory"
 	"github.com/Danielrp551/ruki-station/internal/reconcile"
 	"github.com/Danielrp551/ruki-station/internal/remote"
@@ -434,11 +436,23 @@ func (s Station) member() (reconcile.Machine, error) {
 	return s.machine(id)
 }
 
-// Sync runs one cycle over Claude Code's memory, or only previews it.
+// Sync runs one cycle over Claude Code's memory, or only previews it. How a
+// cycle went is kept, as the other groups' is, one that failed before it
+// began too; but not one a person stopped, nor one that found another at it,
+// which say nothing of the next.
 func (s Station) Sync(ctx context.Context, p Policy, preview bool) (reconcile.Report, error) {
 	if s.group != memoryGroup {
 		return reconcile.Report{}, fmt.Errorf("station: this synchronizes memory, not the %s", s.groupName())
 	}
+	began := time.Now()
+	r, err := s.syncMemory(ctx, p, preview)
+	if !preview && ctx.Err() == nil && !errors.Is(err, ErrNotSetUp) && !errors.Is(err, lockfile.ErrHeld) {
+		reconcile.KeepMemoryCycle(s.stateDir(), began, r, err)
+	}
+	return r, err
+}
+
+func (s Station) syncMemory(ctx context.Context, p Policy, preview bool) (reconcile.Report, error) {
 	m, err := s.member()
 	if err != nil {
 		return reconcile.Report{}, err
