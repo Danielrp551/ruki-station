@@ -316,7 +316,7 @@ func (s Station) ResolveConfig(ctx context.Context, rel, ptr, take string) error
 
 // Pointer is the JSON Pointer of a top-level member named key.
 func Pointer(key string) string {
-	return "/" + strings.NewReplacer("~", "~0", "/", "~1").Replace(key)
+	return decl.Pointer(key)
 }
 
 // PromoteConfig moves each key into the shared layer, taking it out of

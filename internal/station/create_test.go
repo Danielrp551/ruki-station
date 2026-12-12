@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Danielrp551/ruki-station/internal/decl"
 	"github.com/Danielrp551/ruki-station/internal/link"
 )
 
@@ -149,13 +150,19 @@ func TestCreateLikeKeepsRemovalsDropsGenerations(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeAt(t, filepath.Join(root, "profiles", "work", "settings.json"),
-		"{\n  \"$ruki\": {\n    \"generations\": {\n      \"/language\": 2\n    },\n    \"removed\": [\n      \"/env/X\"\n    ]\n  },\n  \"language\": \"es\"\n}\n")
+		"{\n  \"$ruki\": {\n    \"generations\": {\n      \"/language\": 2\n    },\n    \"removed\": [\n      \"/env/X\",\n      \"/permissions/deny\"\n    ]\n  },\n  \"language\": \"es\"\n}\n")
 	if _, err := laptop.CreateProfile(ctx, CreateOptions{ID: "test", Like: "work"}); err != nil {
 		t.Fatal(err)
 	}
-	got := readRoot(t, laptop, "profiles/test/settings.json")
-	if strings.Contains(got, "generations") || !strings.Contains(got, `"/env/X"`) || !strings.Contains(got, `"language": "es"`) {
+	// /permissions/deny names no setting nor rule: the new file would be held
+	// for it, every cycle, as one a person wrote.
+	const rel = "profiles/test/settings.json"
+	got := readRoot(t, laptop, rel)
+	if strings.Contains(got, "generations") || !strings.Contains(got, `"/env/X"`) || strings.Contains(got, `"/permissions/deny"`) || !strings.Contains(got, `"language": "es"`) {
 		t.Errorf("the layer taken:\n%s", got)
+	}
+	if out, err := decl.Edited(rel, nil, []byte(got)); err != nil || string(out) != got {
+		t.Errorf("the next cycle would hold it: %v", err)
 	}
 }
 

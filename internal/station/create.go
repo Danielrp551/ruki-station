@@ -445,6 +445,17 @@ func likeLayer(root, like string) (json.RawMessage, error) {
 	if len(cs) > 0 {
 		return nil, fmt.Errorf("station: %s holds %d settings in conflict: settle them with config resolve, then create", rel, len(cs))
 	}
+	// A removal there that names nothing, which an older release takes from a
+	// person's hand, would hold the new file every cycle: it is not copied.
+	layer, err := decl.Read(rel, data)
+	if err != nil {
+		return nil, fmt.Errorf("station: %s: %w", rel, err)
+	}
+	for _, ptr := range layer.RemovedUnknown {
+		if data, err = decl.DropRemoval(rel, data, ptr); err != nil {
+			return nil, fmt.Errorf("station: %s: %w", rel, err)
+		}
+	}
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(data, &top); err != nil {
 		return nil, fmt.Errorf("station: %s: %w", rel, err)

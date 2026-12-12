@@ -5,7 +5,14 @@ checks its own folds are order-free and grouping-free, then writes
 cases.jsonl: base, two sides and the merge this reference makes, one case a
 line, which the Go merge must make too.
 
-Usage: python reference.py [count]   (writes cases.jsonl beside this file)
+Step 14e keeps what is empty in a setting's value, in a settings layer, and
+autoMode's empty lists (design 35, S8). KEEP says whether this run does.
+cases.jsonl is written without it, as it always was, and holds nothing empty;
+empties.jsonl is written with it. The merge of two files that hold nothing
+empty is one and the same either way, which the run checks on every case.
+
+Usage: python reference.py [count]
+(writes cases.jsonl and empties.jsonl beside this file)
 """
 import itertools
 import json
@@ -20,6 +27,7 @@ SETTINGS_SETS = {
 }
 SETTINGS_MAPS = {"enabledPlugins", "extraKnownMarketplaces", "modelSettings", "env", "hooks"}
 ABSENT = None
+KEEP = False
 
 
 def kind_of(path):
@@ -62,12 +70,19 @@ def pruned(x):
     return x
 
 
-def canon(x):
-    """A value's canonical text; ABSENT when nothing is left of it."""
+def text(x):
+    return json.dumps(x, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+def canon(x, ptr=""):
+    """A value's canonical text; ABSENT when it is none. ptr is the unit's in
+    a settings layer, "" in any other file."""
+    if KEEP and ptr:
+        return ABSENT if x == [] and ptr.startswith("/hooks/") else text(x)
     x = pruned(x)
     if x is EMPTIED:
         return ABSENT
-    return json.dumps(x, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return text(x)
 
 
 def entry(value):
@@ -76,7 +91,7 @@ def entry(value):
 
 def entry_value(e):
     d = json.loads(e)
-    return ABSENT if d.get("absent") else canon(d["value"])
+    return ABSENT if d.get("absent") else text(d["value"])
 
 
 # A unit's state: ("A", value, gen) agreed, or ("C", frozenset of entries, gen).
@@ -107,6 +122,10 @@ def split(path, doc):
     if doc is None:
         return units, sets, frozenset(removed)
     k = kind_of(path)
+
+    def unit(p, v):
+        units[p] = ("A", canon(v, p if k == "layer" else ""), 0)
+
     for name, v in doc.items():
         if name == RESERVED:
             continue
@@ -116,14 +135,14 @@ def split(path, doc):
                 if m in SETTINGS_SETS[name]:
                     sets[ptr + "/" + esc(m)] = frozenset(mv)
                 else:
-                    units[ptr + "/" + esc(m)] = ("A", canon(mv), 0)
+                    unit(ptr + "/" + esc(m), mv)
         elif (k == "layer" and name in SETTINGS_MAPS) or (k == "profile" and name == "links"):
             for e, ev in v.items():
-                units[ptr + "/" + esc(e)] = ("A", canon(ev), 0)
+                unit(ptr + "/" + esc(e), ev)
         elif k == "profile" and name == "shared":
             sets[ptr] = frozenset(v)
         else:
-            units[ptr] = ("A", canon(v), 0)
+            unit(ptr, v)
     r = doc.get(RESERVED, {})
     for ptr, c in r.get("conflicts", {}).items():
         units[ptr] = ("C", frozenset(json.dumps(e, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
@@ -136,7 +155,9 @@ def split(path, doc):
 
 
 def join(units, sets, removed):
-    """A document from its parts, as the reference writes it."""
+    """A document from its parts, as the reference writes it. Each value is
+    canonical, so nothing is pruned but a set with no element, which KEEP
+    writes when it is one of autoMode's."""
     doc, conflicts, gens = {}, {}, {}
     for ptr, s in units.items():
         if s[0] == "C":
@@ -151,6 +172,8 @@ def join(units, sets, removed):
             else:
                 doc.setdefault(parts[0], {})[parts[1]] = json.loads(s[1])
     for ptr, elements in sets.items():
+        if not elements and not (KEEP and ptr.startswith("/autoMode/")):
+            continue
         parts = unesc(ptr)
         if len(parts) == 1:
             doc[parts[0]] = sorted(elements)
@@ -165,8 +188,7 @@ def join(units, sets, removed):
         r["removed"] = sorted(removed)
     if r:
         doc[RESERVED] = r
-    doc = pruned(doc)
-    return {} if doc is EMPTIED else doc
+    return doc
 
 
 def merge(path, base, a, b):
@@ -186,7 +208,10 @@ def merge(path, base, a, b):
             x, y, z = e in ea, e in eb, e in eo
             if (x if (x == y or y == z) else y):
                 keep.add(e)
-        sets[ptr] = frozenset(keep)
+        # Empty, it stays only as a side's own empty list does, three ways.
+        x, y, z = (s.get(ptr) == frozenset() for s in (sa, sb, so))
+        if keep or (x if (x == y or y == z) else y):
+            sets[ptr] = frozenset(keep)
     removed = set()
     for p in ra | rb | ro:
         x, y, z = p in ra, p in rb, p in ro
@@ -197,6 +222,8 @@ def merge(path, base, a, b):
 
 # Random declarations and edits, over the settings layer's shapes and plain
 # files'.
+HOOKS = ['[{"hooks":[{"args":[],"command":"a.exe"}]}]', '[{"hooks":[{"command":"a.exe"}]}]',
+         '[{"hooks":[{"args":["x"],"command":"a.exe"}]}]', '[{"hooks":[{"args":[],"command":"a.exe"}],"matcher":"Bash"}]']
 VALUES = [ABSENT, '"opus"', '"sonnet"', "1", "1.5", "true", "null", '"été"', '"<a&b>"', '{"a":1}',
           '{"a":null}', '[1,2]', '[null,1]']
 RULES = ["Bash(ls)", "Bash(git status)", "Read(//c/x/**)", "WebFetch(domain:a.b)", "Edit(src/**)"]
@@ -208,16 +235,24 @@ PATHS = ["profiles/default/settings.json", "profiles/work/local.json", "shared/s
 def unit_pointers(path):
     k = kind_of(path)
     if k == "layer":
-        return ["/model", "/language", "/permissions/defaultMode", "/env/A", "/env/B~1C", "/enabledPlugins/p@m"]
+        more = ["/hooks/Stop", "/hooks/PreToolUse"] if KEEP else []
+        return ["/model", "/language", "/permissions/defaultMode", "/env/A", "/env/B~1C", "/enabledPlugins/p@m"] + more
     if k == "profile":
         return ["/folder", "/launcher", "/links/agents"]
     return ["/one", "/two", "/three"]
 
 
+def values_of(path, ptr):
+    if ptr.startswith("/hooks/"):
+        return [ABSENT] + HOOKS
+    return VALUES + ["[]", "{}", '{"a":[]}', "[[],1]"] if KEEP and kind_of(path) == "layer" else VALUES
+
+
 def set_pointers(path):
     k = kind_of(path)
     if k == "layer":
-        return ["/permissions/allow", "/permissions/deny", "/autoMode/environment"]
+        more = ["/autoMode/allow", "/autoMode/hard_deny"] if KEEP else []
+        return ["/permissions/allow", "/permissions/deny", "/autoMode/environment"] + more
     if k == "profile":
         return ["/shared"]
     return []
@@ -228,10 +263,10 @@ def random_doc(rng, path):
     for ptr in unit_pointers(path):
         r = rng.random()
         if r < 0.15:
-            vals = frozenset(entry(v) for v in rng.sample(VALUES, rng.randint(2, 3)))
+            vals = frozenset(entry(v) for v in rng.sample(values_of(path, ptr), rng.randint(2, 3)))
             units[ptr] = ("C", vals, rng.randint(0, 2))
         elif r < 0.8:
-            units[ptr] = ("A", rng.choice(VALUES), rng.choice([0, 0, 1, 2]))
+            units[ptr] = ("A", rng.choice(values_of(path, ptr)), rng.choice([0, 0, 1, 2]))
     units = {p: s for p, s in units.items() if s != NONE}
     sets = {p: frozenset(rng.sample(RULES, rng.randint(0, 3))) for p in set_pointers(path)}
     removed = frozenset(rng.sample(["/env/Z", "/permissions/allow/Bash(x)"], rng.randint(0, 1)))
@@ -250,13 +285,19 @@ def random_edit(rng, path, doc):
             ptr = rng.choice(unit_pointers(path))
             s = units.get(ptr, NONE)
             if s[0] == "C":
-                choice = rng.choice(sorted(s[1]) + [entry(rng.choice(VALUES))])
+                choice = rng.choice(sorted(s[1]) + [entry(rng.choice(values_of(path, ptr)))])
                 units[ptr] = ("A", entry_value(choice), s[2] + 1)
             else:
-                units[ptr] = ("A", rng.choice(VALUES), s[2])
+                units[ptr] = ("A", rng.choice(values_of(path, ptr)), s[2])
         elif what < 0.9 and set_pointers(path):
             ptr = rng.choice(set_pointers(path))
             e = set(sets.get(ptr, frozenset()))
+            if KEEP and rng.random() < 0.4:
+                if rng.random() < 0.5:
+                    sets[ptr] = frozenset()  # the list written empty
+                else:
+                    sets.pop(ptr, None)  # the list taken away
+                continue
             e ^= {rng.choice(RULES)}
             sets[ptr] = frozenset(e)
         else:
@@ -300,10 +341,8 @@ def check_order_free(rng, trials):
             raise SystemExit("not order-free, trial %d, %s: %d results" % (t, path, len(results)))
 
 
-def main():
-    count = int(sys.argv[1]) if len(sys.argv) > 1 else 400
-    rng = random.Random(14)
-    check_order_free(rng, 300)
+def write(name, rng, count):
+    global KEEP
     cases = []
     for _ in range(count):
         path = rng.choice(PATHS)
@@ -311,11 +350,33 @@ def main():
         a = random_edit(rng, path, base if base is not None else {})
         b = random_edit(rng, path, base if base is not None else {})
         cases.append({"path": path, "base": base, "a": a, "b": b, "want": merge(path, base, a, b)})
-    out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cases.jsonl")
+        # Files with nothing empty merge to one file whatever KEEP says: two
+        # machines of two releases never make two merges of them.
+        if not any(e in text([base, a, b]) for e in ("[]", "{}")):
+            was = KEEP
+            both = []
+            for KEEP in (False, True):
+                both.append(text(merge(path, base, a, b)))
+            KEEP = was
+            if both[0] != both[1]:
+                raise SystemExit("KEEP changes a merge of files with nothing empty: " + both[1])
+    out = os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
     with open(out, "w", encoding="utf-8", newline="\n") as f:
         for c in cases:
             f.write(json.dumps(c, sort_keys=True, ensure_ascii=False, separators=(",", ":")) + "\n")
-    print("order-free in 300 trials; %d cases written" % len(cases))
+    print("%s: order-free in 300 trials; %d cases written" % (name, len(cases)))
+
+
+def main():
+    global KEEP
+    count = int(sys.argv[1]) if len(sys.argv) > 1 else 300  # what the cases kept were written with
+    rng = random.Random(14)
+    check_order_free(rng, 300)
+    write("cases.jsonl", rng, count)
+    KEEP = True
+    rng = random.Random(35)
+    check_order_free(rng, 300)
+    write("empties.jsonl", rng, count)
 
 
 if __name__ == "__main__":

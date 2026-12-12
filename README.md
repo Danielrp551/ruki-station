@@ -404,7 +404,8 @@ its conflict away: the next cycle writes it as a resolution, which wins over
 the values it replaced on every machine. A declaration saved by hand in
 another form is written back in the form the group publishes, and goes the
 cycle after (a preview says so and writes nothing); one that does not read as
-a declaration is held, said every cycle, until mended. A version holding a
+a declaration, or whose `"$ruki"."removed"` names by hand what no layer below
+can give, is held, said every cycle, until mended. A version holding a
 conflict is restored only elsewhere, with `--to`. Files carried as files,
 under `files/`, travel as they are. `config leave` moves the root aside with
 the group's state, so a later group there starts empty.

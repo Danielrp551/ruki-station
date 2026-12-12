@@ -31,11 +31,11 @@ func same(t *testing.T, got []byte, want any) bool {
 		}
 		w = data
 	}
-	g, err := canonical(got)
+	g, err := plain.canonical("", got)
 	if err != nil {
 		t.Fatalf("%s does not read: %v", got, err)
 	}
-	c, err := canonical(w)
+	c, err := plain.canonical("", w)
 	if err != nil {
 		t.Fatalf("%s does not read: %v", w, err)
 	}
@@ -43,10 +43,20 @@ func same(t *testing.T, got []byte, want any) bool {
 }
 
 // The Go merge makes what the reference written apart makes
-// (testdata/reference.py), case by case, and either side first.
+// (testdata/reference.py), case by case, and either side first: the cases
+// of step 14c, and those whose files hold the empty lists step 14e keeps.
 func TestTheMergeIsTheReferences(t *testing.T) {
 	t.Parallel()
-	f, err := os.Open(filepath.Join("testdata", "cases.jsonl"))
+	for _, name := range []string{"cases.jsonl", "empties.jsonl"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			theMergeIsTheReferences(t, name)
+		})
+	}
+}
+
+func theMergeIsTheReferences(t *testing.T, name string) {
+	f, err := os.Open(filepath.Join("testdata", name))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +84,7 @@ func TestTheMergeIsTheReferences(t *testing.T) {
 			if err != nil {
 				t.Fatalf("case %d: %v", n, err)
 			}
-			if !same(t, got, c.Want) {
+			if compact(t, got) != compact(t, c.Want) {
 				t.Errorf("case %d (%s):\nbase %s\na %s\nb %s\ngot %s", n, c.Path, c.Base, sides[0], sides[1], got)
 			}
 			if !IsNormal(c.Path, got) {
@@ -205,11 +215,12 @@ func TestSetsMergeByElement(t *testing.T) {
 	}
 }
 
-// Normal form: keys sorted, sets sorted without duplicates, no empty array
-// or object anywhere; a file not in it is not normal.
+// Normal form: keys sorted, sets sorted without duplicates, no set, map or
+// event with nothing in it, and no empty array or object at all in a file
+// that is no settings layer; a file not in it is not normal.
 func TestNormalForm(t *testing.T) {
 	t.Parallel()
-	in := []byte(`{"permissions":{"allow":["b","a","a"],"deny":[]},"env":{},"x":{"y":[]},"language":"es"}`)
+	in := []byte(`{"permissions":{"allow":["b","a","a"],"deny":[]},"env":{},"hooks":{"Stop":[]},"language":"es"}`)
 	n, err := Normal(layer, in)
 	if err != nil {
 		t.Fatal(err)
@@ -222,6 +233,10 @@ func TestNormalForm(t *testing.T) {
 	}
 	if n, err := Normal(layer, []byte(`{}`)); err != nil || string(n) != "{}\n" {
 		t.Errorf("an empty declaration: %q %v", n, err)
+	}
+	if n, err := Normal("profiles/work/mcp.json", []byte(`{"a":{"args":[],"env":{}},"b":{"args":["x",[]],"c":null}}`)); err != nil ||
+		string(n) != "{\n  \"b\": {\n    \"args\": [\n      \"x\"\n    ],\n    \"c\": null\n  }\n}\n" {
+		t.Errorf("a file that is no layer: %s %v", n, err)
 	}
 }
 
@@ -261,6 +276,7 @@ func TestKindOf(t *testing.T) {
 		"machines/0a1b/work/settings.json": settingsLayer, "machines/0a1b/work/local.json": settingsLayer,
 		"profiles/work/profile.json": profileFile, "profiles/work/mcp.json": plain, "skills/locked.json": plain,
 		"machines/0a1b/profiles.json": plain, "settings.json": plain, "profiles/settings.json": plain,
+		"machines/0a1b/apply.json": applyFile, "profiles/work/apply.json": plain, "machines/0a1b/work/apply.json": plain,
 	} {
 		if got := kindOf(p); got != want {
 			t.Errorf("%s: %d, want %d", p, got, want)
@@ -275,14 +291,14 @@ func TestDeclaration(t *testing.T) {
 	for _, p := range []string{"shared/settings.json", "profiles/work/settings.json", "profiles/work/local.json",
 		"profiles/work/profile.json", "profiles/work/mcp.json", "profiles/work/launch-env.json",
 		"machines/0a1b/work/settings.json", "machines/0a1b/work/local.json", "machines/0a1b/profiles.json",
-		"skills/locked.json", "skills/clones.json"} {
+		"machines/0a1b/apply.json", "skills/locked.json", "skills/clones.json"} {
 		if !Declaration(p) {
 			t.Errorf("%s is a declaration", p)
 		}
 	}
 	for _, p := range []string{"profiles/work/files/keybindings.json", "profiles/work/files/themes/dark.json",
 		"global/files/settings.json", "settings.json", "profiles/settings.json", "profiles/work/other.json",
-		"machines/0a1b/work/mcp.json", "skills/other.json", "profiles/work/settings.json/x", "./shared/settings.json",
+		"machines/0a1b/work/mcp.json", "machines/0a1b/work/apply.json", "profiles/work/apply.json", "skills/other.json", "profiles/work/settings.json/x", "./shared/settings.json",
 		"shared//settings.json", "profiles/work/../work/settings.json", "Shared/settings.json"} {
 		if Declaration(p) {
 			t.Errorf("%s is no declaration", p)
@@ -301,7 +317,7 @@ var (
 )
 
 func (g generator) doc() []byte {
-	f := newFile()
+	f := newFile(settingsLayer)
 	for _, p := range genUnits {
 		switch x := g.r.IntN(10); {
 		case x < 2:
@@ -673,18 +689,26 @@ func TestStrictShapes(t *testing.T) {
 		"a null set":                  `{"permissions":{"allow":null}}`,
 		"a conflict's generation":     `{"$ruki":{"conflicts":{"/model":{"generation":0,"values":[{"value":1},{"value":2}]}},"generations":{"/model":2}}}`,
 		"a negative generation":       `{"$ruki":{"conflicts":{"/model":{"generation":-1,"values":[{"value":1},{"value":2}]}}}}`,
-		"an entry with no value":      `{"$ruki":{"conflicts":{"/model":{"generation":0,"values":[{"value":{}},{"value":2}]}}}}`,
+		"an event's with no hooks":    `{"$ruki":{"conflicts":{"/hooks/Stop":{"generation":0,"values":[{"value":[]},{"value":2}]}}}}`,
+		"an empty member, a value":    `{"model":{},"$ruki":{"conflicts":{"/model":{"generation":0,"values":[{"value":1},{"value":2}]}}}}`,
 	} {
 		if _, err := Normal(layer, []byte(data)); !errors.Is(err, ErrShape) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+	const other = "profiles/work/mcp.json"
+	if _, err := Normal(other, []byte(`{"$ruki":{"conflicts":{"/x":{"generation":0,"values":[{"value":{}},{"value":2}]}}}}`)); !errors.Is(err, ErrShape) {
+		t.Errorf("an entry with no value: %v", err)
+	}
+	if _, err := Normal(other, []byte(`{"x":{},"$ruki":{"conflicts":{"/x":{"generation":0,"values":[{"value":1},{"value":2}]}}}}`)); err != nil {
+		t.Errorf("an empty member beside its conflict: %v", err)
+	}
 	for name, data := range map[string]string{
-		"an empty member beside its conflict": `{"model":{},"$ruki":{"conflicts":{"/model":{"generation":0,"values":[{"value":1},{"value":2}]}}}}`,
-		"a null value":                        `{"model":null}`,
-		"a byte order mark":                   "\xef\xbb\xbf{\"model\":\"a\"}",
-		"hooks lists":                         `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"x"}]}]}}`,
-		"a key holding / and ~":               `{"env":{"a/b~c":"1"}}`,
+		"an event with none beside its conflict": `{"hooks":{"Stop":[]},"$ruki":{"conflicts":{"/hooks/Stop":{"generation":0,"values":[{"value":1},{"value":2}]}}}}`,
+		"a null value":                           `{"model":null}`,
+		"a byte order mark":                      "\xef\xbb\xbf{\"model\":\"a\"}",
+		"hooks lists":                            `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"x"}]}]}}`,
+		"a key holding / and ~":                  `{"env":{"a/b~c":"1"}}`,
 	} {
 		if _, err := Normal(layer, []byte(data)); err != nil {
 			t.Errorf("%s: %v", name, err)

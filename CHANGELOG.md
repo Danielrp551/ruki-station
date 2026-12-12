@@ -302,6 +302,17 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- A settings layer of the config group keeps a setting's value as it was
+  written, its empty lists and objects too, and `autoMode`'s empty lists. They
+  were dropped, and some say what their absence does not: a hook's `"args":
+  []` runs its command as a program and not through a shell, and
+  `"allowedMcpServers": []` blocks every server. Files with nothing empty in
+  them merge as they always did. Update every machine of the group before a
+  declaration holds one: an older release drops it at its next edit of the
+  file, for every machine.
+- A removal (`"$ruki"."removed"`) a person writes by hand in a declaration is
+  refused, said, when it names neither a setting nor a rule of a list, or when
+  the file has no layer below it: it removed nothing, unsaid.
 - A file a program keeps rewriting waits to settle even when the clock was
   set back a moment since its last version here, as a virtual machine's is
   when it is set to its host's: any time ahead of the clock let it go at

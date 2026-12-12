@@ -10,6 +10,7 @@
 //     extraKnownMarketplaces, modelSettings, env and hooks are maps, each
 //     entry a unit; every other member is a unit;
 //   - in profiles/<id>/profile.json, shared is a set and links a map;
+//   - in machines/<m>/apply.json, loop is a set;
 //   - in any other file, each member is a unit.
 //
 // A unit is agreed (a value, or none, and a generation) or in conflict (two
@@ -26,11 +27,21 @@
 // In the file, an agreed unit is its member (no member when it has no
 // value); a conflicted unit has no member, and its values are under
 // "$ruki"."conflicts" by JSON Pointer; a generation above zero is under
-// "$ruki"."generations"; a layer's removal of an inherited set element or map
-// entry is its pointer in "$ruki"."removed", a set. A file is in normal form
-// when it is encoded as Encode encodes it, with sets sorted and without
-// duplicates, and no empty array or object anywhere. Numbers are compared as
-// written: 1 and 1.0 are two values.
+// "$ruki"."generations"; a layer's removal of what the layers below it give
+// is its pointer in "$ruki"."removed", a set: a unit's, or a set element's,
+// /<key>/<list>/<element>, the element whole as one reference token, never an
+// index (design 35). A file is in normal form when it is encoded as Encode
+// encodes it, with sets sorted and without duplicates. Numbers are compared
+// as written: 1 and 1.0 are two values.
+//
+// An empty array or object is no value, and is dropped, but in a settings
+// layer: there a unit's value is kept as it was written, its empty parts too,
+// because one can say what its absence does not (a hook handler's "args": []
+// runs its command with no shell, "allowedMcpServers": [] blocks every
+// server), and no list of such places would be whole (design 35, S8). What
+// holds units or rules is still nothing when it is empty: a map, an event
+// with no hooks, a set; but for autoMode's lists, which take the place of the
+// built-in rules.
 package decl
 
 import (
@@ -58,6 +69,7 @@ const (
 	plain kind = iota
 	settingsLayer
 	profileFile
+	applyFile
 )
 
 // settingsSets are the members of a settings layer's objects that are sets.
@@ -84,9 +96,35 @@ func kindOf(p string) kind {
 		return settingsLayer
 	case len(parts) == 3 && parts[0] == "profiles" && parts[2] == "profile.json":
 		return profileFile
+	case len(parts) == 3 && parts[0] == "machines" && parts[2] == "apply.json":
+		return applyFile
 	}
 	return plain
 }
+
+// isSet tells whether parts, a pointer's tokens, name a set of a file of
+// kind k.
+func (k kind) isSet(parts []string) bool {
+	switch k {
+	case settingsLayer:
+		if len(parts) != 2 {
+			return false
+		}
+		return settingsSets[parts[0]][parts[1]]
+	case profileFile:
+		return len(parts) == 1 && parts[0] == "shared"
+	case applyFile:
+		return len(parts) == 1 && parts[0] == "loop"
+	}
+	return false
+}
+
+// keepsEmpty tells whether the set at ptr, which only a settings layer has
+// there, is kept when it holds no element: autoMode's lists, which take the place of the built-in rules, so an empty
+// one may mean none of them where its absence means all (design 35, S8: the
+// documentation says the first and not the second; kept, it says what the
+// person wrote either way).
+func keepsEmpty(ptr string) bool { return strings.HasPrefix(ptr, "/autoMode/") }
 
 // absent is a unit's value when it has none: no JSON text is empty.
 const absent = ""
@@ -123,11 +161,19 @@ func entryOf(value string) string {
 	return `{"value":` + value + `}`
 }
 
-// valueOf returns the value an entry holds, absent for {"absent": true}. An
-// entry is exactly one of those two objects, spelled so: found by the
-// independent review of step 14c2, {"Value": 1} beside {"value": 1} counted
-// one value twice.
-func valueOf(entry []byte) (string, error) {
+// entryValue returns the value of an entry entryOf wrote.
+func entryValue(entry string) string {
+	if entry == entryOf(absent) {
+		return absent
+	}
+	return strings.TrimSuffix(strings.TrimPrefix(entry, `{"value":`), "}")
+}
+
+// valueOf returns the value an entry of the unit at ptr holds, read from a
+// file of kind k, absent for {"absent": true}. An entry is exactly one of
+// those two objects, spelled so: found by the independent review of step
+// 14c2, {"Value": 1} beside {"value": 1} counted one value twice.
+func (k kind) valueOf(ptr string, entry []byte) (string, error) {
 	m, err := object(entry)
 	if err != nil {
 		return "", err
@@ -136,7 +182,7 @@ func valueOf(entry []byte) (string, error) {
 		return "", errors.New(`an entry is {"value": v} or {"absent": true}`)
 	}
 	if v, ok := m["value"]; ok {
-		c, err := canonical(v)
+		c, err := k.canonical(ptr, v)
 		if err != nil {
 			return "", err
 		}
@@ -171,8 +217,7 @@ func mergeUnit(a, b, o unit) unit {
 	values := slices.Sorted(maps.Keys(set))
 	gen := max(a.gen, b.gen)
 	if len(values) == 1 {
-		v, _ := valueOf([]byte(values[0]))
-		return unit{value: v, gen: gen}
+		return unit{value: entryValue(values[0]), gen: gen}
 	}
 	return unit{conflict: true, values: values, gen: gen}
 }
@@ -187,13 +232,21 @@ func mergeElement(a, b, o bool) bool {
 
 // file is a declaration taken apart.
 type file struct {
+	kind    kind
 	units   map[string]unit
 	sets    map[string]map[string]bool
 	removed map[string]bool
 }
 
-func newFile() *file {
-	return &file{units: map[string]unit{}, sets: map[string]map[string]bool{}, removed: map[string]bool{}}
+func newFile(k kind) *file {
+	return &file{kind: k, units: map[string]unit{}, sets: map[string]map[string]bool{}, removed: map[string]bool{}}
+}
+
+// emptied tells whether the file holds the set at ptr with no element, where
+// that says something.
+func (f *file) emptied(ptr string) bool {
+	elements, ok := f.sets[ptr]
+	return ok && len(elements) == 0 && keepsEmpty(ptr)
 }
 
 // ErrShape reports a declaration that is not one: it does not parse, or a
@@ -212,7 +265,8 @@ var bom = []byte("\xef\xbb\xbf")
 // handEdit takes a member written beside its own conflict as the person's
 // choice (Edited); otherwise that is no declaration.
 func parse(p string, data []byte, handEdit bool) (*file, error) {
-	f := newFile()
+	k := kindOf(p)
+	f := newFile(k)
 	if data == nil {
 		return f, nil
 	}
@@ -224,7 +278,6 @@ func parse(p string, data []byte, handEdit bool) (*file, error) {
 	if err != nil {
 		return nil, shapeErr(p, "%v", err)
 	}
-	k := kindOf(p)
 	for _, name := range slices.Sorted(maps.Keys(top)) {
 		if name == Reserved {
 			continue
@@ -259,7 +312,7 @@ func parse(p string, data []byte, handEdit bool) (*file, error) {
 					return nil, shapeErr(p, "%s: %v", ptr, err)
 				}
 			}
-		case k == profileFile && name == "shared":
+		case k.isSet([]string{name}):
 			if err := f.addSet(ptr, v); err != nil {
 				return nil, shapeErr(p, "%s: %v", ptr, err)
 			}
@@ -278,7 +331,7 @@ func parse(p string, data []byte, handEdit bool) (*file, error) {
 }
 
 func (f *file) addUnit(ptr string, v json.RawMessage) error {
-	c, err := canonical(v)
+	c, err := f.kind.canonical(ptr, v)
 	if err != nil {
 		return err
 	}
@@ -318,7 +371,7 @@ func (f *file) addReserved(p string, raw json.RawMessage, handEdit bool) error {
 			return shapeErr(p, "%s.conflicts: %v", Reserved, err)
 		}
 		for _, ptr := range slices.Sorted(maps.Keys(conflicts)) {
-			if !f.unitPointer(p, ptr) {
+			if !unitPointer(p, ptr) {
 				return shapeErr(p, "%s names no unit of this file", ptr)
 			}
 			c, err := exactly(conflicts[ptr], "generation", "values")
@@ -335,7 +388,7 @@ func (f *file) addReserved(p string, raw json.RawMessage, handEdit bool) error {
 			}
 			set := map[string]bool{}
 			for _, raw := range values {
-				v, err := valueOf(raw)
+				v, err := f.kind.valueOf(ptr, raw)
 				if err != nil {
 					return shapeErr(p, "%s: %v", ptr, err)
 				}
@@ -360,7 +413,7 @@ func (f *file) addReserved(p string, raw json.RawMessage, handEdit bool) error {
 		}
 		for _, ptr := range slices.Sorted(maps.Keys(gens)) {
 			g := gens[ptr]
-			if g < 1 || !f.unitPointer(p, ptr) {
+			if g < 1 || !unitPointer(p, ptr) {
 				return shapeErr(p, "%s: a generation is above zero, of a unit of this file", ptr)
 			}
 			u := f.units[ptr]
@@ -403,25 +456,26 @@ func exactly(raw json.RawMessage, names ...string) (map[string]json.RawMessage, 
 // unitPointer tells whether ptr names a unit of a file at path p, written as
 // this program writes it: found by the independent review of step 14c2, /a~2b
 // and /a~02b named one member.
-func (f *file) unitPointer(p, ptr string) bool {
+func unitPointer(p, ptr string) bool {
 	parts, err := tokens(ptr)
 	if err != nil {
 		return false
 	}
-	switch kindOf(p) {
+	k := kindOf(p)
+	if k.isSet(parts) {
+		return false
+	}
+	switch k {
 	case settingsLayer:
 		switch {
 		case len(parts) == 1:
 			return settingsSets[parts[0]] == nil && !settingsMaps[parts[0]] && parts[0] != Reserved
-		case len(parts) == 2 && settingsSets[parts[0]] != nil:
-			return !settingsSets[parts[0]][parts[1]]
 		case len(parts) == 2:
-			return settingsMaps[parts[0]]
+			return settingsSets[parts[0]] != nil || settingsMaps[parts[0]]
 		}
 		return false
 	case profileFile:
-		return len(parts) == 1 && parts[0] != "shared" && parts[0] != "links" && parts[0] != Reserved ||
-			len(parts) == 2 && parts[0] == "links"
+		return len(parts) == 1 && parts[0] != "links" && parts[0] != Reserved || len(parts) == 2 && parts[0] == "links"
 	}
 	return len(parts) == 1 && parts[0] != Reserved
 }
@@ -447,7 +501,7 @@ func Merge(p string, base, a, b []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := newFile()
+	out := newFile(kindOf(p))
 	for ptr := range union(fa.units, fb.units, fo.units) {
 		if u := mergeUnit(fa.units[ptr], fb.units[ptr], fo.units[ptr]); !u.none() {
 			out.units[ptr] = u
@@ -460,7 +514,14 @@ func Merge(p string, base, a, b []byte) ([]byte, error) {
 				elements[e] = true
 			}
 		}
-		out.sets[ptr] = elements
+		// A set left with no element is kept as an empty one only when a
+		// side wrote it so, merged as an element is. Two sides that each
+		// removed the other's last element leave none, as they always did: a
+		// merge of files with no empty set is the one every release makes, or
+		// two machines of two releases would each publish its own.
+		if len(elements) > 0 || mergeElement(fa.emptied(ptr), fb.emptied(ptr), fo.emptied(ptr)) {
+			out.sets[ptr] = elements
+		}
 	}
 	for ptr := range union(fa.removed, fb.removed, fo.removed) {
 		if mergeElement(fa.removed[ptr], fb.removed[ptr], fo.removed[ptr]) {
@@ -483,7 +544,7 @@ func union[V any](ms ...map[string]V) map[string]bool {
 // Declaration tells whether p, a path in the config root with forward
 // slashes, is a declaration of the root's layout (design 28): a settings
 // layer, a profile's profile.json, mcp.json or launch-env.json, a machine's
-// profiles.json, or the skills' locked.json and clones.json. Every other
+// profiles.json or apply.json, or the skills' locked.json and clones.json. Every other
 // file, as one carried as a file under files/, is no declaration: it merges
 // as any file does, and travels as it is (found by the independent review
 // of step 14c3: a carried keybindings.json was rewritten, and a carried
@@ -533,6 +594,9 @@ func IsNormal(p string, data []byte) bool {
 //     resolution, at the next generation;
 //   - a conflict's values are not edited, nor a conflict made, by hand;
 //   - a generation taken away by hand is the synchronized one;
+//   - a removal written by hand names what a layer below can give: a unit, or
+//     a set's element (removable). One that came from the group is left as it
+//     is, whatever it names: every release takes it;
 //   - a byte order mark is dropped; the result is in normal form.
 func Edited(p string, synced, edited []byte) ([]byte, error) {
 	s, err := parse(p, synced, false)
@@ -567,7 +631,35 @@ func Edited(p string, synced, edited []byte) ([]byte, error) {
 			e.units[ptr] = now
 		}
 	}
+	for _, ptr := range slices.Sorted(maps.Keys(e.removed)) {
+		if !s.removed[ptr] {
+			if err := removable(p, ptr); err != nil {
+				return nil, err
+			}
+		}
+	}
 	return e.encode()
+}
+
+// removable tells whether ptr, in the layer at path p, names something the
+// layers below it can give: a unit, or an element of a set. The lowest layers
+// are shared/settings.json, and a profile's local.json, which has no shared
+// one; the other declarations are no layers.
+func removable(p, ptr string) error {
+	k := kindOf(p)
+	parts, err := tokens(ptr)
+	clean := path.Clean(p)
+	switch {
+	case err != nil:
+		return shapeErr(p, "%s.removed: %v", Reserved, err)
+	case k != settingsLayer, strings.HasPrefix(clean, "shared/"), strings.HasPrefix(clean, "profiles/") && path.Base(clean) == "local.json":
+		return shapeErr(p, "%s.removed: no layer is below this file, so it removes nothing", Reserved)
+	case k.isSet(parts[:len(parts)-1]):
+		return nil
+	case !unitPointer(p, ptr):
+		return shapeErr(p, "%s.removed: %s names no setting, nor a rule of a list as /permissions/allow/<the rule>", Reserved, ptr)
+	}
+	return nil
 }
 
 // encode writes the file back together, in normal form.
@@ -609,14 +701,14 @@ func (f *file) encode() ([]byte, error) {
 		}
 	}
 	for _, ptr := range slices.Sorted(maps.Keys(f.sets)) {
-		if len(f.sets[ptr]) == 0 {
+		if len(f.sets[ptr]) == 0 && !f.emptied(ptr) {
 			continue
 		}
 		parts, err := tokens(ptr)
 		if err != nil {
 			return nil, err
 		}
-		set(parts, slices.Sorted(maps.Keys(f.sets[ptr])))
+		set(parts, append([]string{}, slices.Sorted(maps.Keys(f.sets[ptr]))...))
 	}
 	if len(conflicts) > 0 {
 		r["conflicts"] = conflicts
@@ -630,19 +722,15 @@ func (f *file) encode() ([]byte, error) {
 	if len(r) > 0 {
 		top[Reserved] = r
 	}
+	// Nothing is left to drop: each unit's value is canonical, and a map or
+	// an object is written only with a member.
 	data, err := json.Marshal(top)
 	if err != nil {
 		return nil, err
 	}
-	// Empty arrays and objects are dropped wherever they are: a value
-	// emptied is no value.
 	x, err := decode(data)
 	if err != nil {
 		return nil, err
-	}
-	x, _ = prune(x)
-	if x == nil {
-		x = map[string]any{}
 	}
 	return Encode(x)
 }
@@ -685,16 +773,23 @@ func Encode(v any) ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-// canonical returns v's canonical JSON, compact, keys sorted, empty arrays
-// and objects dropped, numbers as written; absent when nothing is left.
-func canonical(v json.RawMessage) (string, error) {
+// canonical returns v, the value of the unit at ptr in a file of kind k, as
+// canonical JSON: compact, keys sorted, numbers as written; absent when it is
+// no value. Only a settings layer keeps what is empty in it.
+func (k kind) canonical(ptr string, v json.RawMessage) (string, error) {
 	x, err := decode(v)
 	if err != nil {
 		return "", err
 	}
-	x, ok := prune(x)
-	if !ok {
-		return absent, nil
+	if k == settingsLayer {
+		if groups, ok := x.([]any); ok && len(groups) == 0 && strings.HasPrefix(ptr, "/hooks/") {
+			return absent, nil
+		}
+	} else {
+		var ok bool
+		if x, ok = prune(x); !ok {
+			return absent, nil
+		}
 	}
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
@@ -831,7 +926,7 @@ func Conflicts(p string, data []byte) ([]Conflict, error) {
 		}
 		c := Conflict{Pointer: ptr, Generation: u.gen}
 		for _, e := range u.values {
-			v, _ := valueOf([]byte(e))
+			v := entryValue(e)
 			sum := sha256.Sum256([]byte(e))
 			c.Values = append(c.Values, Value{Absent: v == absent, JSON: v, Digest: hex.EncodeToString(sum[:4])})
 		}
@@ -859,7 +954,7 @@ func Resolve(p string, data []byte, ptr, take string) ([]byte, error) {
 	take = strings.ToLower(take)
 	chosen, found := "", false
 	for _, e := range u.values {
-		v, _ := valueOf([]byte(e))
+		v := entryValue(e)
 		sum := sha256.Sum256([]byte(e))
 		if (take == "absent" && v == absent) || (take != "absent" && len(take) >= 4 && strings.HasPrefix(hex.EncodeToString(sum[:]), take)) {
 			if found {
@@ -883,12 +978,12 @@ func Set(p string, data []byte, ptr string, value json.RawMessage) ([]byte, erro
 	if err != nil {
 		return nil, err
 	}
-	if !f.unitPointer(p, ptr) {
+	if !unitPointer(p, ptr) {
 		return nil, fmt.Errorf("decl: %s names no unit of %s", ptr, p)
 	}
 	v := absent
 	if value != nil {
-		if v, err = canonical(value); err != nil {
+		if v, err = f.kind.canonical(ptr, value); err != nil {
 			return nil, err
 		}
 	}
