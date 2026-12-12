@@ -516,6 +516,50 @@ func TestSettingsLocalMachineKeysAndFiles(t *testing.T) {
 	}
 }
 
+// What a person chooses through the app's own commands is kept by the
+// machine, in either settings file, and written to the machine's layer
+// alone; a preference beside it travels with the profile.
+func TestWhatTheAppsCommandsWriteStaysWithTheMachine(t *testing.T) {
+	t.Parallel()
+	const settings = `{"model": "opus", "effortLevel": "high", "modelSettings": {"opus": {"effortLevel": "low"}},
+		"fastMode": true, "advisorModel": "opus", "tui": "fullscreen", "theme": "dark", "voice": {"enabled": true},
+		"voiceEnabled": true, "agentPushNotifEnabled": true, "inputNeededNotifEnabled": true,
+		"autoUpdatesChannel": "latest", "remoteControlAtStartup": false,
+		"alwaysThinkingEnabled": false, "fastModePerSessionOptIn": true, "language": "es"}`
+	machine := []string{"advisorModel", "agentPushNotifEnabled", "autoUpdatesChannel", "effortLevel", "fastMode",
+		"inputNeededNotifEnabled", "model", "modelSettings", "remoteControlAtStartup", "theme", "tui", "voice", "voiceEnabled"}
+	profile := []string{"alwaysThinkingEnabled", "fastModePerSessionOptIn", "language"}
+	m := newMachine(t)
+	m.write(".claude/settings.json", settings)
+	m.write(".claude/settings.local.json", settings)
+	d, err := Adopt(m.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := d.Profiles[0]
+	for file, got := range map[string][2]map[string]json.RawMessage{
+		"settings.json":       {p.Machine, p.Settings},
+		"settings.local.json": {p.LocalMachine, p.Local},
+	} {
+		if !slices.Equal(keys(got[0]), machine) || !slices.Equal(keys(got[1]), profile) {
+			t.Errorf("%s: the machine's %v, the profile's %v", file, keys(got[0]), keys(got[1]))
+		}
+	}
+	out, err := Layout(&d, m.home, "m1", false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rel, want := range map[string][]string{
+		"machines/m1/default/settings.json": machine, "profiles/default/settings.json": profile,
+		"machines/m1/default/local.json": machine, "profiles/default/local.json": profile,
+	} {
+		var got map[string]json.RawMessage
+		if err := json.Unmarshal(out[rel], &got); err != nil || !slices.Equal(keys(got), want) {
+			t.Errorf("%s holds %v (%v), want %v", rel, keys(got), err, want)
+		}
+	}
+}
+
 // When no folder is used by more profiles than another, the default
 // profile's is the shared one.
 func TestNotSharedTieFavoursTheDefault(t *testing.T) {

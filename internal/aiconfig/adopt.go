@@ -44,9 +44,14 @@ const mcpEnvPrefix = "RUKI_MCP_"
 
 // MachineKeys are the settings each machine keeps for itself in a profile
 // (design, milestone 4, R5): what a person changes there through the app,
-// as the model or the effort, would otherwise conflict on every use.
-var MachineKeys = []string{"model", "effortLevel", "modelSettings", "tui", "theme", "voice", "voiceEnabled",
-	"agentPushNotifEnabled", "inputNeededNotifEnabled", "autoUpdatesChannel", "remoteControlAtStartup"}
+// as the model or the effort, would otherwise conflict on every use. Fast
+// mode and the advisor are such choices (step 14e, D14e-4): /fast writes
+// fastMode and takes it away again, and /advisor writes advisorModel, each
+// in the user's settings. alwaysThinkingEnabled is not: a preference set
+// once, which travels with the profile.
+var MachineKeys = []string{"model", "effortLevel", "modelSettings", "fastMode", "advisorModel", "tui", "theme",
+	"voice", "voiceEnabled", "agentPushNotifEnabled", "inputNeededNotifEnabled", "autoUpdatesChannel",
+	"remoteControlAtStartup"}
 
 // profileFiles are the files and folders of a profile that are carried as
 // files (design, milestone 4, R13); in the default profile, CLAUDE.md and

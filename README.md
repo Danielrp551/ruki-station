@@ -349,13 +349,14 @@ a setting or a server it says key names, never a value that may be a secret.
 
 `config adopt --preview` proposes what would be carried from this machine's
 profiles: each profile's own settings and the keys each machine keeps for
-itself (the model, the effort, the theme...); its MCP servers, files and
-links; the home folder written as `Z:\RUKI-HOME` in each spelling it had, so
-another machine writes its own home back the same way; secrets taken out and
-named, to be set by the profile's launcher; the shared layer empty, with the
-keys that could be promoted to it; and the skills to reinstall from their
-source or carry as files. It changes nothing; `--out` writes the proposal
-into a new folder of its own, never into one Claude Code reads.
+itself (the model, the effort, fast mode, the advisor, the theme...); its
+MCP servers, files and links; the home folder written as `Z:\RUKI-HOME` in
+each spelling it had, so another machine writes its own home back the same
+way; secrets taken out and named, to be set by the profile's launcher; the
+shared layer empty, with the keys that could be promoted to it; and the
+skills to reinstall from their source or carry as files. It changes nothing;
+`--out` writes the proposal into a new folder of its own, never into one
+Claude Code reads.
 
 A secret is found by its name (an env variable, a header, a flag or a URL
 parameter named as a token, a key, a password...) or by its look (a password

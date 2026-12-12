@@ -115,7 +115,9 @@ All notable changes to this project are recorded here. The format follows
   changes nothing; secrets are counted by name, never shown.
 - `config adopt --preview` proposes the declarations milestone 4 would
   carry from this machine's profiles: per-profile settings, the keys each
-  machine keeps, MCP servers, files and links, the home folder as
+  machine keeps (what a person chooses through the app's own commands: the
+  model, the effort, fast mode, the advisor, the theme, the voice, the
+  notifications), MCP servers, files and links, the home folder as
   `Z:\RUKI-HOME` in each spelling, secrets taken out and named, the shared
   layer's candidates, and the skills to reinstall or carry. It changes
   nothing; `--out` writes the proposal into a new folder. Secrets are found
