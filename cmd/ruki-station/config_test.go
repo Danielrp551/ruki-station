@@ -19,6 +19,11 @@ import (
 // RUKI_FAKE_CLAUDE=version says a version; =hang says it and leaves a child
 // holding its output open, as a process it started may.
 func TestMain(m *testing.M) {
+	// Asked for a doctor it is one, whatever its environment, and never runs
+	// the tests again.
+	if len(os.Args) > 1 && os.Args[1] == "doctor" {
+		os.Exit(fakeDoctor())
+	}
 	switch os.Getenv("RUKI_FAKE_CLAUDE") {
 	case "version":
 		fmt.Println("9.9.9 (Claude Code)")

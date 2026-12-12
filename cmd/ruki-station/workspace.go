@@ -385,6 +385,9 @@ func workspaceStatus(g rootedCmd, args []string, stdout, stderr io.Writer) int {
 	printKeyConflicts(stdout, s.KeyConflicts)
 	printNotSent(stdout, s.NotSent)
 	printRewriting(stdout, s.Rewriting)
+	if g.name == configCmd.name {
+		sayStandings(stdout, st)
+	}
 	if s.Unread > 0 {
 		fmt.Fprintf(stdout, "The last %d bytes of this machine's state could not be read: a cycle was writing them, or they are damaged. Run status again.\n", s.Unread)
 	}
@@ -487,7 +490,7 @@ func workspaceLeave(g rootedCmd, args []string, stdout, stderr io.Writer) int {
 	if g.fixed {
 		// Its root is its own, moved aside whole with its state.
 		rootArg = ""
-		fmt.Fprintf(stdout, g.say("The group's record, this machine's state for it and its root, whole, are kept in %s.\n"), kept)
+		fmt.Fprintf(stdout, g.say("The group's record, this machine's state for it and its root, whole, are kept in %s, with what is remembered of the profiles config apply was run over, copies of their settings files among it: in another group each is met again, with --meet.\n"), kept)
 	} else {
 		fmt.Fprintf(stdout, g.say("The group's record, this machine's state for it and its root are kept in %s; the workspace's files are left as they are.\n"), kept)
 	}

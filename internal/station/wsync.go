@@ -157,6 +157,12 @@ func (s Station) WorkspaceSync(ctx context.Context, o WorkspaceOptions) (reconci
 	run := func() error {
 		var err error
 		r, err = reconcile.WorkspaceCycle(ctx, m, p)
+		if err == nil && s.group == configGroup {
+			// One that cannot be said now is said by a later cycle: until then
+			// the others take this machine for one of an older release, which
+			// costs nothing.
+			_ = s.sayKeeps(root, m.Identity.Machine)
+		}
 		return err
 	}
 	if o.Unattended {

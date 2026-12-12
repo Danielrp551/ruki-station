@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Danielrp551/ruki-station/internal/atomicfile"
+	"github.com/Danielrp551/ruki-station/internal/decl"
 	"github.com/Danielrp551/ruki-station/internal/lockfile"
 	"github.com/Danielrp551/ruki-station/internal/render"
 )
@@ -88,6 +89,9 @@ type Result struct {
 	// Late are the answers for what changed while the run was at it, by the
 	// name each was for: nothing was done of them.
 	Late []string
+	// Resumed are the pointers of what a run that did not end had published
+	// (said by Name alone).
+	Resumed []string
 	// Missing is what a repair found in no copy, and Dropped what was in the
 	// file and is not in the one made, as they may be said. Replaced is where
 	// the one that was there is kept.
@@ -106,6 +110,9 @@ var (
 	// ErrReadOnly reports a settings file nobody may write: Claude Code keeps
 	// nothing in it either.
 	ErrReadOnly = errors.New("apply: the settings file is read-only: let it be written, or it is left as it is")
+	// ErrNever reports a repair of a settings file no run was ever over: there
+	// is nothing to go back to.
+	ErrNever = errors.New("apply: the config group's settings were never applied to this file: there is nothing to make it again from")
 	// ErrWhole reports a repair of a settings file that needs none.
 	ErrWhole = errors.New("apply: the settings file reads, and lost nothing: there is nothing to repair")
 
@@ -232,8 +239,8 @@ func (r Run) layerPaths() [3]string {
 	return [3]string{"shared/settings.json", "profiles/" + r.ID + "/settings.json", "machines/" + r.Machine + "/" + r.ID + "/settings.json"}
 }
 
-// layers reads the profile's layers. One a person left with a byte order mark
-// is read without it, as the next cycle writes it.
+// layers reads the profile's layers. One a person edited by hand is read as
+// the next cycle writes it: in normal form, with no byte order mark.
 func (r Run) layers() (render.Sources, error) {
 	var s render.Sources
 	for l, rel := range r.layerPaths() {
@@ -241,7 +248,10 @@ func (r Run) layers() (render.Sources, error) {
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return s, fmt.Errorf("apply: %w", err)
 		}
-		s[l] = render.Source{Path: rel, Data: bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))}
+		if normal, err := decl.Normal(rel, data); err == nil && len(data) > 0 {
+			data = normal
+		}
+		s[l] = render.Source{Path: rel, Data: data}
 		if err == nil && s[l].Data == nil {
 			s[l].Data = []byte{}
 		}
@@ -305,11 +315,16 @@ func (r Run) Preview(ctx context.Context) (Result, error) {
 		return Result{}, err
 	}
 	var out Result
-	in, _, err := r.input(s, f, file, layers)
+	in, _, err := r.input(s, f, file, layers, len(r.Policy.Take) > 0)
+	if err != nil {
+		return Result{}, err
+	}
+	refused, err := r.refusedNow(ctx, &in, slices.Collect(maps.Keys(r.Policy.Take)))
 	if err != nil {
 		return Result{}, err
 	}
 	out.Plan, err = r.look(ctx, in, r.Policy.Take, &out)
+	out.with(out.Plan, refused)
 	return out, err
 }
 
@@ -358,7 +373,11 @@ func (r Run) pass(ctx context.Context, s store, g *progress, out *Result) error 
 	if err != nil {
 		return err
 	}
-	in, key, err := r.input(s, f, file, layers)
+	in, key, err := r.input(s, f, file, layers, len(r.Policy.Take) > 0)
+	if err != nil {
+		return err
+	}
+	refused, err := r.refusedNow(ctx, &in, slices.Collect(maps.Keys(g.take)))
 	if err != nil {
 		return err
 	}
@@ -379,6 +398,7 @@ func (r Run) pass(ctx context.Context, s store, g *progress, out *Result) error 
 	g.untaken = append(g.untaken, p.Untaken...)
 	p.Untaken = g.untaken
 	out.Plan = p
+	out.with(p, refused)
 	if p.Lost() {
 		return nil // nothing is done over it, nor remembered
 	}
@@ -507,10 +527,21 @@ func (r Run) capture(s store, f stateFile, p render.Plan, layers render.Sources,
 	if err := r.step("layers"); err != nil {
 		return err
 	}
-	if err := r.put(p.Layers, layers); err != nil {
-		return err
+	// Each is said once its layer has it, whatever becomes of the next.
+	before := len(out.Captured)
+	for l, data := range p.Layers {
+		var only [3][]byte
+		only[l] = data
+		if err := r.put(only, layers); err != nil {
+			return err
+		}
+		for _, c := range done {
+			if c.Layer == layers[l].Path {
+				out.Captured = append(out.Captured, c)
+			}
+		}
 	}
-	out.Captured = append(out.Captured, done...)
+	out.Captured = append(out.Captured[:before], done...)
 	if err := r.step("middle"); err != nil {
 		return err
 	}
@@ -586,10 +617,56 @@ func (r Run) replace(file seen, data []byte) error {
 	return nil
 }
 
-// input is what a look over the profile is made of, without the answers. key
-// names all that there is to write and who checks it, when what is to be
-// written is asked about whole; "" when part of it waits unasked.
-func (r Run) input(s store, f stateFile, file seen, layers render.Sources) (in render.Input, key string, err error) {
+// with takes in what a pass found: what a run that did not end had published,
+// and of what was asked of Claude Code first, refused, what is of something
+// that waits still.
+func (out *Result) with(p render.Plan, refused Result) {
+	for _, ptr := range p.Resumed {
+		if !slices.Contains(out.Resumed, ptr) {
+			out.Resumed = append(out.Resumed, ptr)
+		}
+	}
+	for _, h := range p.Held {
+		switch {
+		case h.Why == render.Unchecked && out.Unchecked == nil:
+			out.Unchecked = refused.Unchecked
+		case h.Why == render.NotHere && len(out.Problems) == 0:
+			out.Problems = refused.Problems
+		}
+	}
+}
+
+// refusedNow holds in in what Claude Code refuses of what there is to write,
+// or cannot be asked about, when one of the names ids is of nothing that waits
+// yet: a preview says it, and remembers nothing. It returns what was said.
+func (r Run) refusedNow(ctx context.Context, in *render.Input, ids []string) (out Result, err error) {
+	p, err := render.Look(*in)
+	if err != nil {
+		return out, nil //nolint:nilerr // the look itself says it
+	}
+	there := map[string]bool{}
+	for _, h := range slices.Concat(p.Held, p.Kept) {
+		there[h.ID()] = true
+	}
+	if !slices.ContainsFunc(ids, func(id string) bool { return !there[id] }) {
+		return out, nil
+	}
+	if p, err = r.look(ctx, *in, nil, &out); err != nil {
+		return out, err
+	}
+	for _, h := range p.Held {
+		if h.Part == "" && (h.Why == render.NotHere || h.Why == render.Unchecked) {
+			in.Policy.Unfit[h.Pointer] = h.Why
+		}
+	}
+	return out, nil
+}
+
+// input is what a look over the profile is made of, without the answers.
+// answering is set when a name of what waits is to be found in it. key names
+// all that there is to write and who checks it, when what is to be written is
+// asked about whole; "" when part of it waits unasked.
+func (r Run) input(s store, f stateFile, file seen, layers render.Sources, answering bool) (in render.Input, key string, err error) {
 	in = render.Input{Layers: layers, Live: file.data, Home: r.Home, State: f.State, Now: r.now(), Policy: r.Policy}
 	in.Policy.Take = nil
 	in.Policy.Unfit = maps.Clone(r.Policy.Unfit)
@@ -617,10 +694,9 @@ func (r Run) input(s store, f stateFile, file seen, layers render.Sources) (in r
 	// the start: the first while it is the same file that the same build
 	// would be asked about; both, when there is an answer to give, so that
 	// what it is for is there.
-	answered := len(r.Policy.Take) > 0
 	again := key != "" && key == f.Asked
 	for _, ptr := range p.Wrote {
-		if why := f.State.Waits(ptr, p); answered && why != "" || again && why == render.NotHere {
+		if why := f.State.Waits(ptr, p); answering && why != "" || again && why == render.NotHere {
 			in.Policy.Unfit[ptr] = why
 			if !again {
 				key = ""
@@ -840,12 +916,16 @@ func (r Run) Copies() ([]Copy, error) { return r.store().kept("copies") }
 // copies kept of it, when it does not read, is gone, or lost most of what it
 // held: what it got after that stays in it. One that is none of these is left
 // alone, unless force, which takes it back whole. With no copy that reads,
-// alone makes what was applied. A preview says what it would do. What is there
+// alone makes what was applied. One no run was ever over is never made again:
+// it would lose what it has. A preview says what it would do. What is there
 // now is kept beside the copies first, whatever it is. What the group changed
 // since, and what waits, is the next run's.
 func (r Run) Repair(ctx context.Context, alone, force, preview bool) (Result, error) {
 	var out Result
 	s := r.store()
+	if !s.known() && r.Adopted == nil {
+		return out, ErrNever
+	}
 	if !preview {
 		var release func()
 		var err error
@@ -866,7 +946,7 @@ func (r Run) Repair(ctx context.Context, alone, force, preview bool) (Result, er
 	if err != nil {
 		return out, err
 	}
-	in, _, err := r.input(s, f, file, layers)
+	in, _, err := r.input(s, f, file, layers, false)
 	if err != nil {
 		return out, err
 	}
@@ -915,9 +995,14 @@ func (r Run) Repair(ctx context.Context, alone, force, preview bool) (Result, er
 	return out, s.save(f)
 }
 
-// ErrNoCapture reports an undo of a capture the log has not, or that the
-// layers have no more.
-var ErrNoCapture = errors.New("apply: there is no such capture to take back")
+var (
+	// ErrNoCapture reports an undo of a capture the log has not.
+	ErrNoCapture = errors.New("apply: nothing was published from here by that name")
+	// ErrSince reports one whose setting the group has otherwise by now.
+	ErrSince = errors.New("apply: the group has something else of it by now")
+	// ErrUndone reports one that is as it was before it already.
+	ErrUndone = errors.New("apply: it is as it was before that already")
+)
 
 // Captures are those logged of the profile on this machine, the oldest first.
 func (r Run) Captures() ([]Captured, error) { return r.store().captures() }
@@ -954,9 +1039,11 @@ func (r Run) Undo(ctx context.Context, id string, force bool) (Captured, error) 
 		}
 		switch now := says[was.Pointer]; {
 		case undecided[was.Pointer] && !force:
-			return fmt.Errorf("%w: the group holds %s in conflict", ErrNoCapture, was.Name())
-		case !undecided[was.Pointer] && (now != was.New && !force || now == was.Old):
-			return fmt.Errorf("%w: the group says something else of %s by now", ErrNoCapture, was.Name())
+			return fmt.Errorf("%w: %s, in conflict", ErrSince, was.Name())
+		case !undecided[was.Pointer] && now == was.Old:
+			return fmt.Errorf("%w: %s", ErrUndone, was.Name())
+		case !undecided[was.Pointer] && now != was.New && !force:
+			return fmt.Errorf("%w: %s", ErrSince, was.Name())
 		}
 		levels := []render.Level{render.Profile}
 		for l, rel := range r.layerPaths() {

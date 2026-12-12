@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -59,6 +60,27 @@ type learnt struct {
 // again is how long a build that could not be used is not asked again: what
 // made it fail may have been the moment's.
 const again = time.Hour
+
+// Native tells whether the program is one the system runs itself: a script
+// stays as it is while the Claude Code behind it changes, and Build would not
+// say so.
+func (c Claude) Native() error {
+	f, err := os.Open(c.Exe)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrNoDoctor, err)
+	}
+	defer func() { _ = f.Close() }()
+	head := make([]byte, 4)
+	if _, err := io.ReadFull(f, head); err != nil {
+		return fmt.Errorf("%w: %s is no program", ErrNoDoctor, c.Exe)
+	}
+	for _, magic := range []string{"MZ", "\x7fELF", "\xcf\xfa\xed\xfe", "\xca\xfe\xba\xbe"} {
+		if strings.HasPrefix(string(head), magic) {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: %s is a script: name the program it starts", ErrNoDoctor, c.Exe)
+}
 
 // Build names the program: its path, size and time, and the version it says,
 // as what is started may be a script that stays while the program behind it

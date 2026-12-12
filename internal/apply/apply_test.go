@@ -524,19 +524,17 @@ func TestUndo(t *testing.T) {
 	p.declare(render.Profile, `{"language":"de","permissions":{"allow":["a"]}}`)
 	last, _ := p.run.Captures()
 	id := last[len(last)-1].ID
-	for name, call := range map[string]func() (Captured, error){
-		"over the group's": func() (Captured, error) { return p.run.Undo(t.Context(), id, false) },
-		"not logged":       func() (Captured, error) { return p.run.Undo(t.Context(), "00000000", true) },
-	} {
-		if _, err := call(); !errors.Is(err, ErrNoCapture) {
-			t.Errorf("%s: %v", name, err)
-		}
+	if _, err := p.run.Undo(t.Context(), id, false); !errors.Is(err, ErrSince) {
+		t.Errorf("over the group's: %v", err)
+	}
+	if _, err := p.run.Undo(t.Context(), "00000000", true); !errors.Is(err, ErrNoCapture) {
+		t.Errorf("not logged: %v", err)
 	}
 	if _, err := p.run.Undo(t.Context(), id, true); err != nil {
 		t.Errorf("meant: %v", err)
 	}
 	p.holds(p.layer(render.Profile), `{"language":"es","permissions":{"allow":["a"]}}`)
-	if _, err := p.run.Undo(t.Context(), id, true); !errors.Is(err, ErrNoCapture) {
+	if _, err := p.run.Undo(t.Context(), id, true); !errors.Is(err, ErrUndone) {
 		t.Errorf("back already: %v", err)
 	}
 }
@@ -744,7 +742,7 @@ func TestUndoPutsItBack(t *testing.T) {
 	p.app(`{"x":1}`)
 	p.apply()
 	p.declare(render.Profile, `{"$ruki":{"conflicts":{"/language":{"generation":0,"values":[{"value":"en"},{"value":"de"}]}}},"x":1}`)
-	if _, err := undo(p, false); !errors.Is(err, ErrNoCapture) {
+	if _, err := undo(p, false); !errors.Is(err, ErrSince) {
 		t.Errorf("over a conflict: %v", err)
 	}
 	if _, err := undo(p, true); err != nil {

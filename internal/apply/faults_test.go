@@ -561,7 +561,7 @@ func TestAnUndoIsLoggedFirst(t *testing.T) {
 		t.Fatalf("logged %+v, %v", log, err)
 	}
 	p.holds(p.layer(render.Profile), `{"language":"fr"}`)
-	if _, err := p.run.Undo(t.Context(), log[1].ID, false); !errors.Is(err, ErrNoCapture) {
+	if _, err := p.run.Undo(t.Context(), log[1].ID, false); !errors.Is(err, ErrUndone) {
 		t.Errorf("what was not done is undone: %v", err)
 	}
 	if _, err := p.run.Undo(t.Context(), r.Captured[0].ID, false); err != nil {
@@ -695,6 +695,76 @@ func init() {
 			_ = shellOf(s.Key).Start()
 		}
 		os.Exit(fakeDoctor("works"))
+	}
+}
+
+// An answer to what a preview said Claude Code refuses is done though the file
+// moves while it is asked; and what a run that did not end had published is
+// said by the next, over a lost file too.
+func TestAnAnswerToAPreviewThatMoves(t *testing.T) {
+	t.Parallel()
+	p := newPlace(t, "", `{"language":"es"}`, "")
+	p.apply()
+	p.doctor.says = func(s string) []string {
+		if strings.Contains(s, `"z"`) {
+			return []string{"<file>: z"}
+		}
+		return nil
+	}
+	p.declare(render.Profile, `{"language":"es","z":1}`)
+	p.app(`{"language":"es","x":1}`)
+	v, err := p.run.Preview(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.run.Policy.Take = takeOf(v, render.TakeKeep)
+	n := 0
+	p.doctor.then = func() {
+		if n++; n == 1 {
+			p.app(`{"language":"fr","x":1}`)
+		}
+	}
+	if r := p.apply(); len(r.Late)+len(r.Plan.Held) > 0 || len(r.Plan.Kept) != 1 || len(r.Captured) != 2 || n < 2 {
+		t.Errorf("late %v, held %v, kept %v, captured %v, asked %d times", r.Late, whys(r), r.Plan.Kept, r.Captured, n)
+	}
+
+	// Of two refused, one answered: that the other is, is said still.
+	p = newPlace(t, "", `{"language":"es"}`, "")
+	p.apply()
+	p.doctor.says = func(s string) (out []string) {
+		for _, name := range []string{"w", "z"} {
+			if strings.Contains(s, `"`+name+`"`) {
+				out = append(out, "<file>: "+name)
+			}
+		}
+		return out
+	}
+	p.declare(render.Profile, `{"language":"es","w":1,"z":1}`)
+	if v, err = p.run.Preview(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	p.run.Policy.Take = takeOf(v, render.TakeKeep, "/z")
+	if r := p.apply(); !maps.Equal(whys(r), map[string]render.Why{"/w": render.NotHere}) || len(r.Problems) == 0 {
+		t.Errorf("held %v, refused %d", whys(r), len(r.Problems))
+	}
+
+	p = newPlace(t, "", seven, "")
+	p.apply()
+	p.app(strings.Replace(seven, `["Bash(rm:*)","x"]`, `["Bash(rm:*)","x","y","z"]`, 1))
+	p.steps = func(step string) error {
+		if step == "middle" {
+			return ErrBusy
+		}
+		return nil
+	}
+	if _, err := p.run.Apply(t.Context()); !errors.Is(err, ErrBusy) {
+		t.Fatal(err)
+	}
+	p.steps = nil
+	p.app(`{}`)
+	want := []string{"/permissions/allow/y", "/permissions/allow/z"}
+	if r := p.apply(); !r.Plan.Lost() || !slices.Equal(r.Resumed, want) {
+		t.Errorf("lost %v, published before %v", r.Plan.Gone, r.Resumed)
 	}
 }
 

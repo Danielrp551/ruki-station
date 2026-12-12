@@ -275,8 +275,10 @@ func TestThreeGroupsRunSideBySide(t *testing.T) {
 	if err != nil || !bytes.Equal(got, normal) {
 		t.Errorf("the PC's config root holds %q, %v", got, err)
 	}
-	if _, err := os.Stat(filepath.Join(pcRoot, "profiles")); err == nil {
-		t.Error("a declaration reached the workspace root")
+	for _, name := range []string{"profiles", "machines"} {
+		if _, err := os.Stat(filepath.Join(pcRoot, name)); err == nil {
+			t.Errorf("a declaration reached the workspace root, in %s", name)
+		}
 	}
 	for _, dir := range []string{"sync", "workspace", "config"} {
 		if _, err := os.Stat(filepath.Join(pc.Home, dir, "state")); err != nil {

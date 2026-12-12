@@ -31,6 +31,8 @@ The AI tools' configuration (milestone 4):
   ruki-station config launchers --preview | --apply [--claude <claude.exe>]
   ruki-station config profiles --preview [--json]
   ruki-station config profiles --create <id> [--like <id>] [--preview]
+  ruki-station config apply --profile <id> [--preview] [--json] [--take <name>=live|declared|keep]...
+  ruki-station config apply --profile <id> --show <name> | --log | --undo <capture> | --repair
 
 The config group keeps the declarations of that configuration the same on
 every machine, in a group of its own beside memory's and the workspace's,
@@ -57,7 +59,8 @@ setting, and a setting changed both ways is kept in the file as a conflict,
 with every value, applied nowhere until a person resolves it; each cycle
 says which files hold one, and config status each setting, with its values'
 digests. config resolve --show says the values, and --take one of them, or
-none: the next cycle publishes the choice, which every machine takes. A
+none: the next cycle publishes the choice, which every machine takes; its
+<pointer> may go without the first slash, which Git Bash changes. A
 declaration edited by hand goes as the group writes them: an edit of a
 setting in conflict is its resolution.
 One that does not read as a declaration is held, said, until mended. Files
@@ -139,6 +142,31 @@ takes away the folder and links it made, and says when it leaves this
 machine's approval taken back, with the commands that give a new one.
 --preview says it all and changes nothing. Its output ends with the commands
 that come next.
+
+config apply brings one profile's settings.json and what the config group
+declares of it together. What the group changed goes into the file, keeping
+every byte it does not change, once Claude Code has checked the result over a
+copy; what was changed on this machine goes into the group's declarations,
+for every machine, or into this machine's own layer for the model, the effort
+and the like. It waits until the file has been still for ten seconds, and
+never writes over what was written meanwhile. Some changes wait for a word
+instead: what looks like a secret, which never leaves the machine unasked;
+what went back to older values with others, or away with others, as a session
+with an old copy writes; a setting changed here and in the group; one the
+group holds in conflict. Each has a name: --show says what each side has,
+never a secret, and --take answers it: live, as the file has it, for every
+machine; declared, as the group does; keep, each as it is, not asked again.
+--preview says it all and changes nothing.
+
+A settings.json that does not read, is gone, or lost most of what it held is
+neither written nor published. --repair makes it again as the last run left
+it, from the copies kept on this machine, and says what none of them has.
+--log lists what was published from this machine, and --undo takes one back,
+for every machine. A profile that had a settings file before its first apply
+needs --meet: what only the file has stays its own. --hold-widening on makes
+what widens a profile's permissions, hooks or environment wait for a word when
+it is changed on this machine, and --hold-received on when it arrives from the
+group.
 `
 
 // configLaunchers are the folders whose scripts may start Claude Code
@@ -161,6 +189,8 @@ func configRun(args []string, stdout, stderr io.Writer) int {
 			return configPromote(args[1:], stdout, stderr)
 		case "resolve":
 			return configResolve(args[1:], stdout, stderr)
+		case "apply":
+			return applyRun(args[1:], stdout, stderr)
 		case "launchers":
 			return launchersRun(args[1:], stdout, stderr)
 		case "profiles":
@@ -613,7 +643,9 @@ func configResolve(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
-	file, ptr := filepath.ToSlash(args[0]), args[1]
+	// The pointer is taken without its first slash too: Git Bash takes one
+	// that has it for a path of its own, and hands over another.
+	file, ptr := filepath.ToSlash(args[0]), "/"+strings.TrimPrefix(args[1], "/")
 	fs := flag.NewFlagSet("config resolve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	show := fs.Bool("show", false, "say the competing values")
@@ -639,7 +671,7 @@ func configResolve(args []string, stdout, stderr io.Writer) int {
 				fmt.Fprintf(stdout, "  %s  %s\n", v.Digest, v.JSON)
 			}
 		}
-		fmt.Fprintf(stdout, "Take one: ruki-station config resolve %s %s --take <digest>, or --take absent for none.\n", file, ptr)
+		fmt.Fprintf(stdout, "Take one: ruki-station config resolve %s %s --take <digest>, or --take absent for none.\n", file, ptr[1:])
 		return 0
 	}
 	st.Waiting = waitingSaid(configCmd, stdout)

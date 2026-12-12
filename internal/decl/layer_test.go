@@ -311,6 +311,9 @@ func TestAMachinesApplySettings(t *testing.T) {
 	if got, err = AddElement(p, n, "/loop", "mini"); err != nil || compact(t, got) != `{"holdReceived":true,"loop":["mini","test","work"]}` {
 		t.Errorf("a profile added: %s, %v", got, err)
 	}
+	if got, err = AddElement(p, n, "/keeps", "empty-parts"); err != nil || compact(t, got) != `{"holdReceived":true,"keeps":["empty-parts"],"loop":["test","work"]}` {
+		t.Errorf("what it keeps: %s, %v", got, err)
+	}
 	if _, err := Set(p, n, "/loop", json.RawMessage(`["x"]`)); err == nil {
 		t.Error("the loop was set as a setting")
 	}

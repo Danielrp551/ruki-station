@@ -10,7 +10,7 @@
 //     extraKnownMarketplaces, modelSettings, env and hooks are maps, each
 //     entry a unit; every other member is a unit;
 //   - in profiles/<id>/profile.json, shared is a set and links a map;
-//   - in machines/<m>/apply.json, loop is a set;
+//   - in machines/<m>/apply.json, loop and keeps are sets;
 //   - in any other file, each member is a unit.
 //
 // A unit is agreed (a value, or none, and a generation) or in conflict (two
@@ -114,7 +114,7 @@ func (k kind) isSet(parts []string) bool {
 	case profileFile:
 		return len(parts) == 1 && parts[0] == "shared"
 	case applyFile:
-		return len(parts) == 1 && parts[0] == "loop"
+		return len(parts) == 1 && (parts[0] == "loop" || parts[0] == "keeps")
 	}
 	return false
 }

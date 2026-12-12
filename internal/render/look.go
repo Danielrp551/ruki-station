@@ -94,6 +94,9 @@ type Plan struct {
 	// Apart are the settings and rules that cannot be compared, and are left
 	// as they are (said by Name alone).
 	Apart []string
+	// Resumed are the pointers of what a plan that stopped had put in the
+	// layers already, with nobody told (said by Name alone).
+	Resumed []string
 	// Gone are what a file that lost most of what it held has not any more, as
 	// they may be said. Nothing else of such a plan is to be done: Held is the
 	// loss alone (Lost), and State what was remembered before it.
@@ -144,7 +147,7 @@ func Look(in Input) (Plan, error) {
 		case !ok && len(in.Policy.Take) > 0:
 			return Plan{}, ErrTake
 		default:
-			p := Plan{Held: []Held{h}, Gone: gone, Met: k.met, State: in.State}
+			p := Plan{Held: []Held{h}, Gone: gone, Resumed: slices.Sorted(slices.Values(k.resumed)), Met: k.met, State: in.State}
 			if ok {
 				h.Why = Repairs
 				p.Untaken = []Held{h}
@@ -191,6 +194,7 @@ type look struct {
 	// what neither side changed since.
 	next, begin State
 	due         map[string]verdict
+	resumed     []string
 	// write are the pointers whose declared value goes into the file, each
 	// with the base it had, and arrived the names of those the group changed.
 	write   map[string]string
@@ -297,6 +301,7 @@ func (k *look) resume() {
 		switch {
 		case !k.d.Undecided[ptr] && same(k.declared[ptr], v):
 			k.next.done(ptr, v, k.now)
+			k.resumed = append(k.resumed, ptr)
 		case !same(k.declared[ptr], k.next.Base[ptr]):
 			k.next.Base[ptr] = untold
 		case same(k.live.values[ptr], v):
@@ -944,7 +949,7 @@ func (k *look) take(h Held, t Take) Why {
 // finish makes the plan of what the look decided.
 func (k *look) finish() Plan {
 	k.fit()
-	p := Plan{Met: k.met, Captures: k.placed}
+	p := Plan{Met: k.met, Captures: k.placed, Resumed: slices.Sorted(slices.Values(k.resumed))}
 	p.Wrote = slices.Sorted(maps.Keys(k.write))
 	p.Live, _ = k.made(p.Wrote)
 	slices.SortFunc(k.held, func(a, b Held) int { return strings.Compare(a.Pointer+"\x00"+a.Part, b.Pointer+"\x00"+b.Part) })

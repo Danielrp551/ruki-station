@@ -8,6 +8,32 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- `config apply --profile <id>` brings a profile's `settings.json` and what
+  the config group declares of it together. What the group changed goes into
+  the file, keeping every byte it does not change, once the installed Claude
+  Code has checked the result over a copy of its own; a setting it refuses
+  waits alone. What was changed here goes into the group's declarations, for
+  every machine, or into this machine's own layer (the model, the effort).
+  It reads the file once it has been still for ten seconds, never writes over
+  what was written meanwhile, keeps copies of what the file held, and takes
+  up after a stop anywhere. What waits for a word: what looks like a secret,
+  two settings or more that went back or away in one save, a setting changed
+  here and in the group, one in conflict there. `--show <name>` says what
+  each side has, never a secret; `--take <name>=live|declared|keep` answers.
+  `--preview` changes nothing, and `--json` says it without any value.
+- `config apply --repair` makes a `settings.json` that does not read, is
+  gone, or lost most of what it held again as the last run left it, from the
+  copies kept, and says by name what none of them has; until then such a file
+  is neither written nor published. `--log` lists what was published from this
+  machine, and `--undo <capture>` takes one back for every machine.
+- `config apply --hold-widening on|off` and `--hold-received on|off`: whether
+  this machine asks first about a change that widens what a profile may do,
+  made here or received. Off unless set.
+- `config status` says, of each profile applied on this machine, when, and
+  what there is to write, to publish and waiting for a word.
+- Each machine says in its `machines/<machine>/apply.json` what its release
+  keeps of a settings layer, with its own config cycle: an empty list, or a
+  value's empty part, is published only once every machine keeps it.
 - `config profiles --create <id> [--like <id>] [--preview]` makes a new
   Claude Code profile: `.claude-<id>` with a link to this machine's store of
   each folder the profiles share (`projects` and `sessions` must have one),

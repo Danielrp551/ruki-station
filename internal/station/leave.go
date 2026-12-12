@@ -253,7 +253,7 @@ func (s Station) leftParts() []string {
 		parts = append(parts, s.rootPath(), manifest, text)
 	}
 	if s.info().fixed {
-		parts = append(parts, s.fixedRoot())
+		parts = append(parts, s.appliedPath(), s.fixedRoot())
 	}
 	return parts
 }

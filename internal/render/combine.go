@@ -76,15 +76,14 @@ type Desired struct {
 func Combine(s Sources) (Desired, error) {
 	d := Desired{Units: map[string]Given{}, Undecided: map[string]bool{}, Sets: map[string]map[string][]Level{}}
 	for i, src := range s {
+		// Which, and not why: that names what is in it, which may be a rule,
+		// or a credential.
 		if src.Data != nil && !decl.IsNormal(src.Path, src.Data) {
-			if _, err := decl.Read(src.Path, src.Data); err != nil {
-				return Desired{}, fmt.Errorf("%w: %w", ErrUndecided, err)
-			}
 			return Desired{}, fmt.Errorf("%w: %s", ErrUndecided, src.Path)
 		}
 		l, err := decl.Read(src.Path, src.Data)
 		if err != nil {
-			return Desired{}, fmt.Errorf("%w: %w", ErrUndecided, err)
+			return Desired{}, fmt.Errorf("%w: %s", ErrUndecided, src.Path)
 		}
 		d.layers[i] = l
 	}

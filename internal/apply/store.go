@@ -84,7 +84,7 @@ const stateVersion = 1
 // known, so nothing is done until a person moves it aside. The next run then
 // meets the profile as a machine that joins it does: what the file has stays
 // its own, or is asked about.
-var ErrState = errors.New("apply: what is remembered of this profile does not read")
+var ErrState = errors.New("apply: what is remembered of this profile does not read (moved aside, the next run meets the profile again: what its file has stays its own, or waits for a word)")
 
 // load reads what is remembered of the profile: nothing, when it was never
 // looked at.

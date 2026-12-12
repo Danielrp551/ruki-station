@@ -42,7 +42,7 @@ func Restore(in Input, copies [][]byte, alone, since bool) (Restored, error) {
 		m.read(data)
 	}
 	switch {
-	case len(m.files) == 0 && !alone:
+	case len(m.files) == 0 && (!alone || m.s.Base == nil): // nor is there what was applied
 		return Restored{}, ErrNoCopy
 	case len(m.files) > 0 && m.s.Base == nil:
 		return Restored{Live: m.raws[0], State: in.State}, nil // never looked at: the copy is all there is

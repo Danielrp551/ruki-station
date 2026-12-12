@@ -408,7 +408,9 @@ a declaration, or whose `"$ruki"."removed"` names by hand what no layer below
 can give, is held, said every cycle, until mended. A version holding a
 conflict is restored only elsewhere, with `--to`. Files carried as files,
 under `files/`, travel as they are. `config leave` moves the root aside with
-the group's state, so a later group there starts empty.
+the group's state, so a later group there starts empty, and with what `config
+apply` remembers of each profile, copies of its `settings.json` among it: in
+another group each is met again.
 
 `scripts\schedule-sync.ps1 -Group config` registers its task, `ruki-station
 config sync`, once that machine's first config preview is approved.
@@ -440,7 +442,8 @@ shared layer, of two profiles or more, never one adoption would not offer (as
 `permissions` or `env`), judging every key before it moves any. `config
 status` lists each setting in conflict with the first eight hex of each
 value's digest; `config resolve --show` says the values, and `--take` one of
-them, or `absent` for none, a resolution every machine takes. `config adopt
+them, or `absent` for none, a resolution every machine takes; its pointer may
+go without the first slash, which Git Bash changes. `config adopt
 --preview --out` writes the same root into a new folder to read, never into
 this program's folder.
 
@@ -524,6 +527,51 @@ taken back, and says so, with the commands that give a new one. `--preview`
 says all of it and changes nothing. Its output ends with the commands that
 come next: the preview and its approval, then `config launchers --apply` for
 its launcher; Claude Code asks to log in at its first start.
+
+```
+ruki-station config apply --profile <id> [--preview] [--json] [--take <name>=live|declared|keep]...
+ruki-station config apply --profile <id> --show <name> | --log
+ruki-station config apply --profile <id> --undo <capture> [--force]
+ruki-station config apply --profile <id> --repair [--preview] [--force] [--alone]
+ruki-station config apply --hold-widening on|off
+ruki-station config apply --hold-received on|off
+```
+
+`config apply` brings one profile's `settings.json` and what the config group
+declares of it together, in both directions:
+
+- What the group changed is written into the file, and every byte it does not
+  change stays as it was. The installed Claude Code checks the result first,
+  over a copy (`claude doctor`); a setting it refuses waits alone.
+- What you changed on this machine, in Claude Code or by hand, goes into the
+  group's declarations for every machine, or into this machine's own layer
+  for what is each machine's: the model, the effort, the theme.
+
+It reads the file once it has been still for ten seconds, and never writes
+over what is written meanwhile. Some changes wait for a word instead, each
+under a name of its own: what looks like a secret, which never leaves the
+machine unasked; two settings or more that went back to older values, or away,
+in one save, as a session with an old copy writes; a setting changed both here
+and in the group; one the group holds in conflict. `--show <name>` says what
+each side has, never a secret, and `--take` answers: `live`, as the file has
+it, for every machine; `declared`, as the group does, in the file; `keep`, each
+stays as it is and it is not asked again. `--preview` says all of it and
+changes nothing. No output holds a value, but `--show`'s.
+
+A file that does not read, is gone, or lost most of what it held is neither
+written nor published. `--repair` makes it again as the last run left it, from
+the copies kept on this machine, and names what none of them has. One that lost
+most of what it held may have been meant: then `--take` says so, and what is
+gone goes away on every machine. `--log` lists what was published from this
+machine, and `--undo` takes one back for every machine.
+
+`--hold-widening on` makes a change made on this machine that widens what a
+profile may do (a permission rule, a hook, where its requests go) wait for a
+word too, and `--hold-received on` one received from the group. A profile that
+had a `settings.json` before its first apply is taken only with `--meet`: what
+only the file has stays its own, and what it says otherwise waits. What it
+remembers of each profile is in `config/applied/<id>` of the program's folder,
+on this machine alone.
 
 ## Install
 
