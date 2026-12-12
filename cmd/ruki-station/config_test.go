@@ -24,6 +24,12 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "doctor" {
 		os.Exit(fakeDoctor())
 	}
+	// Given a command line it is the program, in a process a test may stop;
+	// taken away first, so that nothing it starts is the program again.
+	if args := os.Getenv("RUKI_RUN"); args != "" {
+		_ = os.Unsetenv("RUKI_RUN")
+		os.Exit(run(strings.Split(args, "\x1f"), os.Stdout, os.Stderr))
+	}
 	switch os.Getenv("RUKI_FAKE_CLAUDE") {
 	case "version":
 		fmt.Println("9.9.9 (Claude Code)")

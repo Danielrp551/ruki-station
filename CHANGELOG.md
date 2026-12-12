@@ -13,8 +13,9 @@ All notable changes to this project are recorded here. The format follows
   to approve, settings in conflict between the machines, changes that wait for
   a word in a profile, a settings file that does not read or lost most of what
   it held, a group that has not synchronized well for a day and why when that
-  is known (the clock, the access key, the remote, the disk), and, once, what
-  the group published that widens what a profile may do. Nothing when nothing
+  is known (the clock, the access key, the remote, the disk; a machine that was
+  off is not taken for one that fails), a profile the scheduled cycle could not
+  bring together for as long, and, once, what the group published that widens what a profile may do. Nothing when nothing
   waits, and never a value.
 - A Claude Code session is told it as it starts, on the screen and for Claude,
   by one hook of `SessionStart` that runs the installed program
@@ -46,6 +47,14 @@ All notable changes to this project are recorded here. The format follows
   copies kept, and says by name what none of them has; until then such a file
   is neither written nor published. `--log` lists what was published from this
   machine, and `--undo <capture>` takes one back for every machine.
+- `config apply` looks at a declaration again right before it writes one, and
+  starts over when an editor saved it meanwhile.
+- `config apply --enable <id>` has this machine's scheduled config cycle bring
+  the profile's settings and the group's together after each cycle that ends
+  well, and `--disable <id>` turns it off. It is off for every profile until
+  then, and needs one a person applied by hand first. What waits for a word
+  waits; each change published is a line in the cycle's log, with no value.
+  A run by hand waits for one that is at the profile, and says so.
 - `config apply --hold-widening on|off` and `--hold-received on|off`: whether
   this machine asks first about a change that widens what a profile may do,
   made here or received. Off unless set.

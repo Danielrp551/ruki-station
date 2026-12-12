@@ -99,8 +99,14 @@ func TestConfigApplyTakesNothingEmpty(t *testing.T) {
 	p.write(p.file, `{"language":"es","mine":1}`)
 	before := whole(t, p.home, p.ruki)
 	for _, args := range [][]string{{"--show", ""}, {"--show="}, {"--undo", ""}, {"--log=false"}, {"--repair=false"}, {"--show", "x", "--undo", "y"},
-		{"--log", "--repair"}, {"--undo", "x", "--json"}, {"--repair", "--meet"}, {"--preview", "--force"}} {
+		{"--log", "--repair"}, {"--undo", "x", "--json"}, {"--repair", "--meet"}, {"--preview", "--force"},
+		{"--enable", "x"}, {"--disable", "x"}} {
 		if _, errs, code := p.of("test", args...); code != 2 || !strings.Contains(errs, "usage: ruki-station config apply") {
+			t.Errorf("%q: %d %s", args, code, errs)
+		}
+	}
+	for _, args := range [][]string{{"--enable", ""}, {"--disable="}, {"--enable", "test", "--disable", "test"}, {"--enable", "test", "--preview"}} {
+		if _, errs, code := p.cli(t, append([]string{"config", "apply"}, args...)...); code != 2 || !strings.Contains(errs, "usage: ruki-station config apply") {
 			t.Errorf("%q: %d %s", args, code, errs)
 		}
 	}

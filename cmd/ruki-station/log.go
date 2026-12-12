@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -365,4 +366,61 @@ func (l cycleLog) write(now time.Time, e logEntry, cycleErr error, fresh news, b
 		b.WriteString(before.err.span("the error before was"))
 	}
 	return appendTo(l.path, b.String(), l.limit, logKeep)
+}
+
+// lastSaid is a repeated, as the record of what was said of the profiles'
+// settings keeps it.
+type lastSaid struct {
+	Digest      string
+	Count       int
+	First, Last time.Time
+}
+
+// recordSettings writes what the scheduled config cycle did of one thing, a
+// profile's settings: what was done, and its notes when they are not those of
+// the cycle before, as a cycle's are. What was said last is kept in
+// <log>.settings.last, by what it was said of.
+func (l cycleLog) recordSettings(now time.Time, of string, done, notes []string) error {
+	path := l.path + ".settings.last"
+	last := map[string]lastSaid{}
+	if data, err := atomicfile.ReadFileLimit(path, 1<<20); err == nil {
+		if json.Unmarshal(data, &last) != nil || last == nil {
+			last = map[string]lastSaid{} // said anew, once
+		}
+	}
+	was := last[of]
+	before := repeated{digest: was.Digest, count: was.Count, first: was.First, last: was.Last}
+	after := before.again(digest(strings.Join(notes, "\n")), now)
+	fresh := after.digest != before.digest
+	if len(done) > 0 || fresh {
+		var b strings.Builder
+		fmt.Fprintf(&b, "%s  %s\n", now.Format(time.DateTime), of)
+		for _, d := range done {
+			fmt.Fprintf(&b, "  %s\n", d)
+		}
+		if fresh {
+			if len(notes) == 0 {
+				b.WriteString("  notes: none now\n")
+			}
+			for _, n := range notes {
+				fmt.Fprintf(&b, "  note: %s\n", n)
+			}
+			b.WriteString(before.span("the notes before were"))
+		}
+		if err := appendTo(l.path, b.String(), l.limit, logKeep); err != nil {
+			return err
+		}
+	}
+	if after == before {
+		return nil
+	}
+	last[of] = lastSaid{Digest: after.digest, Count: after.count, First: after.first, Last: after.last}
+	data, err := json.Marshal(last)
+	if err != nil {
+		return err
+	}
+	if err := atomicfile.Replace(path, append(data, '\n')); err != nil {
+		return fmt.Errorf("the record of what was said, %s: %w", path, err)
+	}
+	return nil
 }

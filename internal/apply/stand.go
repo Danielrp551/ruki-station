@@ -46,6 +46,12 @@ func (r Run) Stand() (Standing, error) {
 	return out, err
 }
 
+// LastApplied is when a run last ended whole, zero for never.
+func (r Run) LastApplied() (time.Time, error) {
+	f, err := r.store().load()
+	return f.Applied, err
+}
+
 // Known tells whether a run was ever over the profile's settings file.
 func (r Run) Known() bool { return r.store().known() }
 

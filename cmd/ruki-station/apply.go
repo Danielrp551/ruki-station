@@ -25,6 +25,7 @@ const applyUsage = `usage: ruki-station config apply --profile <id> [--preview] 
        ruki-station config apply --profile <id> --show <name> [--claude <claude.exe>] | --log [--json]
        ruki-station config apply --profile <id> --undo <capture> [--force]
        ruki-station config apply --profile <id> --repair [--preview] [--json] [--force] [--alone]
+       ruki-station config apply --enable <id> | --disable <id>
        ruki-station config apply --hold-widening on|off
        ruki-station config apply --hold-received on|off
 `
@@ -53,6 +54,7 @@ type applyArgs struct {
 	way                                string
 	profile, show, undo, claude        string
 	widening, received                 string
+	enable, disable                    string
 	preview, asJSON, meet, log, repair bool
 	force, alone                       bool
 	take                               takeFlag
@@ -75,6 +77,8 @@ func parseApply(args []string, stderr io.Writer) (applyArgs, bool) {
 	fs.BoolVar(&a.force, "force", false, "do it over what changed since")
 	fs.BoolVar(&a.alone, "alone", false, "with --repair, with no copy that reads")
 	fs.StringVar(&a.claude, "claude", "", "the real Claude Code")
+	fs.StringVar(&a.enable, "enable", "", "have the scheduled cycle do it for this profile")
+	fs.StringVar(&a.disable, "disable", "", "have it not")
 	fs.StringVar(&a.widening, "hold-widening", "", "on or off")
 	fs.StringVar(&a.received, "hold-received", "", "on or off")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
@@ -88,6 +92,8 @@ func parseApply(args []string, stderr io.Writer) (applyArgs, bool) {
 		takes []string
 		given bool
 	}{
+		"enable":        {nil, a.enable != ""},
+		"disable":       {nil, a.disable != ""},
 		"hold-widening": {nil, a.widening == "on" || a.widening == "off"},
 		"hold-received": {nil, a.received == "on" || a.received == "off"},
 		"show":          {[]string{"profile", "claude"}, a.show != ""},
@@ -124,8 +130,13 @@ func applyRun(args []string, stdout, stderr io.Writer) int {
 	st.Waiting = waitingSaid(configCmd, stderr)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	if strings.HasPrefix(a.way, "hold-") {
+	switch {
+	case strings.HasPrefix(a.way, "hold-"):
 		return applyHold(ctx, st, a, stdout, stderr)
+	case a.way == "enable":
+		return applyLoop(ctx, st, a.enable, true, stdout, stderr)
+	case a.way == "disable":
+		return applyLoop(ctx, st, a.disable, false, stdout, stderr)
 	}
 	program := st.ClaudeCode()
 	if a.claude != "" {
@@ -136,6 +147,9 @@ func applyRun(args []string, stdout, stderr io.Writer) int {
 	r, err := st.ProfileRun(a.profile, program)
 	if err != nil {
 		return workspaceFail(configCmd, stderr, err)
+	}
+	r.Waiting = func() {
+		fmt.Fprintln(stderr, "Another config apply is at this profile, the scheduled cycle's maybe: this waits for it, under a minute.")
 	}
 	switch a.way {
 	case "log":
@@ -642,12 +656,44 @@ func applyHold(ctx context.Context, st station.Station, a applyArgs, stdout, std
 	return 0
 }
 
+// applyLoop says whether this machine's scheduled config cycle does it for a
+// profile, after each one that ends well.
+func applyLoop(ctx context.Context, st station.Station, id string, on bool, stdout, stderr io.Writer) int {
+	changed, err := st.SetLoop(ctx, id, on)
+	if errors.Is(err, station.ErrNeverApplied) {
+		fmt.Fprintf(stderr, "ruki-station: the scheduled cycle goes on with a profile a person took on: first %s --preview, and then without --preview\n", applyCommand(id))
+		return 1
+	}
+	if err != nil {
+		return workspaceFail(configCmd, stderr, err)
+	}
+	now := map[bool]string{true: "already", false: "from now on"}[!changed]
+	if on {
+		fmt.Fprintf(stdout, "The settings of the profile %s are brought together with the group's by this machine's scheduled config cycle, after each one (%s). What waits for a word still waits, and each change it publishes is in the cycle's log.\n", id, now)
+		if err := (apply.Claude{Exe: st.ClaudeCode()}).Native(); err != nil {
+			fmt.Fprintf(stdout, "It writes nothing into the file until Claude Code is where it looks for it, to check that first: %v.\n", err)
+		}
+	} else {
+		fmt.Fprintf(stdout, "The settings of the profile %s are left to %s on this machine (%s).\n", id, applyCommand(id), now)
+	}
+	return 0
+}
+
 // sayStandings says how the settings of each profile applied here stand, in
 // config status: when they were, what waits, or what keeps them from it.
 func sayStandings(w io.Writer, st station.Station) {
 	ids, err := st.Applied()
 	if err != nil {
 		fmt.Fprintf(w, "Settings of the profiles: %v\n", err)
+	}
+	loop, err := st.Looping()
+	if err != nil && !errors.Is(err, station.ErrNotSetUp) {
+		fmt.Fprintf(w, "Settings brought together by the scheduled cycle: %v\n", err)
+	}
+	for _, id := range loop {
+		if !slices.Contains(ids, id) {
+			fmt.Fprintf(w, "Settings of %s: the scheduled cycle is to bring them together, and they were never applied whole here, or it is not remembered: see %s --preview\n", id, applyCommand(id))
+		}
 	}
 	for _, id := range ids {
 		r, err := st.ProfileRun(id, st.ClaudeCode())
@@ -657,6 +703,9 @@ func sayStandings(w io.Writer, st station.Station) {
 		}
 		s, err := r.Stand()
 		when := "applied " + s.Applied.Local().Format(time.DateTime)
+		if slices.Contains(loop, id) {
+			when += ", by the scheduled cycle after each one"
+		}
 		if s.Applied.IsZero() {
 			when = "not applied whole yet"
 		}

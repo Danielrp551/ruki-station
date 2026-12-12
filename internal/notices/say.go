@@ -31,6 +31,9 @@ type Waiting struct {
 	Missing []string
 	// Groups are those with no good cycle for longer than they should.
 	Groups []Group
+	// Stopped are the profiles the scheduled cycle is over, and whose
+	// settings it has not brought together for longer than it should.
+	Stopped []string
 	// Widened are the profiles for which the group published, since it was
 	// last said, what widens what they may do.
 	Widened []Widened
@@ -61,6 +64,8 @@ type Group struct {
 	Name  string
 	For   time.Duration
 	Cause string
+	// Idle is set when no cycle of it ended at all, rather than failed.
+	Idle bool
 }
 
 // Widened counts, by kind, what widens a profile.
@@ -149,7 +154,10 @@ func Lines(w Waiting) (lines []Line, all bool) {
 		add("ruki-station config status", "changes wait for a word in other profiles: %s", strings.Join(others, ", "))
 	}
 	for _, g := range w.Groups {
-		add("ruki-station "+map[bool]string{true: "", false: g.Name + " "}[g.Name == "memory"]+"status", "%s has not synchronized well for %s%s", g.Name, days(g.For), because(g.Cause))
+		add("ruki-station "+map[bool]string{true: "", false: g.Name + " "}[g.Name == "memory"]+"status", "%s has not synchronized well for %s%s", g.Name, days(g.For), map[bool]string{true: ": no cycle of it ended here since", false: because(g.Cause)}[g.Idle])
+	}
+	for _, p := range w.Stopped {
+		add(of("ruki-station config apply", p, " --preview"), "the scheduled cycle has not brought together the settings of %s for a day or more", the(p))
 	}
 	if w.NoCheck {
 		add("ruki-station config status", "the Claude Code installed here cannot check a settings file, so nothing is written into one")

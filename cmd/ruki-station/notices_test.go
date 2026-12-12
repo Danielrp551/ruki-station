@@ -3,9 +3,11 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -43,6 +45,17 @@ func (p profileAt) hook(dir, input string) (said, context string) {
 		p.t.Errorf("a value is said: %s", out.String())
 	}
 	return v.Message, v.Hook.Context
+}
+
+// hourLater has what a session saw, that nothing ended well, seen an hour ago.
+func (p profileAt) hourLater() {
+	p.t.Helper()
+	seen := filepath.Join(p.ruki, "config", "notices-seen.json")
+	data, err := os.ReadFile(seen)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	p.write(seen, regexp.MustCompile(`"Seen":"[^"]*"`).ReplaceAllString(string(data), `"Seen":"`+time.Now().Add(-61*time.Minute).UTC().Format(time.RFC3339)+`"`))
 }
 
 // A session of a profile is told what waits there, by how many and why, with
@@ -122,26 +135,123 @@ func TestNoticesOfTheGroups(t *testing.T) {
 		t.Errorf("conflicts: %s", said)
 	}
 	p.write(filepath.Join(p.root, "shared", "settings.json"), `{}`)
-	old := time.Now().Add(-75 * time.Hour).UTC().Format(time.RFC3339)
-	p.write(filepath.Join(p.ruki, "config", "state", "cycle-last"), `{"Began":"`+old+`","Ended":"`+old+`","Outcome":"failed","Error":"C:\\secret\\path hunter2","Cause":"clock","Good":"`+old+`"}`)
+	old, now := time.Now().Add(-75*time.Hour).UTC().Format(time.RFC3339), time.Now().UTC().Format(time.RFC3339)
+	p.write(filepath.Join(p.ruki, "config", "state", "cycle-last"), `{"Began":"`+now+`","Ended":"`+now+`","Outcome":"failed","Error":"C:\\secret\\path hunter2","Cause":"clock","Good":"`+old+`"}`)
+	seen := filepath.Join(p.ruki, "config", "notices-seen.json")
+	// This machine may have been off, and its first cycle have found no
+	// network: it is said once a session saw the same an hour before.
+	for range 2 {
+		if said, _ = p.hook(filepath.Join(p.home, ".claude"), ""); said != "" {
+			t.Errorf("as the machine comes back: %s", said)
+		}
+	}
+	p.hourLater()
 	if said, _ = p.hook(filepath.Join(p.home, ".claude"), ""); !strings.Contains(said, "config has not synchronized well for 3 days: the remote refuses this machine's clock, which is off (ruki-station config status)") {
 		t.Errorf("stale: %s", said)
 	}
 	// One that never was good is stale since it fails.
-	p.write(filepath.Join(p.ruki, "config", "state", "cycle-last"), `{"Began":"`+time.Now().UTC().Format(time.RFC3339)+`","Ended":"`+time.Now().UTC().Format(time.RFC3339)+`","Outcome":"failed","Error":"x","Since":"`+old+`"}`)
+	p.write(filepath.Join(p.ruki, "config", "state", "cycle-last"), `{"Began":"`+now+`","Ended":"`+now+`","Outcome":"failed","Error":"x","Since":"`+old+`"}`)
 	if said, _ = p.hook(filepath.Join(p.home, ".claude"), ""); !strings.Contains(said, "config has not synchronized well for 3 days (") {
 		t.Errorf("never good: %s", said)
 	}
+	// A good one this machine's clock has ahead says nothing: they fail since.
+	_ = os.Remove(seen)
+	p.write(filepath.Join(p.ruki, "config", "state", "cycle-last"), `{"Began":"`+now+`","Ended":"`+now+`","Outcome":"failed","Error":"x","Good":"`+time.Now().Add(9000*time.Hour).UTC().Format(time.RFC3339)+`","Since":"`+old+`"}`)
+	p.hook(filepath.Join(p.home, ".claude"), "")
+	p.hourLater()
+	if said, _ = p.hook(filepath.Join(p.home, ".claude"), ""); !strings.Contains(said, "config has not synchronized well for 3 days (") {
+		t.Errorf("good by a clock that was ahead: %s", said)
+	}
+	// With none since, good or not, it is that nothing ran.
 	if err := os.MkdirAll(filepath.Join(p.ruki, "sync", "state"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	p.write(filepath.Join(p.ruki, "sync", "state", "cycle-last"), `{"Began":"`+old+`","Ended":"`+old+`","Outcome":"done"}`)
+	for _, outcome := range []string{"done", "failed"} {
+		p.write(filepath.Join(p.ruki, "config", "state", "cycle-last"), `{"Began":"`+old+`","Ended":"`+old+`","Outcome":"`+outcome+`","Good":"`+old+`"}`)
+		_ = os.Remove(seen)
+		for range 2 {
+			if said, _ = p.hook(filepath.Join(p.home, ".claude"), ""); said != "" {
+				t.Errorf("as the machine comes back, %s: %s", outcome, said)
+			}
+		}
+		p.hourLater()
+		if said, _ = p.hook(filepath.Join(p.home, ".claude"), ""); !strings.Contains(said, "config has not synchronized well for 3 days: no cycle of it ended here since (ruki-station config status)") || !strings.Contains(said, "memory has not synchronized well for 3 days: no cycle of it ended here since") {
+			t.Errorf("an hour later, %s: %s", outcome, said)
+		}
+	}
+	// One that ran since starts it over.
+	p.write(filepath.Join(p.ruki, "config", "state", "cycle-last"), `{"Began":"`+now+`","Ended":"`+now+`","Outcome":"done","Good":"`+now+`"}`)
+	if said, _ = p.hook(filepath.Join(p.home, ".claude"), ""); strings.Contains(said, "config has") {
+		t.Errorf("once it ran: %s", said)
+	}
+	if data, _ := os.ReadFile(seen); strings.Contains(string(data), "config") {
+		t.Errorf("what was seen of it is kept: %s", data)
+	}
 	p.write(filepath.Join(p.ruki, "config", "state", "cycle-last"), `{`)
 	if said, _ = p.hook(filepath.Join(p.home, ".claude"), ""); !strings.Contains(said, "could not read all of its state in time: the last cycles") || !strings.Contains(said, "memory has not synchronized well for 3 days") {
 		t.Errorf("a record that does not read: %s", said)
 	}
 	if data, err := os.ReadFile(filepath.Join(p.ruki, "config", "notices.log")); err != nil || !strings.Contains(string(data), "not read: [the last cycles]") {
 		t.Errorf("the log: %s, %v", data, err)
+	}
+}
+
+// A machine with memory alone, in no config group, is told of it the same.
+func TestNoticesOfMemoryAlone(t *testing.T) {
+	m := newMachine(t)
+	p := profileAt{machine: m, t: t}
+	for _, args := range [][]string{{"init", "--remote", t.TempDir()}, {"sync"}} {
+		if _, errs, code := m.cli(t, args...); code != 0 {
+			t.Fatalf("%v: %d %s", args, code, errs)
+		}
+	}
+	old := time.Now().Add(-75 * time.Hour).UTC().Format(time.RFC3339)
+	p.write(filepath.Join(m.ruki, "sync", "state", "cycle-last"), `{"Began":"`+old+`","Ended":"`+old+`","Outcome":"done","Good":"`+old+`"}`)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	if out, _, _ := m.cli(t, "notices"); strings.Contains(out, "memory has") {
+		t.Errorf("at first: %s", out)
+	}
+	p.hourLater()
+	if out, _, _ := m.cli(t, "notices"); !strings.Contains(out, "memory has not synchronized well for 3 days: no cycle of it ended here since") {
+		t.Errorf("an hour later: %s", out)
+	}
+}
+
+// A profile the scheduled cycle is over, and has not brought together for a
+// day while its own cycles went well, is said; not as the machine comes back.
+func TestNoticesOfTheLoop(t *testing.T) {
+	p := newProfileAt(t)
+	p.declare(`{"language":"es"}`)
+	p.does()
+	approveConfig(t, p.machine)
+	if _, errs, code := p.cli(t, "config", "apply", "--enable", "test"); code != 0 {
+		t.Fatalf("--enable: %d %s", code, errs)
+	}
+	state := filepath.Join(p.ruki, "config", "applied", "test", "state.json")
+	data, err := os.ReadFile(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.hook(filepath.Join(p.home, ".claude-work"), "")
+	if _, err := os.Stat(filepath.Join(p.ruki, "config", "notices-seen.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("applied just now, it is watched: %v", err)
+	}
+	p.write(state, regexp.MustCompile(`"applied":"[^"]*"`).ReplaceAllString(string(data), `"applied":"`+time.Now().Add(-30*time.Hour).UTC().Format(time.RFC3339)+`"`))
+	const stopped = "the scheduled cycle has not brought together the settings of the profile test for a day or more (ruki-station config apply --profile test --preview)"
+	work := filepath.Join(p.home, ".claude-work")
+	if said, _ := p.hook(work, ""); strings.Contains(said, stopped) {
+		t.Errorf("at first: %s", said)
+	}
+	p.hourLater()
+	if said, _ := p.hook(work, ""); !strings.Contains(said, stopped) {
+		t.Errorf("an hour later: %s", said)
+	}
+	if _, errs, code := p.cli(t, "config", "apply", "--disable", "test"); code != 0 {
+		t.Fatalf("--disable: %d %s", code, errs)
+	}
+	if said, _ := p.hook(work, ""); strings.Contains(said, stopped) {
+		t.Errorf("one not in the loop: %s", said)
 	}
 }
 
@@ -616,14 +726,14 @@ func TestWhatWidenedIsNotSpentUnsaid(t *testing.T) {
 	p.does()
 	approveConfig(t, p.machine)
 	p.hook(test, startup)
-	old := time.Now().Add(-75 * time.Hour).UTC().Format(time.RFC3339)
+	old, now := time.Now().Add(-75*time.Hour).UTC().Format(time.RFC3339), time.Now().UTC().Format(time.RFC3339)
 	var files []string
 	for _, g := range []string{"sync", "workspace", "config"} {
 		f := filepath.Join(p.ruki, g, "state", "cycle-last")
 		if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		p.write(f, `{"Began":"`+old+`","Ended":"`+old+`","Outcome":"failed","Error":"x","Good":"`+old+`"}`)
+		p.write(f, `{"Began":"`+now+`","Ended":"`+now+`","Outcome":"failed","Error":"x","Good":"`+old+`"}`)
 		files = append(files, f)
 	}
 	shared := filepath.Join(p.root, "shared", "settings.json")
@@ -635,6 +745,8 @@ func TestWhatWidenedIsNotSpentUnsaid(t *testing.T) {
 	}
 	p.write(mark, "{}")
 	p.write(filepath.Join(p.home, ".claude-work", "settings.json"), `{}`)
+	p.hook(test, "")
+	p.hourLater()
 	p.declare(`{"language":"es","permissions":{"allow":["Bash(a)"]}}`)
 	if said, _ := p.hook(test, startup); strings.Contains(said, "grew") || !strings.Contains(said, "things more") {
 		t.Fatalf("there was room for all of it: %s", said)

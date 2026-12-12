@@ -347,3 +347,7 @@ func publishByLink(temp, path string) error {
 	}
 	return fmt.Errorf("this file system can neither rename without replacing nor make hard links, so it cannot keep a name from being taken twice: %w", err)
 }
+
+// InUse tells whether err is that something else has the file open, or that
+// the system would not touch it just then: the same, tried later, may do.
+func InUse(err error) bool { return passing(err) }

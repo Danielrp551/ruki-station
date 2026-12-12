@@ -58,6 +58,9 @@ type Run struct {
 	// Quiet is how long the file must have been still before it is read, and
 	// Patience how long a run waits for that.
 	Quiet, Patience time.Duration
+	// Waiting is called once when another run is at the profile, and this
+	// waits for it; nil says nothing.
+	Waiting func()
 	// Now and Sleep are the clock's, for tests; nil for the system's.
 	Now   func() time.Time
 	Sleep func(ctx context.Context, d time.Duration) error
@@ -101,6 +104,8 @@ type Result struct {
 	// Resumed are the pointers of what a run that did not end had published
 	// (said by Name alone).
 	Resumed []string
+	// entryAsked is what Claude Code would not take with the entry in it.
+	entryAsked string
 	// Missing is what a repair found in no copy, and Dropped what was in the
 	// file and is not in the one made, as they may be said. Replaced is where
 	// the one that was there is kept.
@@ -253,19 +258,28 @@ func (r Run) layerPaths() [3]string {
 func (r Run) layers() (render.Sources, error) {
 	var s render.Sources
 	for l, rel := range r.layerPaths() {
-		data, err := atomicfile.ReadFileLimit(filepath.Join(r.Root, filepath.FromSlash(rel)), maxSettings)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return s, fmt.Errorf("apply: %w", err)
-		}
-		if normal, err := decl.Normal(rel, data); err == nil && len(data) > 0 {
-			data = normal
+		data, err := r.layer(rel)
+		if err != nil {
+			return s, err
 		}
 		s[l] = render.Source{Path: rel, Data: data}
-		if err == nil && s[l].Data == nil {
-			s[l].Data = []byte{}
-		}
 	}
 	return s, nil
+}
+
+// layer reads one of them, nil when it is not there.
+func (r Run) layer(rel string) ([]byte, error) {
+	data, err := atomicfile.ReadFileLimit(filepath.Join(r.Root, filepath.FromSlash(rel)), maxSettings)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("apply: %w", err)
+	}
+	if normal, err := decl.Normal(rel, data); err == nil && len(data) > 0 {
+		return normal, nil
+	}
+	return append([]byte{}, data...), nil
 }
 
 func sameLayers(a, b render.Sources) bool {
@@ -279,13 +293,23 @@ func sameLayers(a, b render.Sources) bool {
 
 func (r Run) store() store { return store{dir: r.Dir} }
 
-// hold takes the profile for one run.
-func (r Run) hold() (store, func(), error) {
+// hold takes the profile for one run. Another at it, as the scheduled cycle's,
+// is waited for, as long as the file is.
+func (r Run) hold(ctx context.Context) (store, func(), error) {
 	s := r.store()
 	if err := s.make(); err != nil {
 		return s, nil, err
 	}
 	lock, err := lockfile.Acquire(s.path("lock"))
+	for waited := time.Duration(0); errors.Is(err, lockfile.ErrHeld) && waited < r.Patience; waited += time.Second {
+		if waited == 0 && r.Waiting != nil {
+			r.Waiting()
+		}
+		if err := r.sleep(ctx, time.Second); err != nil {
+			return s, nil, err
+		}
+		lock, err = lockfile.Acquire(s.path("lock"))
+	}
 	if errors.Is(err, lockfile.ErrHeld) {
 		return s, nil, fmt.Errorf("%w: another run is at %s", ErrBusy, r.ID)
 	}
@@ -342,7 +366,7 @@ func (r Run) Preview(ctx context.Context) (Result, error) {
 
 // Apply brings the profile's file and the group's layers together.
 func (r Run) Apply(ctx context.Context) (Result, error) {
-	s, release, err := r.hold()
+	s, release, err := r.hold(ctx)
 	if err != nil {
 		return Result{}, err
 	}
@@ -455,9 +479,15 @@ func (r Run) pass(ctx context.Context, s store, g *progress, out *Result) error 
 	if err := r.step("state"); err != nil {
 		return err
 	}
-	f.State, f.Applied = p.State, r.now().UTC()
+	f.State = p.State
+	if out.Unchecked == nil {
+		// One that could not ask Claude Code wrote nothing of the group's: it
+		// did not end whole.
+		f.Applied = r.now().UTC()
+	}
 	if r.Entry != nil {
 		f.entryDone(out.Entry, *r.Entry != "", r.now())
+		f.EntryAsked = out.entryAsked
 	}
 	if key != "" {
 		f.Asked = key
@@ -567,7 +597,9 @@ func (r Run) capture(s store, f stateFile, p render.Plan, layers render.Sources,
 	return s.save(f)
 }
 
-// put writes the layers that changed.
+// put writes the layers that changed, each while it is what the plan was made
+// from: an editor takes no lock, and what it saved meanwhile is looked at
+// first (errMoved).
 func (r Run) put(next [3][]byte, layers render.Sources) error {
 	for l, data := range next {
 		if data == nil {
@@ -577,7 +609,21 @@ func (r Run) put(next [3][]byte, layers render.Sources) error {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			return fmt.Errorf("apply: %w", err)
 		}
-		if err := atomicfile.Replace(path, data); err != nil {
+		pending, err := atomicfile.Prepare(path, data)
+		if err != nil {
+			return fmt.Errorf("apply: %w", err)
+		}
+		if err := pending.CommitIf(func() error {
+			now, err := r.layer(layers[l].Path)
+			if err == nil && ((now == nil) != (layers[l].Data == nil) || !bytes.Equal(now, layers[l].Data)) {
+				return errMoved
+			}
+			return err
+		}); err != nil {
+			pending.Abort()
+			if errors.Is(err, errMoved) {
+				return err
+			}
 			return fmt.Errorf("apply: %w", err)
 		}
 	}
@@ -627,8 +673,11 @@ func (r Run) replace(file seen, data []byte) error {
 	}
 	if err != nil {
 		next.Abort()
-		if errors.Is(err, errMoved) {
+		switch {
+		case errors.Is(err, errMoved):
 			return err
+		case atomicfile.InUse(err):
+			return fmt.Errorf("%w: something has %s open", ErrBusy, r.File)
 		}
 		return fmt.Errorf("apply: %w", err)
 	}
@@ -947,7 +996,7 @@ func (r Run) Repair(ctx context.Context, alone, force, preview bool) (Result, er
 	if !preview {
 		var release func()
 		var err error
-		if s, release, err = r.hold(); err != nil {
+		if s, release, err = r.hold(ctx); err != nil {
 			return out, err
 		}
 		defer release()
@@ -1031,7 +1080,7 @@ func (r Run) Captures() ([]Captured, error) { return r.store().captures() }
 // say something else by now, or hold it in conflict, unless force. It is
 // logged as a capture, so it can be taken back itself.
 func (r Run) Undo(ctx context.Context, id string, force bool) (Captured, error) {
-	s, release, err := r.hold()
+	s, release, err := r.hold(ctx)
 	if err != nil {
 		return Captured{}, err
 	}

@@ -33,6 +33,7 @@ The AI tools' configuration (milestone 4):
   ruki-station config profiles --create <id> [--like <id>] [--preview]
   ruki-station config apply --profile <id> [--preview] [--json] [--take <name>=live|declared|keep]...
   ruki-station config apply --profile <id> --show <name> | --log | --undo <capture> | --repair
+  ruki-station config apply --enable <id> | --disable <id>
 
 The config group keeps the declarations of that configuration the same on
 every machine, in a group of its own beside memory's and the workspace's,
@@ -163,7 +164,10 @@ neither written nor published. --repair makes it again as the last run left
 it, from the copies kept on this machine, and says what none of them has.
 --log lists what was published from this machine, and --undo takes one back,
 for every machine. A profile that had a settings file before its first apply
-needs --meet: what only the file has stays its own. --hold-widening on makes
+needs --meet: what only the file has stays its own. --enable has this
+machine's scheduled config cycle do it too, for a profile applied here before,
+after each cycle that ends well: what waits still waits, and each change it
+publishes is in the cycle's log. --disable has it not. --hold-widening on makes
 what widens a profile's permissions, hooks or environment wait for a word when
 it is changed on this machine, and --hold-received on when it arrives from the
 group.

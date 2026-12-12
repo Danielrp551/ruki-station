@@ -38,12 +38,14 @@ func TestLines(t *testing.T) {
 		"damage": {Waiting{Profiles: []Profile{{ID: "test", Damaged: true}}},
 			Line{"the settings file of the profile test does not read: nothing is written into it, nor taken from it, until it is settled", "ruki-station config apply --profile test --preview"}},
 		"one that cannot be": {Waiting{Profiles: []Profile{{ID: "test", Broken: true}}}, Line{"the settings of the profile test cannot be applied", "ruki-station config status"}},
-		"a group": {Waiting{Groups: []Group{{"workspace", 73 * time.Hour, "clock"}}},
+		"a group": {Waiting{Groups: []Group{{Name: "workspace", For: 73 * time.Hour, Cause: "clock"}}},
 			Line{"workspace has not synchronized well for 3 days: the remote refuses this machine's clock, which is off", "ruki-station workspace status"}},
-		"memory":   {Waiting{Groups: []Group{{"memory", 25 * time.Hour, ""}}}, Line{"memory has not synchronized well for more than a day", "ruki-station status"}},
+		"memory":   {Waiting{Groups: []Group{{Name: "memory", For: 25 * time.Hour}}}, Line{"memory has not synchronized well for more than a day", "ruki-station status"}},
 		"no check": {Waiting{NoCheck: true}, Line{"the Claude Code installed here cannot check a settings file, so nothing is written into one", "ruki-station config status"}},
 		"wider": {Waiting{Widened: []Widened{{"test", map[string]int{"allow rules": 2, "events with hooks": 1}}}},
 			Line{"what the profile test may do grew since this was last said: 2 allow rules, 1 events with hooks", "ruki-station config versions profiles/test/settings.json"}},
+		"nothing ran":      {Waiting{Groups: []Group{{Name: "config", For: 49 * time.Hour, Cause: "clock", Idle: true}}}, Line{"config has not synchronized well for 2 days: no cycle of it ended here since", "ruki-station config status"}},
+		"the loop":         {Waiting{Stopped: []string{"test"}}, Line{"the scheduled cycle has not brought together the settings of the profile test for a day or more", "ruki-station config apply --profile test --preview"}},
 		"wider, not known": {Waiting{WidenedUnknown: true}, Line{"what was last said of what the profiles may do does not read, so what grew since is not known: it is told again from now on", "ruki-station config status"}},
 		"an entry gone":    {Waiting{Missing: []string{"test"}}, Line{"the profile test says nothing of this any more: its settings file lost the entry that does", "ruki-station notices --install --profile test --preview"}},
 		// A name that is no profile's is not said, nor put in a command.
@@ -59,7 +61,7 @@ func TestLines(t *testing.T) {
 		}
 	}
 	for cause, want := range map[string]string{"key": "access key", "remote": "not reached", "disk": "disk is full", "other": "a day"} {
-		if l, _ := Lines(Waiting{Groups: []Group{{"config", 25 * time.Hour, cause}}}); !strings.HasSuffix(l[0].What, want) {
+		if l, _ := Lines(Waiting{Groups: []Group{{Name: "config", For: 25 * time.Hour, Cause: cause}}}); !strings.HasSuffix(l[0].What, want) {
 			t.Errorf("for %s: %s", cause, l[0].What)
 		}
 	}

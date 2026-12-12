@@ -36,7 +36,9 @@ runs.
 -Group config registers a third, 'ruki-station config sync', which runs
 `ruki-station config sync --unattended` as the workspace's does, logged in
 .ruki-station\config\sync.log; register it, too, only once that machine's
-first config preview is approved.
+first config preview is approved. After a cycle that ends well it brings
+together the settings of the profiles that machine enabled (config apply
+--enable), for a minute and a half at the most.
 
 To remove it:
     Unregister-ScheduledTask -TaskName 'ruki-station sync' -Confirm:$false

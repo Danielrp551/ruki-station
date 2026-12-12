@@ -66,6 +66,14 @@ func (s Station) WhatWaits(ctx context.Context, dir string, now time.Time) Told 
 			}, err
 		}},
 	})
+	// What is said already is why the cycle could not.
+	said := func(id string) bool {
+		return told.NoCheck || slices.ContainsFunc(told.Profiles, func(p notices.Profile) bool { return p.ID == id && (p.Damaged || p.Lost || p.Broken) })
+	}
+	told.Stopped = slices.DeleteFunc(told.Stopped, said)
+	if told.Approval {
+		told.Groups = slices.DeleteFunc(told.Groups, func(g notices.Group) bool { return g.Idle && g.Name == s.Config().groupName() })
+	}
 	return told
 }
 
@@ -229,16 +237,24 @@ func heldAs(h render.Held) string {
 }
 
 // groupsStale reads which groups had no good cycle for longer than they
-// should: since the last good one, or, with none known, since they fail.
+// should, and which profiles the scheduled cycle has not brought together for
+// as long, the config group's own being good. It may be this machine that was
+// off, whose first cycle, if it ran yet, found no network: it is said once a
+// session saw the same some time before.
 func (s Station) groupsStale(now time.Time) (func(*notices.Waiting), error) {
 	var out []notices.Group
+	var stopped []string
 	var bad error
+	saw := s.readSeen()
 	for g := range groups {
 		o := s
 		o.group = group(g)
 		last, found, err := reconcile.LastCycle(o.stateDir())
 		if err != nil {
 			bad = errors.Join(bad, err) // the others are said
+			continue
+		}
+		if !found {
 			continue
 		}
 		good := last.Good
@@ -251,12 +267,87 @@ func (s Station) groupsStale(now time.Time) (func(*notices.Waiting), error) {
 		default:
 			good = last.Began
 		}
-		if !found || now.Sub(good) < staleAfter {
+		if good.After(now) && last.Outcome == "failed" {
+			good = last.Since // this machine's clock was ahead when it was good
+		}
+		if now.Sub(good) >= staleAfter && saw.before(o.groupName(), good, now) {
+			out = append(out, notices.Group{Name: o.groupName(), For: now.Sub(good), Cause: last.Cause, Idle: now.Sub(last.Ended) >= staleAfter})
+		} else if o.group == configGroup {
+			stopped = s.loopStopped(saw, now)
+		}
+	}
+	saw.keep()
+	return func(w *notices.Waiting) { w.Groups, w.Stopped = out, stopped }, bad
+}
+
+// loopStopped are the profiles of the loop not brought together for longer
+// than they should, or never as far as is remembered.
+func (s Station) loopStopped(saw *seenFile, now time.Time) []string {
+	ids, err := s.Looping()
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, id := range ids {
+		r, err := s.ProfileRun(id, s.ClaudeCode())
+		if err != nil {
 			continue
 		}
-		out = append(out, notices.Group{Name: o.groupName(), For: now.Sub(good), Cause: last.Cause})
+		at, err := r.LastApplied()
+		if at.After(now) {
+			at = time.Time{} // this machine's clock was ahead then
+		}
+		if err == nil && now.Sub(at) >= staleAfter && saw.before("profile "+id, at, now) {
+			out = append(out, id)
+		}
 	}
-	return func(w *notices.Waiting) { w.Groups = out }, bad
+	return out
+}
+
+// seenAgain is how long after one session saw that nothing ended well another
+// says it: a machine that comes back runs its tasks in minutes.
+const seenAgain = time.Hour
+
+// seenFile remembers, beside what was said, since when sessions see that
+// nothing ended well: by what, the last time it did, and when that was first
+// seen.
+type seenFile struct {
+	path    string
+	was, is map[string]seenLast
+}
+
+type seenLast struct{ Last, Seen time.Time }
+
+func (s Station) readSeen() *seenFile {
+	f := &seenFile{path: filepath.Join(s.Config().syncDir(), "notices-seen.json"), is: map[string]seenLast{}}
+	if data, err := atomicfile.ReadFileLimit(f.path, maxDeclaration); err == nil {
+		_ = json.Unmarshal(data, &f.was) // one that does not read is seen anew
+	}
+	return f
+}
+
+// before tells whether a session saw, long enough ago, that nothing ended
+// well of what since last.
+func (f *seenFile) before(what string, last, now time.Time) bool {
+	was, ok := f.was[what]
+	if !ok || !was.Last.Equal(last) || was.Seen.After(now) {
+		was = seenLast{Last: last.UTC(), Seen: now.UTC()}
+	}
+	f.is[what] = was
+	return now.Sub(was.Seen) >= seenAgain
+}
+
+// keep writes it when it says something else. One that cannot be written is
+// tried by the next session.
+func (f *seenFile) keep() {
+	if maps.Equal(f.was, f.is) {
+		return
+	}
+	data, err := json.Marshal(f.is)
+	if err != nil || os.MkdirAll(filepath.Dir(f.path), 0o700) != nil {
+		return
+	}
+	_ = atomicfile.Replace(f.path, append(data, '\n'))
 }
 
 // wideSaid is what widens a profile, and what guards it, by digest, as they

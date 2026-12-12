@@ -63,7 +63,7 @@ func (f stateFile) entryToday(now time.Time) []time.Time {
 // entry puts this program's own entry in what the plan p makes of live, or
 // takes it out. The rest of the plan stands whatever becomes of it.
 func (r Run) entry(ctx context.Context, live []byte, f stateFile, p *render.Plan, out *Result) error {
-	out.Entry = EntryLeft
+	out.Entry, out.entryAsked = EntryLeft, ""
 	if r.Entry == nil || p.Lost() {
 		return nil
 	}
@@ -95,6 +95,11 @@ func (r Run) entry(ctx context.Context, live []byte, f stateFile, p *render.Plan
 		out.Entry = EntryRefused
 		return nil
 	}
+	key := keyOf(r.Doctor.Build(), with)
+	if key == f.EntryAsked { // it said no, and would again
+		out.Entry, out.entryAsked = EntryRefused, key
+		return nil
+	}
 	a := asker{doctor: r.Doctor, now: live}
 	if r.strict {
 		a.now = nil // a file it says anything of already is none to add to
@@ -105,6 +110,9 @@ func (r Run) entry(ctx context.Context, live []byte, f stateFile, p *render.Plan
 	}
 	if err != nil || len(problems) > 0 {
 		out.Entry = EntryRefused
+		if err == nil {
+			out.entryAsked = key
+		}
 		return nil //nolint:nilerr // the file goes without it, which is said
 	}
 	p.Live, out.Entry = with, EntryPut
@@ -144,7 +152,7 @@ func (r Run) PutEntry(ctx context.Context, preview bool, made *Made) (Result, er
 	if !preview {
 		var release func()
 		var err error
-		if s, release, err = r.hold(); err != nil {
+		if s, release, err = r.hold(ctx); err != nil {
 			return out, err
 		}
 		defer release()

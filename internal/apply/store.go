@@ -72,7 +72,8 @@ func (s store) known() bool {
 type stateFile struct {
 	Version int          `json:"version"`
 	State   render.State `json:"state"`
-	// Applied is when a run last ended whole, and Asked what Claude Code was
+	// Applied is when a run last ended whole, with Claude Code there to check
+	// what it was to write, and Asked what Claude Code was
 	// last asked about, and which: what it refused then, it would again.
 	Applied time.Time `json:"applied,omitzero"`
 	Asked   string    `json:"asked,omitempty"`
@@ -81,6 +82,9 @@ type stateFile struct {
 	// (entryTimes).
 	HasEntry bool        `json:"hasEntry,omitempty"`
 	Entry    []time.Time `json:"entry,omitempty"`
+	// EntryAsked is what Claude Code was asked about with the entry in it,
+	// and refused, as Asked is.
+	EntryAsked string `json:"entryAsked,omitempty"`
 }
 
 const stateVersion = 1

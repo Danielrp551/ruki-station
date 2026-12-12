@@ -275,14 +275,29 @@ func TestTheFileMustBeStill(t *testing.T) {
 		t.Errorf("a file never still: waited %s, %v", p.slept, err)
 	}
 	p.holds(p.layer(render.Profile), `{"language":"pt"}`)
-	// Nor is another run waited for.
+	// Another run is waited for as long, and no more.
 	p.waiting = nil
 	l, err := lockfile.Acquire(filepath.Join(p.run.Dir, "lock"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.run.Apply(t.Context()); !errors.Is(err, ErrBusy) {
-		t.Errorf("another run: %v", err)
+	p.app(`{"language":"pt"}`)
+	p.slept = 0
+	if _, err := p.run.Apply(t.Context()); !errors.Is(err, ErrBusy) || p.slept != p.run.Patience {
+		t.Errorf("another run: waited %s, %v", p.slept, err)
+	}
+	p.slept = 0
+	p.waiting = func() {
+		if p.slept == 5*time.Second {
+			_ = l.Release()
+		}
+	}
+	if _, err := p.run.Apply(t.Context()); err != nil || p.slept != 5*time.Second {
+		t.Errorf("another run that ends: waited %s, %v", p.slept, err)
+	}
+	p.waiting = nil
+	if l, err = lockfile.Acquire(filepath.Join(p.run.Dir, "lock")); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := p.run.Undo(t.Context(), "x", false); !errors.Is(err, ErrBusy) {
 		t.Errorf("another run, undone: %v", err)

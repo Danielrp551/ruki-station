@@ -279,6 +279,9 @@ func (s Station) moveAside(mark leaving) (string, error) {
 		case present(to):
 			return mark.Dir, fmt.Errorf("station: both %s and %s are there; look at them before leaving again", p, to)
 		}
+		if p == s.appliedPath() {
+			s.letRunsEnd()
+		}
 		if err := renamePatiently(p, to); err != nil {
 			return mark.Dir, fmt.Errorf("station: moving %s aside: %w; run %s again", p, err, s.command("leave"))
 		}
@@ -287,6 +290,24 @@ func (s Station) moveAside(mark leaving) (string, error) {
 		return mark.Dir, fmt.Errorf("station: %w", err)
 	}
 	return mark.Dir, nil
+}
+
+// letRunsEnd waits for a run of config apply, the scheduled cycle's too, that
+// is at a profile: Windows does not move a folder with its lock open. It
+// begins no other once this command asked for the group.
+func (s Station) letRunsEnd() {
+	locks, _ := filepath.Glob(filepath.Join(s.appliedPath(), "*", "lock"))
+	until := time.Now().Add(applyPatience + doctorTimeout)
+	for _, lock := range locks {
+		l, err := lockfile.Acquire(lock)
+		for errors.Is(err, lockfile.ErrHeld) && time.Now().Before(until) {
+			time.Sleep(renameWait)
+			l, err = lockfile.Acquire(lock)
+		}
+		if err == nil {
+			_ = l.Release()
+		}
+	}
 }
 
 func present(path string) bool {

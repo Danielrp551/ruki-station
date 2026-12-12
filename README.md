@@ -533,6 +533,7 @@ ruki-station config apply --profile <id> [--preview] [--json] [--take <name>=liv
 ruki-station config apply --profile <id> --show <name> | --log
 ruki-station config apply --profile <id> --undo <capture> [--force]
 ruki-station config apply --profile <id> --repair [--preview] [--force] [--alone]
+ruki-station config apply --enable <id> | --disable <id>
 ruki-station config apply --hold-widening on|off
 ruki-station config apply --hold-received on|off
 ```
@@ -565,6 +566,16 @@ most of what it held may have been meant: then `--take` says so, and what is
 gone goes away on every machine. `--log` lists what was published from this
 machine, and `--undo` takes one back for every machine.
 
+`--enable <id>` has this machine's scheduled config cycle do it too, after each
+one that ends well (`config sync --unattended`, or `--every`): for a profile a
+person's run was over already, and for no other until then. It answers nothing
+that waits for a word, repairs nothing, and leaves what is in use for the next
+cycle. Each change it publishes is a line of the cycle's log, with the name
+`--undo` takes and never a value; `--disable <id>` turns it off. It writes only
+what the Claude Code installed in `~/.local/bin` has checked, and a profile
+whose record is gone waits for a run of yours. When it has not been able to do
+it for a day, the notices say so.
+
 `--hold-widening on` makes a change made on this machine that widens what a
 profile may do (a permission rule, a hook, where its requests go) wait for a
 word too, and `--hold-received on` one received from the group. A profile that
@@ -585,8 +596,9 @@ ruki-station notices --off | --on --profile <id>
 `notices` says what waits for you, or needs your care, on this machine: a
 preview of the config group to approve, settings in conflict between the
 machines, changes that wait for a word, a settings file that does not read or
-lost most of what it held, a group that has not synchronized well for a day, and
-what the group published since it was last said that widens what a profile may
+lost most of what it held, a group that has not synchronized well for a day, a
+profile the scheduled cycle could not bring together for as long, and what the
+group published since it was last said that widens what a profile may
 do. At most six lines, each with the command that looks at it, never a value,
 and nothing when nothing waits. A name is said only when it is one a profile or
 a setting can have: whoever writes a declaration chooses it, and Claude reads
