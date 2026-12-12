@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/Danielrp551/ruki-station/internal/apply"
@@ -173,11 +174,20 @@ func sayInstalled(w io.Writer, r apply.Run, out apply.Result, preview bool) {
 	if said == "" {
 		said = map[bool]string{true: "there already, as it should be", false: "not in it"}[*r.Entry != ""]
 	}
-	fmt.Fprintf(w, "%s: the entry is %s.\n", r.File, said)
+	if !strings.HasPrefix(said, "would ") {
+		said = "is " + said
+	}
+	fmt.Fprintf(w, "%s: the entry %s.\n", r.File, said)
 	if out.Entry == apply.EntryPut {
 		fmt.Fprintf(w, "  %s\n  One more hook for a session's start (SessionStart), and nothing else of the file.\n", *r.Entry)
 		if r.NoHooks() {
 			fmt.Fprintln(w, "  The file turns every hook off (disableAllHooks): no session of it runs this one until it does not.")
+		}
+		if out.Already > 0 {
+			fmt.Fprintf(w, "  Claude Code finds something wrong in this file already, in %d lines that are not about the entry: claude doctor, run in that profile, says what. If it is enough for it to leave the file out, no session runs this hook until it is mended.\n", out.Already)
+		}
+		if out.EntryUnseen {
+			fmt.Fprintln(w, "  Claude Code was not asked about it: the one installed runs the hooks of a file it is asked about.")
 		}
 	}
 	if out.Copy != "" {

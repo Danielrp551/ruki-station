@@ -64,9 +64,6 @@ type Run struct {
 	// Now and Sleep are the clock's, for tests; nil for the system's.
 	Now   func() time.Time
 	Sleep func(ctx context.Context, d time.Duration) error
-	// strict has Claude Code say nothing at all of a file that is given the
-	// entry, and not only nothing new.
-	strict bool
 	// at is told each step as it is about to be done: a test stops there.
 	at func(step string) error
 }
@@ -104,8 +101,15 @@ type Result struct {
 	// Resumed are the pointers of what a run that did not end had published
 	// (said by Name alone).
 	Resumed []string
-	// entryAsked is what Claude Code would not take with the entry in it.
+	// Already is how many things Claude Code says of the file it goes in,
+	// without the entry: no fault of its. EntryUnseen is that this build was
+	// not asked about the entry: it runs the hooks it is shown.
+	Already     int
+	EntryUnseen bool
+	// entryAsked is what Claude Code would not take with the entry in it, and
+	// unasked why it could not be asked.
 	entryAsked string
+	unasked    error
 	// Missing is what a repair found in no copy, and Dropped what was in the
 	// file and is not in the one made, as they may be said. Replaced is where
 	// the one that was there is kept.

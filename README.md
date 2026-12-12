@@ -611,9 +611,12 @@ it: it reads this machine's own files alone, ends within two seconds and never
 fails. `config apply` puts it in each profile it is run over. `--install` puts
 it in any other, and changes no other byte of the file: it waits for the file
 to be still, has Claude Code check the result over a copy, keeps what the file
-held, and refuses a file that does not read, that lost what it held, that Claude
-Code says anything of, or whose profile has a hook of its own for a change of its
-settings. `--uninstall` takes it out, and gives back the very file there was when
+held, and refuses a file that does not read or is not of a settings file's shape,
+that lost what it held, that Claude Code would not take with the hook, or whose
+profile has a hook of its own for a change of its settings. What else Claude Code
+finds wrong in the file already is said, and is no reason against it. A Claude
+Code that runs the hooks of a file it is asked about is not asked about this one,
+which is said too. `--uninstall` takes it out, and gives back the very file there was when
 nobody wrote it since; `--all` does it in every profile of this machine that has
 it, declared or not, and with no config group too. `--off` turns a profile's
 notices off on every machine. The notices are for Windows so far, where a release

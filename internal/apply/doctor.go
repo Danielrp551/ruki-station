@@ -292,9 +292,10 @@ func (c Claude) Sweep() {
 	}
 }
 
-// places are where in a list a line says something is: a rule taken out
-// before it moves it.
-var places = regexp.MustCompile(`\.\d+|\[\d+\]`)
+// places are where in a list a line says something is, as a rule taken out
+// before it moves it; and the name of the folder it was asked in, which is
+// another each time.
+var places = regexp.MustCompile(`\.\d+|\[\d+\]|\bcheck-\d+`)
 
 func placeless(line string) string { return places.ReplaceAllString(line, ".n") }
 

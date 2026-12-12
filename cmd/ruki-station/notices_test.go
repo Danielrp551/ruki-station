@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Danielrp551/ruki-station/internal/apply"
 	"github.com/Danielrp551/ruki-station/internal/station"
 )
 
@@ -435,12 +436,23 @@ func TestNoticesInstall(t *testing.T) {
 		"a comment":     {"{\n// x\n\"a\":1}", "damaged"},
 		"next to empty": {`{"a":1}`, "holds next to nothing"},
 		"watched":       {`{"a":1,"b":2,"c":3,"hooks":{"ConfigChange":[{"hooks":[]}]}}`, "ConfigChange"},
-		"refused by it": {`{"a":1,"b":2,"c":3,"cleanupPeriodDays":"x"}`, "Claude Code says something is wrong"},
 	} {
 		p.write(work, tc.text)
 		out, errs, code := run("--install", "--profile", "work", "--claude", exe)
 		if data, _ := os.ReadFile(work); code != 1 || !strings.Contains(errs, tc.want) || string(data) != tc.text {
 			t.Errorf("%s: %d %s%s\n%s", name, code, errs, out, data)
+		}
+	}
+	// What Claude Code says of the file already is said, and is no fault of the
+	// entry's: a profile may have lived with it for months.
+	p.write(work, `{"a":1,"b":2,"c":3,"cleanupPeriodDays":"x"}`)
+	for _, way := range [][]string{{"--preview"}, nil} {
+		out, errs, code := run(append([]string{"--install", "--profile", "work", "--claude", exe}, way...)...)
+		if code != 0 || !strings.Contains(out, "in 1 lines that are not about the entry") || strings.Contains(out, "was not asked") {
+			t.Errorf("one it complains of, %v: %d %s%s", way, code, errs, out)
+		}
+		if want := map[bool]string{true: ": the entry would be put in the file.", false: ": the entry is put in the file."}[way != nil]; !strings.Contains(out, want) {
+			t.Errorf("%v says: %s", way, out)
 		}
 	}
 	for _, args := range [][]string{{"--install"}, {"--install", "--uninstall", "--profile", "work"}, {"--install", "--all"}, {"--off", "--profile", "work", "--preview"},
@@ -470,6 +482,31 @@ func TestNoticesInstall(t *testing.T) {
 	}
 	if out, errs, code := run("--install", "--profile", "work", "--claude", exe); code != 0 || !strings.Contains(out, "turns every hook off") {
 		t.Errorf("with its hooks off: %d %s%s", code, errs, out)
+	}
+}
+
+// What an install says of the file and of Claude Code beside what it did.
+func TestWhatAnInstallSays(t *testing.T) {
+	t.Parallel()
+	entry := "{}"
+	r := apply.Run{ID: "x", File: filepath.Join(t.TempDir(), "settings.json"), Entry: &entry}
+	for name, tc := range map[string]struct {
+		out       apply.Result
+		preview   bool
+		has, lack string
+	}{
+		"put":         {apply.Result{Entry: apply.EntryPut}, false, ": the entry is put in the file.", "Claude Code"},
+		"previewed":   {apply.Result{Entry: apply.EntryPut}, true, ": the entry would be put in the file.", "Claude Code"},
+		"there":       {apply.Result{}, false, ": the entry is there already, as it should be.", "One more hook"},
+		"complained":  {apply.Result{Entry: apply.EntryPut, Already: 9}, false, "wrong in this file already, in 9 lines that are not about the entry", "was not asked"},
+		"not shown":   {apply.Result{Entry: apply.EntryPut, EntryUnseen: true}, false, "Claude Code was not asked about it", "already"},
+		"kept a copy": {apply.Result{Entry: apply.EntryTaken, Copy: "c.json"}, false, "is taken out of the file.\n  What the file held is in c.json.", "One more hook"},
+	} {
+		var b strings.Builder
+		sayInstalled(&b, r, tc.out, tc.preview)
+		if said := b.String(); !strings.Contains(said, tc.has) || strings.Contains(said, tc.lack) {
+			t.Errorf("%s: %s", name, said)
+		}
 	}
 }
 

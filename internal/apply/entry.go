@@ -63,7 +63,7 @@ func (f stateFile) entryToday(now time.Time) []time.Time {
 // entry puts this program's own entry in what the plan p makes of live, or
 // takes it out. The rest of the plan stands whatever becomes of it.
 func (r Run) entry(ctx context.Context, live []byte, f stateFile, p *render.Plan, out *Result) error {
-	out.Entry, out.entryAsked = EntryLeft, ""
+	out.Entry, out.entryAsked, out.unasked, out.Already, out.EntryUnseen = EntryLeft, "", nil, 0, false
 	if r.Entry == nil || p.Lost() {
 		return nil
 	}
@@ -92,7 +92,7 @@ func (r Run) entry(ctx context.Context, live []byte, f stateFile, p *render.Plan
 		return nil
 	}
 	if r.Doctor == nil {
-		out.Entry = EntryRefused
+		out.Entry, out.unasked = EntryRefused, ErrNoDoctor
 		return nil
 	}
 	key := keyOf(r.Doctor.Build(), with)
@@ -100,16 +100,12 @@ func (r Run) entry(ctx context.Context, live []byte, f stateFile, p *render.Plan
 		out.Entry, out.entryAsked = EntryRefused, key
 		return nil
 	}
-	a := asker{doctor: r.Doctor, now: live}
-	if r.strict {
-		a.now = nil // a file it says anything of already is none to add to
-	}
-	problems, err := a.problems(ctx, with)
+	problems, err := r.entryProblems(ctx, file, with, out)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	if err != nil || len(problems) > 0 {
-		out.Entry = EntryRefused
+		out.Entry, out.unasked, out.Already = EntryRefused, err, 0
 		if err == nil {
 			out.entryAsked = key
 		}
@@ -117,6 +113,44 @@ func (r Run) entry(ctx context.Context, live []byte, f stateFile, p *render.Plan
 	}
 	p.Live, out.Entry = with, EntryPut
 	return nil
+}
+
+// entryProblems are what Claude Code says is wrong with the entry: of file
+// with it, and not of file with none, one of this program's before it left
+// out too. Where something is said of file already, what the entry adds may be
+// said in the same words, or not at all: it is asked about by itself too. A
+// build that runs the hooks it is shown is shown none, so it is not asked.
+func (r Run) entryProblems(ctx context.Context, file, with []byte, out *Result) ([]string, error) {
+	if out.EntryUnseen = r.hidesHooks(); out.EntryUnseen {
+		return nil, nil
+	}
+	bare, err := render.PutEntry(file, entryEvent, "", r.Policy.Ours)
+	if err != nil {
+		return nil, fmt.Errorf("apply: %w", err)
+	}
+	a := asker{doctor: r.Doctor, now: bare}
+	problems, err := a.problems(ctx, with)
+	if err != nil || len(problems) > 0 {
+		return problems, err
+	}
+	// The first question of a build may be what says that it runs them.
+	if out.EntryUnseen = r.hidesHooks(); out.EntryUnseen || len(a.said) == 0 {
+		return nil, nil
+	}
+	for _, n := range a.said {
+		out.Already += n
+	}
+	alone, err := render.PutEntry(nil, entryEvent, *r.Entry, r.Policy.Ours)
+	if err != nil {
+		return nil, fmt.Errorf("apply: %w", err)
+	}
+	return r.Doctor.Check(ctx, alone)
+}
+
+// hidesHooks tells whether Claude Code is not shown hooks.
+func (r Run) hidesHooks() bool {
+	h, ok := r.Doctor.(hidden)
+	return ok && slices.Contains(h.Hidden(), "hooks")
 }
 
 var (
@@ -128,9 +162,10 @@ var (
 	ErrWatched = errors.New("apply: the profile has a hook that runs when its settings change (ConfigChange): it is left as it is")
 	// ErrNoFile reports a profile with no settings file.
 	ErrNoFile = errors.New("apply: the profile has no settings file")
-	// ErrEntry reports an entry Claude Code would refuse, or could not be
-	// asked about.
-	ErrEntry = errors.New("apply: Claude Code says something is wrong with the settings file, or cannot be asked: it is left as it is")
+	// ErrEntry reports an entry Claude Code would refuse.
+	ErrEntry = errors.New("apply: Claude Code does not take the settings file with the notices' entry in it: it is left as it is")
+	// ErrUnasked reports an entry Claude Code could not be asked about.
+	ErrUnasked = errors.New("apply: Claude Code could not be asked whether it takes the settings file with the notices' entry in it: it is left as it is")
 	// ErrOdd reports hooks written in a way this program does not touch.
 	ErrOdd = errors.New("apply: the settings file does not read, or its hooks of a session's start are no list: it is left as it is")
 )
@@ -147,7 +182,6 @@ func (r Run) PutEntry(ctx context.Context, preview bool, made *Made) (Result, er
 	if r.Entry == nil {
 		return out, errors.New("apply: no entry to put")
 	}
-	r.strict = true
 	s := r.store()
 	if !preview {
 		var release func()
@@ -202,6 +236,9 @@ func (r Run) putEntry(ctx context.Context, s store, preview bool, made *Made, ou
 	}
 	switch out.Entry {
 	case EntryRefused:
+		if out.unasked != nil {
+			return fmt.Errorf("%w: %w", ErrUnasked, out.unasked)
+		}
 		return ErrEntry
 	case EntryOdd:
 		return ErrOdd
