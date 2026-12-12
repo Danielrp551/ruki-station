@@ -8,6 +8,22 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- `config profiles --create <id> [--like <id>] [--preview]` makes a new
+  Claude Code profile: `.claude-<id>` with a link to this machine's store of
+  each folder the profiles share (`projects` and `sessions` must have one),
+  and nothing else in it. It declares the profile in the config root as a
+  person's edit, enabled here, its settings layer empty or `--like`'s
+  declared one (not while it holds a conflict; its removals kept), and takes
+  back this machine's approval, so the new profile goes only once a preview
+  of it is approved; its output ends with the commands that come next. One
+  the group declares already is only made and enabled here. It refuses until
+  this machine has read the group; `default`, `codex`, an id that is no
+  profile's or names no folder every machine can hold (a device name, a last
+  dot) or no launcher; and anything at `.claude-<id>`, in any case, but what
+  a create stopped midway leaves there (only links to this machine's
+  stores), which it finishes. A failure takes away the folder and links it
+  made; the declarations already written stay, and the approval stays taken
+  back, which it says, with the commands that give a new one.
 - `config profiles --preview [--json]` says how the profiles the config
   group declares this machine enables stand on it: the machine's store of
   each shared folder (the folder most profiles use); for each profile, each

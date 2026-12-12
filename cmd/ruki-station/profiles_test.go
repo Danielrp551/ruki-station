@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Danielrp551/ruki-station/internal/claudestate"
 	"github.com/Danielrp551/ruki-station/internal/launch"
 	"github.com/Danielrp551/ruki-station/internal/launchers"
 	"github.com/Danielrp551/ruki-station/internal/link"
@@ -272,5 +273,85 @@ func TestSayLayout(t *testing.T) {
 	sayLayout(&b, l)
 	if !strings.Contains(b.String(), "one run through Node is not seen): 2.\n") {
 		t.Errorf("running:\n%s", b.String())
+	}
+}
+
+// config profiles --create through the command line: its usage, a preview
+// that changes nothing, then the profile made, which config profiles and
+// config launchers find by its declaration (design 35, E17).
+func TestConfigProfilesCreate(t *testing.T) {
+	m, _, _ := adoptedMachine(t)
+	for _, args := range [][]string{{"--like", "work"}, {"--create", "test", "--json"}, {"--create", "test", "x"}} {
+		if _, errs, code := m.cli(t, append([]string{"config", "profiles"}, args...)...); code != 2 || !strings.Contains(errs, "--create <id> [--like <id>]") {
+			t.Errorf("profiles %v: %d %s", args, code, errs)
+		}
+	}
+	approveConfig(t, m)
+	before := snapshot(t, m.home)
+	out, errs, code := m.cli(t, "config", "profiles", "--create", "test", "--like", "work", "--preview")
+	if code != 0 {
+		t.Fatalf("--create --preview: %d %s", code, errs)
+	}
+	folder := filepath.Join(m.home, ".claude-test")
+	// The store is said by its real path, as aiconfig.Stores finds it: with
+	// the temporary folder named by its 8.3 short name, as on the CI's
+	// Windows runners, that is the long spelling of the home's path.
+	store, err := claudestate.RealPath(filepath.Join(m.home, ".claude", "projects"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Would make (nothing is changed now) " + folder + ", the profile test",
+		"    projects -> " + filepath.Clean(store),
+		"the profile work's settings layer", "profiles/test/profile.json", "It would take back this machine's approval",
+		"To make it:\n  ruki-station config profiles --create test --like work\n"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the preview lacks %q:\n%s", want, out)
+		}
+	}
+	if after := snapshot(t, m.home); after != before {
+		t.Error("--create --preview changed the home")
+	}
+	out, errs, code = m.cli(t, "config", "profiles", "--create", "test", "--like", "work")
+	if code != 0 {
+		t.Fatalf("--create: %d %s", code, errs)
+	}
+	for _, want := range []string{"Made " + folder + ", the profile test", "Next, in this order:\n",
+		"This machine's approval of the config group was taken back",
+		"  ruki-station config preview\n  ruki-station config sync --approve <code>\n  ruki-station config launchers --preview, then --apply: its launcher, claude-test\n"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("--create lacks %q:\n%s", want, out)
+		}
+	}
+	out, errs, code = m.cli(t, "config", "profiles", "--preview")
+	_, test, found := strings.Cut(out, "\ntest (.claude-test)\n")
+	if code != 0 || !found || !strings.Contains(test, "  projects         linked to the store (declared shared; M4-1: as it should be)") {
+		t.Errorf("config profiles after --create: %d %s\n%s", code, errs, out)
+	}
+	out, errs, code = m.cli(t, "config", "launchers", "--preview")
+	if code != 0 || !strings.Contains(out, "claude-test      test       program new     .launch new     CLAUDE_CONFIG_DIR="+folder) {
+		t.Errorf("config launchers after --create: %d %s\n%s", code, errs, out)
+	}
+	// Before its first start it is what a stopped create leaves: run again
+	// it finds it all made (work's layer here is empty, as the plain one).
+	if out, errs, code := m.cli(t, "config", "profiles", "--create", "test"); code != 0 || !strings.Contains(out, "taken as made") {
+		t.Errorf("--create again: %d %s\n%s", code, errs, out)
+	}
+}
+
+// A failure after the approval was taken back says so, with the commands
+// that give a new one (found by the independent review of step 14e's first
+// commit); a create that wrote says them among its next steps.
+func TestApprovalTakenSaid(t *testing.T) {
+	var failed, done strings.Builder
+	approvalTakenSaid(&failed, true)
+	approvalTakenSaid(&done, false)
+	for _, out := range []string{failed.String(), done.String()} {
+		if !strings.Contains(out, "approval of the config group was taken back") ||
+			!strings.HasSuffix(out, "  ruki-station config preview\n  ruki-station config sync --approve <code>\n") {
+			t.Errorf("said:\n%s", out)
+		}
+	}
+	if !strings.Contains(failed.String(), "before that") {
+		t.Errorf("the failure's words:\n%s", failed.String())
 	}
 }

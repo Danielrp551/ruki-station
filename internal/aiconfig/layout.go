@@ -200,6 +200,16 @@ func Layout(d *Declarations, home, machine string, machineOnly bool, profile str
 	return out, nil
 }
 
+// Held judges out as Layout does (R8): it takes out of out every path the
+// config cycle's scan would hold, and returns why each is held. A profile
+// made by config profiles --create is declared through it, as adoption's
+// are (design 35, E17).
+func Held(out map[string][]byte) ([]string, error) {
+	var d Declarations
+	err := held(&d, out)
+	return d.Blocking, err
+}
+
 // held judges out as the config cycle's scan would: written into a folder of
 // its own and scanned there, every path the scan would not keep (by its
 // name, its folder's markers or ignore files, or as a credential by its

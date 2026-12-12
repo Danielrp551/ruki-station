@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,25 +16,33 @@ import (
 	"github.com/Danielrp551/ruki-station/internal/aiconfig"
 	"github.com/Danielrp551/ruki-station/internal/launchers"
 	"github.com/Danielrp551/ruki-station/internal/profiles"
+	"github.com/Danielrp551/ruki-station/internal/station"
 )
 
-const profilesUsage = "usage: ruki-station config profiles --preview [--json]\n"
+const profilesUsage = "usage: ruki-station config profiles --preview [--json]\n" +
+	"       ruki-station config profiles --create <id> [--like <id>] [--preview]\n"
 
 // profilesRun says how the profiles the config group declares this machine
-// enables stand on it (design 33, "The profile layout read"). It changes
-// nothing; normalizing is step 14i's, at the owner's word.
+// enables stand on it (design 33, "The profile layout read"), changing
+// nothing; normalizing is step 14i's, at the owner's word. With --create it
+// makes a new profile (design 35, E17).
 func profilesRun(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("config profiles", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	preview := fs.Bool("preview", false, "say how the profiles stand, changing nothing")
+	preview := fs.Bool("preview", false, "say how the profiles stand, or what --create would do, changing nothing")
 	asJSON := fs.Bool("json", false, "say it as JSON")
-	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || !*preview {
+	create := fs.String("create", "", "make a new profile with this id")
+	like := fs.String("like", "", "with --create, take this declared profile's settings layer")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || *create == "" && (*like != "" || !*preview) || *create != "" && *asJSON {
 		fmt.Fprint(stderr, profilesUsage)
 		return 2
 	}
 	st, err := newStation()
 	if err != nil {
 		return fail(stderr, err)
+	}
+	if *create != "" {
+		return profilesCreate(st, station.CreateOptions{ID: *create, Like: *like, Preview: *preview}, stdout, stderr)
 	}
 	root, machine, err := st.ConfigDeclarations()
 	if err != nil {
@@ -55,6 +66,93 @@ func profilesRun(args []string, stdout, stderr io.Writer) int {
 	}
 	sayLayout(stdout, l)
 	return 0
+}
+
+// profilesCreate makes the profile o names, or says what it would make.
+func profilesCreate(st station.Station, o station.CreateOptions, stdout, stderr io.Writer) int {
+	st.Waiting = waitingSaid(configCmd, stdout)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	r, err := st.CreateProfile(ctx, o)
+	if err != nil {
+		code := workspaceFail(configCmd, stderr, err)
+		if r.Unapproved {
+			approvalTakenSaid(stderr, true)
+		}
+		return code
+	}
+	// The owner seldom runs a command by hand: what comes next is said as
+	// the commands themselves, which Claude runs for him.
+	would := func(done, preview string) string {
+		if o.Preview {
+			return preview
+		}
+		return done
+	}
+	fmt.Fprintf(stdout, "%s %s, the profile %s, with a link to this machine's store of each folder the profiles share:\n",
+		would("Made", "Would make (nothing is changed now)"), r.Folder, o.ID)
+	if r.Resumed {
+		fmt.Fprintln(stdout, "  The folder is what a create stopped midway left, only links to this machine's stores: taken as made.")
+	}
+	for _, name := range slices.Sorted(maps.Keys(r.Links)) {
+		fmt.Fprintf(stdout, "    %s -> %s\n", name, r.Links[name])
+	}
+	if len(r.Left) > 0 {
+		fmt.Fprintf(stdout, "  No link for %s: no profile here has one; Claude Code makes the profile's own at its first start.\n", strings.Join(r.Left, ", "))
+	}
+	fmt.Fprintln(stdout, "  No settings file, .claude.json or launcher is made in it.")
+	switch {
+	case r.Declared:
+		fmt.Fprintf(stdout, "The config group declares the profile %s already, with its settings: it %s enabled on this machine.\n", o.ID, would("is", "would be"))
+		if len(r.Undeclared) > 0 {
+			fmt.Fprintf(stdout, "  Linked here, though its declaration does not list them as shared: %s (14i normalizes).\n", strings.Join(r.Undeclared, ", "))
+		}
+		if len(r.Unlinked) > 0 {
+			fmt.Fprintf(stdout, "  Declared shared, with no store here: %s.\n", strings.Join(r.Unlinked, ", "))
+		}
+	case o.Like != "":
+		fmt.Fprintf(stdout, "Its settings are the profile %s's settings layer, as declared; not its machine layers, MCP servers, launch env or local.json.\n", o.Like)
+	default:
+		fmt.Fprintln(stdout, "Its settings layer is empty.")
+	}
+	if len(r.Wrote) > 0 {
+		fmt.Fprintf(stdout, "%s in the config root: %s.\n", would("Wrote", "It would write"), strings.Join(r.Wrote, ", "))
+	}
+	if len(r.Same) > 0 {
+		fmt.Fprintf(stdout, "There already as --create writes them: %s.\n", strings.Join(r.Same, ", "))
+	}
+	if o.Preview {
+		if len(r.Wrote) > 0 {
+			fmt.Fprintln(stdout, "It would take back this machine's approval of the config group: no cycle sends the new declarations before a preview of them is approved.")
+		}
+		like := ""
+		if o.Like != "" {
+			like = " --like " + o.Like
+		}
+		fmt.Fprintf(stdout, "To make it:\n  ruki-station config profiles --create %s%s\n", o.ID, like)
+		return 0
+	}
+	fmt.Fprintln(stdout, "Next, in this order:")
+	if r.Unapproved || len(r.Wrote) > 0 {
+		approvalTakenSaid(stdout, false)
+	}
+	fmt.Fprintf(stdout, "  ruki-station config launchers --preview, then --apply: its launcher, %s\n", r.Launcher)
+	fmt.Fprintln(stdout, "Claude Code asks to log in at the profile's first start.")
+	return 0
+}
+
+// approvalTakenSaid says that this machine's approval of the config group
+// was taken back, and the commands that give a new one: said on a failure
+// too, which leaves it taken back (found by the independent review of step
+// 14e's first commit: the person was told only the error, and every cycle
+// was refused from then on).
+func approvalTakenSaid(w io.Writer, failed bool) {
+	if failed {
+		fmt.Fprintln(w, "This machine's approval of the config group was taken back before that: no config cycle runs here, the scheduled task's neither, until a preview is approved:")
+	} else {
+		fmt.Fprintln(w, "  This machine's approval of the config group was taken back: no config cycle runs here, the scheduled task's neither, until a preview of what was written is approved:")
+	}
+	fmt.Fprintln(w, "  ruki-station config preview\n  ruki-station config sync --approve <code>")
 }
 
 // sayLayout says a layout for a person.

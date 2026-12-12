@@ -105,6 +105,11 @@ func (s Station) AdoptConfig(ctx context.Context, o AdoptOptions) (AdoptReport, 
 		}
 	}
 	lock := filepath.Join(c.stateDir(), "lock")
+	// Kept outside the operation, which asPerson runs again when the lock
+	// is held at its second taking: the approval taken on the first run is
+	// none to take on the second (found by the independent review of step
+	// 14e's first commit, the same gap in --create).
+	taken := false
 	err = c.asPerson(ctx, nil, func() error {
 		l, err := lockfile.Acquire(lock)
 		if err != nil {
@@ -123,7 +128,7 @@ func (s Station) AdoptConfig(ctx context.Context, o AdoptOptions) (AdoptReport, 
 		if err := judge(o, whole, published); err != nil {
 			return err
 		}
-		writes, same, err := planAdoption(root, self, out)
+		writes, same, err := planDeclarations(root, self, out, "adoption")
 		if err != nil {
 			return err
 		}
@@ -137,28 +142,31 @@ func (s Station) AdoptConfig(ctx context.Context, o AdoptOptions) (AdoptReport, 
 		if err := l.Release(); err != nil {
 			return err
 		}
-		if r.Unapproved, err = reconcile.Unapprove(m); err != nil {
+		unapproved, err := reconcile.Unapprove(m)
+		taken = taken || unapproved
+		if err != nil {
 			return err
 		}
 		if l, err = lockfile.Acquire(lock); err != nil {
 			return err
 		}
 		held = true
-		if writes, r.Same, err = planAdoption(root, self, out); err != nil {
+		if writes, r.Same, err = planDeclarations(root, self, out, "adoption"); err != nil {
 			return err
 		}
-		for _, rel := range slices.Sorted(maps.Keys(writes)) {
+		for _, rel := range declarationOrder(writes, profilesFile(self)) {
 			full := filepath.Join(root, filepath.FromSlash(rel))
 			if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
 				return fmt.Errorf("station: %w", err)
 			}
-			if err := atomicfile.Replace(full, writes[rel]); err != nil {
+			if err := writeDeclaration(full, writes[rel]); err != nil {
 				return err
 			}
 			r.Wrote = append(r.Wrote, rel)
 		}
 		return nil
 	})
+	r.Unapproved = taken
 	return r, err
 }
 
@@ -185,10 +193,11 @@ func judge(o AdoptOptions, whole bool, published []string) error {
 	return nil
 }
 
-// planAdoption compares out with the root: what to write, and what is there
-// as it would write it. A file there otherwise is refused; this machine's
-// profiles.json takes the ids out adds, member by member.
-func planAdoption(root, self string, out map[string][]byte) (writes map[string][]byte, same []string, err error) {
+// planDeclarations compares out, what who (adoption, --create) writes, with
+// the root: what to write, and what is there as it would write it. A file
+// there otherwise is refused; this machine's profiles.json takes the ids
+// out adds, member by member.
+func planDeclarations(root, self string, out map[string][]byte, who string) (writes map[string][]byte, same []string, err error) {
 	writes = map[string][]byte{}
 	var differ []string
 	for _, rel := range slices.Sorted(maps.Keys(out)) {
@@ -215,7 +224,7 @@ func planAdoption(root, self string, out map[string][]byte) (writes map[string][
 		}
 	}
 	if len(differ) > 0 {
-		return nil, nil, fmt.Errorf("station: the config root holds already, otherwise than adoption writes them: %s; later changes come by an edit, config promote or config resolve", strings.Join(differ, ", "))
+		return nil, nil, fmt.Errorf("station: the config root holds already, otherwise than %s writes them: %s; later changes come by an edit, config promote or config resolve", who, strings.Join(differ, ", "))
 	}
 	return writes, same, nil
 }

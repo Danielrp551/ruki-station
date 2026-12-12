@@ -494,6 +494,35 @@ folders (`<key>\memory`), which nothing touches; and how many Claude Code
 programs run now. It changes nothing: making the profiles as milestone 4
 wants them is a later step's.
 
+```
+ruki-station config profiles --create <id> [--like <id>] [--preview]
+```
+
+`config profiles --create` makes a new profile: the folder `.claude-<id>` in
+the home, with a link to this machine's store of each folder the profiles
+share (`projects` and `sessions` must have one; one without a store is left
+to Claude Code, which makes the profile's own at its first start), and
+nothing else in it: no settings file, `.claude.json` or launcher. It declares
+the profile in the config root as a person's edit, enabled on this machine:
+its settings layer empty, or with `--like <id>` that declared profile's
+settings layer (refused while it holds a setting in conflict; its removals
+kept, not its machine layers, MCP servers, launch env or `local.json`). As an
+adoption does, it takes back this machine's approval, so the next cycle sends
+the new profile only once a preview of it is approved. A profile the group
+declares already, made on another machine, is only made and enabled here. It
+refuses until this machine has read the group; the ids `default` and `codex`;
+an id that is no profile's, or that names no folder every machine can hold (a
+device name such as `con`, a last dot) or no launcher (`.exe` in it); and
+anything already at `.claude-<id>` in any case, a link or a file as much as a
+folder, but what a create stopped midway leaves there (a folder holding only
+links to this machine's stores), which it finishes. A failure takes away the
+folder and links it made; declarations already written stay, and a create
+run again finds them. A failure after the approval was taken back leaves it
+taken back, and says so, with the commands that give a new one. `--preview`
+says all of it and changes nothing. Its output ends with the commands that
+come next: the preview and its approval, then `config launchers --apply` for
+its launcher; Claude Code asks to log in at its first start.
+
 ## Install
 
 With Go 1.26 or later:

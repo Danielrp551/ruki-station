@@ -193,6 +193,11 @@ var (
 	device = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)`)
 )
 
+// CheckLauncher refuses a launcher's name as a declaration's is refused: a
+// profile made by config profiles --create is declared with one (design 35,
+// E17), which must be one a launcher can have.
+func CheckLauncher(name string) error { return checkName(name) }
+
 // checkName refuses a launcher's name that is no file name of its own on
 // Windows, or that could be read as another of this folder's files.
 func checkName(name string) error {

@@ -30,6 +30,7 @@ The AI tools' configuration (milestone 4):
   ruki-station config resolve <file> <pointer> --show | --take <digest>|absent
   ruki-station config launchers --preview | --apply [--claude <claude.exe>]
   ruki-station config profiles --preview [--json]
+  ruki-station config profiles --create <id> [--like <id>] [--preview]
 
 The config group keeps the declarations of that configuration the same on
 every machine, in a group of its own beside memory's and the workspace's,
@@ -120,6 +121,24 @@ declared links, as declared or not; its other links to folders that are
 gone; the links one level inside the projects folders (<key>\memory), which
 nothing touches; and how many Claude Code programs run now. It changes
 nothing: making the profiles as milestone 4 wants them is a later step's.
+
+config profiles --create <id> makes a new profile: the folder .claude-<id>
+in the home, with a link to this machine's store of each folder the profiles
+share (projects and sessions must have one); no settings file, .claude.json
+or launcher in it. It declares the profile in the config root as a person's
+edit, enabled on this machine, with an empty settings layer, or with --like
+<id> that declared profile's (refused while it holds a conflict), and takes
+back this machine's approval, so that the next cycle sends it only once a
+preview of it is approved. A profile the group declares already, made on
+another machine, is only made and enabled here. It refuses until this
+machine has read the group; an id that is default or codex, no profile's, or
+that names no folder every machine can hold or no launcher; and anything at
+.claude-<id> in any case, but what a create stopped midway leaves (a folder
+holding only links to this machine's stores), which it finishes. A failure
+takes away the folder and links it made, and says when it leaves this
+machine's approval taken back, with the commands that give a new one.
+--preview says it all and changes nothing. Its output ends with the commands
+that come next.
 `
 
 // configLaunchers are the folders whose scripts may start Claude Code
@@ -532,7 +551,11 @@ func configPublish(st station.Station, o station.AdoptOptions, stdout, stderr io
 		return 1
 	}
 	if err != nil {
-		return workspaceFail(configCmd, stderr, err)
+		code := workspaceFail(configCmd, stderr, err)
+		if r.Unapproved {
+			approvalTakenSaid(stderr, true)
+		}
+		return code
 	}
 	root, _ := st.Config().Root()
 	what := fmt.Sprintf("this machine's %d Claude Code profiles", len(r.Declarations.Profiles))
