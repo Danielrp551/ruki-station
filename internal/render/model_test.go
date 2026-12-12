@@ -43,6 +43,12 @@ type box struct {
 	touched  time.Time
 	good     []byte // the file as the last look left it
 	last     Plan   // the last look's
+	// recorded is the file as what is remembered has it, copies the file at each
+	// look that could be one to go back to, the newest first, and owed the
+	// answers of a plan that stopped, for what it was to do.
+	recorded []byte
+	copies   [][]byte
+	owed     map[string]Take
 	// since the last look: the settings changed, by a session that had read
 	// the file or not; whether the group changed a layer, or Ruki stopped.
 	edits                 map[string]bool
@@ -137,7 +143,7 @@ func (b *box) values(file []byte) Values {
 	if file == nil {
 		return Values{}
 	}
-	v, _, err := readLive(file, b.home)
+	v, _, _, err := readLive(file, b.home)
 	if err != nil {
 		return Values{}
 	}
@@ -413,6 +419,9 @@ func (m *model) groups() {
 // answers are what the owner says of what the last look held or kept.
 func (m *model) answers(b *box) map[string]Take {
 	out := map[string]Take{}
+	if b.last.Lost() {
+		return out // lost has them
+	}
 	for _, h := range slices.Concat(b.last.Held, b.last.Kept) {
 		if m.r.IntN(2) == 0 {
 			out[h.ID()] = Take(1 + m.r.IntN(int(TakeKeep)))
@@ -456,11 +465,14 @@ func (m *model) look(b *box) {
 	if !m.resting && m.r.IntN(5) == 0 {
 		b.policy.Take = m.answers(b)
 	}
+	defer m.refused(b)()
 	p, err := Look(b.input())
 	switch {
 	case errors.Is(err, ErrTake):
 		if len(b.edits) == 0 && !b.group && !b.stopped {
-			m.fail(b, "an answer for what is held was refused, with nothing changed: %v", b.policy.Take)
+			b.policy.Take = nil
+			now, err := Look(b.input())
+			m.fail(b, "an answer for what is held was refused, with nothing changed: %v were there, and are %v, %v", missing(b.last, now), missing(now, b.last), err)
 		}
 		m.counts["answers come late"]++
 		b.policy.Take = nil
@@ -489,14 +501,17 @@ func (m *model) look(b *box) {
 		if b.live != nil {
 			m.fail(b, "a file that is there is damaged: %v", err)
 		}
-		// It is put back, as the one who writes it does from its last copy.
 		m.counts["files gone"]++
 		m.say("%s, ruki: %v", b.name, err)
-		b.live = b.good
+		m.repair(b, false)
 		return
 	}
 	if err != nil {
 		m.fail(b, "look: %v", err)
+	}
+	if p.Lost() {
+		m.lost(b, p)
+		return
 	}
 	d, err := Combine(layers)
 	if err != nil {
@@ -508,6 +523,11 @@ func (m *model) look(b *box) {
 		parts = 1 + m.r.IntN(all-1)
 		m.say("%s, ruki: stopped after %d parts", b.name, parts)
 		m.counts["stops"]++
+	}
+	for ptr, t := range b.owed {
+		if taken[ptr] == 0 {
+			taken[ptr] = t
+		}
 	}
 	m.whose(b, p, state, layers, taken)
 	asked := b.last
@@ -536,6 +556,7 @@ func (m *model) look(b *box) {
 	m.agree(b, p, parts, state)
 	if parts == all {
 		m.check(b, p, before, layers, state, d, taken)
+		m.undoes(b, p, layers)
 		m.done(b, p, asked, answers)
 		// Done, there is nothing more to do.
 		again, err := Look(b.input())
@@ -547,6 +568,20 @@ func (m *model) look(b *box) {
 		m.secretsStay(b)
 	}
 	b.good, b.last = b.live, p
+	switch {
+	case parts == all:
+		b.recorded = b.live
+	case p.Begin != nil || p.Middle != nil && parts > 2:
+		b.recorded = before
+	}
+	b.copies = append([][]byte{before}, b.copies[:min(len(b.copies), 4)]...)
+	b.owed = taken
+	if parts == all { // what Claude Code did not take waits for it, and no more for the owner
+		maps.DeleteFunc(b.owed, func(ptr string, _ Take) bool {
+			return !slices.ContainsFunc(p.Held, func(h Held) bool { return h.Pointer == ptr && (h.Why == NotHere || h.Why == Unchecked) })
+		})
+	}
+	m.restores(b, p, parts)
 	for _, file := range [][]byte{before, b.live} {
 		if file == nil {
 			continue
@@ -588,7 +623,11 @@ func (m *model) whose(b *box, p Plan, state State, layers Sources, taken map[str
 	for _, c := range p.Captures {
 		ptr := c.Pointer
 		_, own := state.Kept[nameOf(ptr)] // what was the file's own is new to both
-		if !recorded(ptr) || machineKey(ptr) || own || taken[ptr] == TakeLive || b.written[ptr] || b.unsure.is(ptr, declared[ptr]) || same(declared[ptr], b.agreed[ptr]) {
+		if !recorded(ptr) || machineKey(ptr) || own || taken[ptr] == TakeLive || same(declared[ptr], b.agreed[ptr]) {
+			continue
+		}
+		if b.written[ptr] || b.unsure.is(ptr, declared[ptr]) {
+			b.agreed[ptr] = declared[ptr] // taken for its own, whoever put it there
 			continue
 		}
 		m.fail(b, "%s is %q in the layers, was %q when both sides agreed, and is captured over with %q", ptr, declared[ptr], b.agreed[ptr], c.New)
@@ -630,12 +669,12 @@ func (m *model) agree(b *box, p Plan, parts int, state State) {
 			b.agreed[ptr] = "" // the file's own no more: both sides start again
 		}
 	}
-	if parts > 2 {
-		for _, ptr := range p.Wrote {
+	for _, ptr := range p.Wrote {
+		if parts > 2 {
 			b.gave[ptr] = true
-			if parts < all {
-				b.meant[ptr] = p.Middle.Giving[ptr]
-			}
+		}
+		if parts < all {
+			b.meant[ptr] = p.Middle.Giving[ptr]
 		}
 	}
 	for _, c := range p.Captures {
@@ -759,20 +798,17 @@ func (m *model) check(b *box, p Plan, before []byte, layers Sources, state State
 	if data, err := json.Marshal(b.state); err != nil || bytes.Contains(data, []byte("hunter")) && len(m.released) == 0 {
 		m.fail(b, "a credential is remembered: %s, %v", data, err)
 	}
-	// What is the file's own is in it, or kept out of it, unless a file that
-	// lost most of what it had waits.
-	if !slices.ContainsFunc(p.Held, func(h Held) bool { return h.since() == Lost }) && b.state.losing() == 0 {
-		names := map[string]bool{}
-		for _, ptr := range keys(live, declared) {
-			names[nameOf(ptr)] = true
-		}
-		for ptr := range d.Undecided {
-			names[nameOf(ptr)] = true
-		}
-		for name := range b.state.Kept {
-			if !names[name] && state.losing() == 0 {
-				m.fail(b, "%s is remembered as the file's own, and is nowhere", name)
-			}
+	// What is the file's own is in it, or kept out of it.
+	names := map[string]bool{}
+	for _, ptr := range keys(live, declared) {
+		names[nameOf(ptr)] = true
+	}
+	for ptr := range d.Undecided {
+		names[nameOf(ptr)] = true
+	}
+	for name := range b.state.Kept {
+		if !names[name] {
+			m.fail(b, "%s is remembered as the file's own, and is nowhere", name)
 		}
 	}
 	// The shared layer is never written, and a machine's own settings go to
@@ -885,7 +921,7 @@ func (m *model) alone(b *box, p Plan, state State, declared Values, d Desired, f
 			m.fail(b, "%s was changed alone, and neither captured nor held", ptr)
 		}
 	case why == LooksSecret && mark.MatchString(ptr+l),
-		why == Lost && l == "" && len(b.raw(b.good))-len(b.raw(b.live)) == len(b.raw(b.good)), // the last there was
+		why == Unchecked, why == NotHere && b.policy.Unfit[ptr] != "",
 		why == Widening && b.policy.HoldWidening,
 		why == NotYet && !b.policy.EmptyParts && holdsEmpty(l),
 		why == Flips && b.seen[ptr][digest(l)]:
@@ -924,7 +960,8 @@ func TestTheModel(t *testing.T) {
 		return
 	}
 	often := []string{"saves of an old copy", "writes", "captures", "stops", "answers", "answers come late", "credentials released", "changes alone", "adopted",
-		"held: " + string(LooksSecret), "held: " + string(WentBack), "held: " + string(Beside), "held: " + string(ManyGone), "held: " + string(Lost),
+		"held: " + string(LooksSecret), "held: " + string(WentBack), "held: " + string(Beside), "held: " + string(ManyGone),
+		"lost", "lost, and repaired", "lost, and meant", "made again", "held: " + string(Unchecked), "undone",
 		"held: " + string(BothChanged), "held: " + string(InConflict), "held: " + string(WasHere), "held: " + string(Widening), "held: " + string(Arrived),
 		"held: " + string(NotYet), "held: " + string(NotHere), "not done: " + string(NotYet), "not done: " + string(ItsEvent), "not done: " + string(InConflict)}
 	if trials >= 1000 {
@@ -974,7 +1011,7 @@ func modelRun(t *testing.T, seed uint64, counts map[string]int) {
 				case 2:
 					b.live = []byte(strings.Replace(profile, `"a":1,"b":2,`, "", 1))
 				}
-				b.good = []byte(profile)
+				b.good, b.recorded = []byte(profile), []byte(profile)
 				d, err := Combine(first)
 				if err != nil {
 					t.Fatal(err)
@@ -1071,13 +1108,203 @@ func modelRun(t *testing.T, seed uint64, counts map[string]int) {
 	}
 }
 
-// losing counts what waits as a file lost it.
-func (s State) losing() int {
-	n := 0
-	for _, h := range s.Held {
-		if h.since() == Lost {
-			n++
+// refused makes a look one at which Claude Code cannot be asked, or refuses
+// some of what is to be written, as who carries a plan out then asks of Look;
+// what waits for either is left to be answered.
+func (m *model) refused(b *box) func() {
+	m.t.Helper()
+	none := func() {}
+	if m.resting || b.state.Base == nil || b.state.Meeting {
+		return none
+	}
+	in := b.input()
+	in.Policy.Take, in.Policy.Unfit = nil, map[string]Why{}
+	p, err := Look(in)
+	if err != nil {
+		return none
+	}
+	for _, ptr := range p.Wrote {
+		if why := b.state.Waits(ptr, p); why != "" {
+			in.Policy.Unfit[ptr] = why
 		}
 	}
-	return n
+	if m.r.IntN(6) == 0 {
+		why, some := []Why{Unchecked, NotHere}[m.r.IntN(2)], m.r.IntN(2) == 0
+		for _, ptr := range p.Wrote {
+			if _, was := in.Policy.Unfit[ptr]; !was && (!some || m.r.IntN(2) == 0) {
+				in.Policy.Unfit[ptr] = why
+			}
+		}
+	} else if len(b.policy.Take) == 0 && m.r.IntN(2) == 0 {
+		in.Policy.Unfit = nil // it takes it all now
+	}
+	b.policy.Unfit = in.Policy.Unfit
+	return func() { b.policy.Unfit = nil }
+}
+
+// lost is a look at a file that lost most of what it held: nothing is done.
+// The owner repairs it, says that it is as they meant it, or comes later.
+func (m *model) lost(b *box, p Plan) {
+	m.t.Helper()
+	m.counts["lost"]++
+	m.say("%s, ruki: the file lost %v", b.name, p.Gone)
+	if p.Begin != nil || p.Middle != nil || p.Live != nil || len(p.Captures)+len(p.Wrote) > 0 || !same(digest(string(mustJSON(m.t, p.State))), digest(string(mustJSON(m.t, b.state)))) {
+		m.fail(b, "a file that lost most of it, and something is to be done: %+v", p)
+	}
+	b.last = p
+	switch n := m.r.IntN(4); {
+	case n == 0 || m.resting:
+		m.repair(b, true)
+		m.counts["lost, and repaired"]++
+	case n == 1:
+		// The rest of the look is as any other, and so is what is gone: every
+		// change of it is the owner's.
+		m.counts["lost, and meant"]++
+		m.say("%s, the owner: it is as they meant it", b.name)
+		b.policy.Take = map[string]Take{p.Held[0].ID(): TakeLive}
+		in := b.input()
+		b.policy.Take = nil
+		q, err := Look(in)
+		if err != nil || q.Lost() {
+			m.fail(b, "meant, and still lost: %v", err)
+		}
+		for _, h := range q.Held {
+			if h.Live == "" && h.Part == "" && (h.Why == ManyGone || h.Why == WentBack) && b.state.Held[nameOf(h.Pointer)].since() != h.Why {
+				m.fail(b, "%s is gone, which was meant, and waits: %s", h.Pointer, h.Why)
+			}
+		}
+		b.do(q, all)
+		for l := Shared; l <= Profile; l++ {
+			for _, o := range m.boxes {
+				if o != b && !bytes.Equal(o.layers[l].Data, b.layers[l].Data) {
+					o.layers[l].Data, o.group = b.layers[l].Data, true
+				}
+			}
+		}
+		m.agree(b, q, all, b.state)
+		m.secretsStay(b)
+		b.good, b.recorded, b.last, b.owed = b.live, b.live, q, nil
+		v := b.values(b.live)
+		saw(b.seen, v)
+		saw(b.known, v)
+		b.reverted, b.edits, b.stale, b.group, b.stopped = map[string]bool{}, map[string]bool{}, false, false, true
+	}
+}
+
+// repair makes a machine's file again, from the copies of it: what the last
+// look left in it is there, and what it got since it lost the rest.
+func (m *model) repair(b *box, since bool) {
+	m.t.Helper()
+	m.say("%s, ruki: the file is made again", b.name)
+	r, err := Restore(b.input(), slices.Concat([][]byte{b.recorded}, b.copies), false, since)
+	if err != nil {
+		m.fail(b, "a repair: %v", err)
+	}
+	was, now, is := b.raw(b.recorded), b.raw(b.live), b.raw(r.Live)
+	for _, ptr := range keys(was, now, is) {
+		switch {
+		case same(is[ptr], was[ptr]) && (!since || now[ptr] == ""), since && now[ptr] != "" && same(is[ptr], now[ptr]):
+		case emptyLists[ptr]: // a list given a rule is no empty one
+		default:
+			m.fail(b, "made again, %s is %q, was %q, and %q since: missing %v", ptr, is[ptr], was[ptr], now[ptr], r.Missing)
+		}
+	}
+	if len(r.Missing)+len(r.Dropped) > 0 {
+		m.fail(b, "made again from itself: missing %v, dropped %v, from %s, as %s", r.Missing, r.Dropped, b.recorded, mustJSON(m.t, b.state))
+	}
+	b.live = r.Live
+	b.keep(r.State)
+	m.changed(b, -1)
+	if b.stopped = true; since {
+		b.stale = true
+	}
+}
+
+// restores: the file can be made again, as it is, from older copies and what
+// is remembered of it after any part of a plan; what is in none of them is
+// said, and only that.
+func (m *model) restores(b *box, p Plan, parts int) {
+	m.t.Helper()
+	if m.r.IntN(4) > 0 || parts < 3 && p.Begin == nil || parts < all && p.Middle == nil || parts == 4 && p.Live != nil {
+		return // not remembered, or not yet
+	}
+	m.counts["made again"]++
+	in := b.input()
+	in.Live = nil
+	r, err := Restore(in, b.copies, true, false)
+	if err != nil {
+		m.fail(b, "after %d parts, it cannot be made again: %v", parts, err)
+	}
+	was, is := b.raw(b.live), b.raw(r.Live)
+	said := len(r.Missing) > 0
+	for _, ptr := range keys(was, is) {
+		if !same(was[ptr], is[ptr]) && !said {
+			m.fail(b, "after %d parts, made again from older copies, %s is %q and was %q, and nothing is said of it", parts, ptr, is[ptr], was[ptr])
+		}
+	}
+	if said {
+		return
+	}
+	// The next look is the same over it.
+	a, errA := Look(b.input())
+	in.Live, in.State = r.Live, r.State
+	c, errC := Look(in)
+	if errA != nil || errC != nil || !slices.Equal(a.Wrote, c.Wrote) || !slices.Equal(captured(a), captured(c)) || len(missing(a, c))+len(missing(c, a)) > 0 {
+		m.fail(b, "after %d parts, a look over the file made again: %v, %v; wrote %v and %v, captured %v and %v, waits %v and %v", parts, errA, errC,
+			a.Wrote, c.Wrote, captured(a), captured(c), missing(a, c), missing(c, a))
+	}
+}
+
+// undoes: the captures of a look, taken back one by one from the last, leave
+// the layers saying what they did.
+func (m *model) undoes(b *box, p Plan, before Sources) {
+	m.t.Helper()
+	if len(p.Captures) == 0 || m.r.IntN(4) > 0 {
+		return
+	}
+	was, undecided, err := Says(before, b.home)
+	if err != nil {
+		m.fail(b, "the layers do not read: %v", err)
+	}
+	now := b.layers
+	for _, c := range slices.Backward(p.Captures) {
+		if undecided[c.Pointer] {
+			return // it was settled, and that is not taken back
+		}
+		for _, l := range c.levels() {
+			out, err := PutBack(now, Back{Pointer: c.Pointer, Value: c.Old, Level: l, List: Empty(was, c.Pointer)}, b.home, b.policy)
+			if err != nil {
+				if b.policy.EmptyParts {
+					m.fail(b, "%s cannot be taken back: %v", c.Pointer, err)
+				}
+				return
+			}
+			now = out
+		}
+	}
+	m.counts["undone"]++
+	for _, all := range []bool{true, false} {
+		if !all { // and for the other machines
+			before[Machine].Data, now[Machine].Data = nil, nil
+		}
+		a, _, errA := Says(before, b.home)
+		c, _, errC := Says(now, b.home)
+		if errA != nil || errC != nil {
+			m.fail(b, "undone, the layers do not read: %v, %v", errA, errC)
+		}
+		for _, ptr := range keys(a, c) {
+			if !same(a[ptr], c[ptr]) {
+				m.fail(b, "undone, %s is %q in the layers, and was %q (with this machine's: %v)", ptr, c[ptr], a[ptr], all)
+			}
+		}
+	}
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	data, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
 }

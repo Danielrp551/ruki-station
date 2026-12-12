@@ -211,3 +211,38 @@ func TestARenameToANameTooLongIsRefused(t *testing.T) {
 		t.Errorf("rename to %d characters = %v (system asked: %v)", windows.MAX_PATH, err, called)
 	}
 }
+
+// While something holds the file open the rename is tried again, and asked
+// about again each time: what changed meanwhile is not written over.
+func TestCommitIfAsksBeforeEachTry(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "f")
+	if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := Prepare(path, []byte("new"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := os.Open(path) // it does not share delete
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = held.Close() }()
+	moved, tries := errors.New("it moved"), 0
+	err = p.CommitIf(func() error {
+		if tries++; tries == 3 {
+			_ = held.Close()
+			return moved
+		}
+		return nil
+	})
+	if !errors.Is(err, moved) || tries != 3 {
+		t.Errorf("asked %d times: %v", tries, err)
+	}
+	if data, _ := os.ReadFile(path); string(data) != "old" {
+		t.Errorf("the file holds %q", data)
+	}
+	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(path), TempPrefix+"*")); len(left) > 0 {
+		t.Errorf("left behind: %v", left)
+	}
+}

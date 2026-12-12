@@ -26,6 +26,10 @@ type Policy struct {
 	// Ours tells a handler of hooks that is Ruki's own, by its canonical
 	// JSON: it is neither compared nor captured.
 	Ours func(handler string) bool
+	// Unfit are what may not be written into the file, by pointer, and why:
+	// what Claude Code says it would refuse (NotHere), or what it could not
+	// be asked about (Unchecked). Each waits for that.
+	Unfit map[string]Why
 }
 
 // Input is what a look is made of.
@@ -49,6 +53,17 @@ type Capture struct {
 	Pointer  string
 	Level    Level
 	Old, New string // canonical, "" for none; inList for an element
+	// Both is set for a rule taken out of the profile's layer and of this
+	// machine's: Level is the first.
+	Both bool
+}
+
+// levels are the layers it went into.
+func (c Capture) levels() []Level {
+	if c.Both {
+		return []Level{Profile, Machine}
+	}
+	return []Level{c.Level}
 }
 
 // Plan is what a look found to do. Nothing of it is done. Done, it goes in
@@ -79,6 +94,10 @@ type Plan struct {
 	// Apart are the settings and rules that cannot be compared, and are left
 	// as they are (said by Name alone).
 	Apart []string
+	// Gone are what a file that lost most of what it held has not any more, as
+	// they may be said. Nothing else of such a plan is to be done: Held is the
+	// loss alone (Lost), and State what was remembered before it.
+	Gone []string
 	// Met is set on a profile's first look.
 	Met bool
 	// State is what to remember once the plan is done.
@@ -114,8 +133,25 @@ func Look(in Input) (Plan, error) {
 	if in.State.Base == nil {
 		k.meet()
 	}
-	k.begin = k.next.clone()
-	k.lose()
+	k.begin, k.found = k.next.clone(), k.live
+	k.found.values, k.found.left = maps.Clone(k.live.values), maps.Clone(k.live.left)
+	if h, gone := k.lose(); len(gone) > 0 {
+		t, ok := in.Policy.Take[h.ID()]
+		switch {
+		case ok && t == TakeLive:
+			k.meant, k.in.Policy.Take = true, maps.Clone(in.Policy.Take)
+			delete(k.in.Policy.Take, h.ID())
+		case !ok && len(in.Policy.Take) > 0:
+			return Plan{}, ErrTake
+		default:
+			p := Plan{Held: []Held{h}, Gone: gone, Met: k.met, State: in.State}
+			if ok {
+				h.Why = Repairs
+				p.Untaken = []Held{h}
+			}
+			return p, nil
+		}
+	}
 	k.stale()
 	for _, ptr := range keys(k.next.Base, k.live.values, k.declared) {
 		if listKey(ptr) == "" {
@@ -125,7 +161,6 @@ func Look(in Input) (Plan, error) {
 	for _, list := range slices.Sorted(maps.Keys(emptyLists)) {
 		k.judgeList(list)
 	}
-	k.endLoss()
 	k.handlers()
 	k.place()
 	if err := k.answer(); err != nil {
@@ -147,13 +182,15 @@ type look struct {
 	declared Values
 	known    []Values
 	met      bool
-	// lost is set when the file lost most of what it held: what changed in it
-	// waits. losing, while any of that does: what is the file's own and not in
-	// it now is not forgotten.
-	lost, losing bool
+	// found is the file as it was read, whatever an answer takes of it. meant
+	// is set when the owner said that what a file lost, it lost for good.
+	found live
+	meant bool
 	// next is what to remember, and begin what was, but for what a plan that
-	// stopped had done, and what both sides have come to have.
+	// stopped had done. due is what that plan had decided and not done yet, of
+	// what neither side changed since.
 	next, begin State
+	due         map[string]verdict
 	// write are the pointers whose declared value goes into the file, each
 	// with the base it had, and arrived the names of those the group changed.
 	write   map[string]string
@@ -171,9 +208,14 @@ type look struct {
 	// them, which combined give cur. spelled are the pointers this machine
 	// compares, by how cur has them, where that is not the same.
 	captures, placed []Capture
-	src              Sources
-	cur              Desired
-	spelled          map[string][]string
+	// unplaced are those the layers could not have, which wait for that.
+	unplaced []Capture
+	src      Sources
+	cur      Desired
+	spelled  map[string][]string
+	// level is the layer a change goes into, when it is not the one that
+	// would decide it (PutBack).
+	level *Level
 }
 
 // answered is a setting as it was before its answer.
@@ -244,12 +286,13 @@ func (k *look) read() error {
 }
 
 // resume takes up a plan that stopped right after its layers, or right after
-// the file. A capture the layers have was done. One they do not was not, and
-// is judged as any change, when they say what they did; otherwise another
-// machine changed the same, before it or after. What the file was to be given
-// and has, was; with what it had before, it was not; with anything else, the
-// owner changed it, before it or after. What is not known is asked.
+// the file. A capture the layers have was done, and so was what the file was
+// to be given and has. What was not done, and neither side changed since, is
+// to be done: it was judged, and answered, with what changed beside it then.
+// Otherwise what the plan had to do is not known from what was done after it,
+// and is asked.
 func (k *look) resume() {
+	k.due = map[string]verdict{}
 	for ptr, v := range k.next.Doing {
 		switch {
 		case !k.d.Undecided[ptr] && same(k.declared[ptr], v):
@@ -257,9 +300,7 @@ func (k *look) resume() {
 		case !same(k.declared[ptr], k.next.Base[ptr]):
 			k.next.Base[ptr] = untold
 		case same(k.live.values[ptr], v):
-			// Judged already, with what changed beside it then: it is no part
-			// of what changed since.
-			k.next.Last[nameOf(ptr)] = digest(v)
+			k.due[ptr] = capture
 		}
 	}
 	for ptr, v := range k.next.Giving {
@@ -267,10 +308,15 @@ func (k *look) resume() {
 		if event := k.live.hooks[ptr]; event != "" {
 			has, _, _, _ = split(event, k.in.Policy.Ours, v)
 		}
-		switch {
+		switch base := k.next.Base[ptr]; {
 		case same(has, v):
 			k.next.agree(ptr, v, k.now)
-		case !same(has, k.next.Base[ptr]) && !same(v, k.next.Base[ptr]): // one written again had it as its base
+		case !k.d.Undecided[ptr] && same(k.declared[ptr], v) && k.next.Last[nameOf(ptr)] == digest(k.live.values[ptr]):
+			k.due[ptr] = give
+			if same(v, base) {
+				k.due[ptr] = heal
+			}
+		case !same(has, base) && !same(v, base): // one written again had it as its base
 			k.next.Base[ptr] = untold
 		}
 	}
@@ -285,7 +331,7 @@ func readFile(raw []byte, home Home, ours func(string) bool, declared ...Values)
 		return l, nil
 	}
 	var err error
-	if l.values, l.apart, err = readLive(raw, home); err != nil {
+	if l.values, l.apart, l.outside, err = readLive(raw, home); err != nil {
 		return live{}, err
 	}
 	for _, ptr := range keys(l.values) {
@@ -298,7 +344,7 @@ func readFile(raw []byte, home Home, ours func(string) bool, declared ...Values)
 		case err != nil:
 			return live{}, fmt.Errorf("%w: %s: %w", ErrDamaged, Name(ptr), err)
 		case odd:
-			l.apart[ptr] = v
+			l.apart[ptr], l.hooks[ptr] = v, v
 			delete(l.values, ptr)
 			continue
 		case kept == "":
@@ -348,25 +394,41 @@ func (k *look) meet() {
 }
 
 // lose tells a file that lost most of what it held since the last look, and
-// the layers still say: five settings and rules or more, and over half; or
-// all of it, however little.
-func (k *look) lose() {
-	had, gone := 0, 0
+// the layers still say or was its own: five settings and rules or more, and
+// over half; or all of it, however little. Nothing is decided over such a
+// file, nor remembered of it: a repair finds what there was as it was, and
+// the next look what the group changed meanwhile.
+func (k *look) lose() (Held, []string) {
+	has := map[string]bool{}
+	for ptr := range k.live.values {
+		has[nameOf(ptr)] = true
+	}
+	for ptr := range k.live.apart {
+		has[nameOf(ptr)] = true
+	}
+	count := map[string]bool{}
 	for ptr := range k.declared {
-		if k.next.Last[nameOf(ptr)] == "" || k.live.apart[ptr] != "" {
+		count[nameOf(ptr)] = true
+	}
+	for name := range k.next.Kept {
+		count[name] = true
+	}
+	had, n, gone := 0, 0, map[string]bool{}
+	for name := range count {
+		if k.next.Last[name] == "" {
 			continue
 		}
 		had++
-		if k.live.values[ptr] == "" {
-			gone++
+		if !has[name] {
+			n++
+			gone[sayName(name)] = true
 		}
 	}
 	empty := len(k.live.values)+len(k.live.hooks)+len(k.live.apart) == 0
-	k.lost = gone >= 5 && gone*2 > had || gone > 0 && empty
-	k.losing = k.lost
-	for _, h := range k.next.Held {
-		k.losing = k.losing || h.since() == Lost
+	if (n < 5 || n*2 <= had) && !empty {
+		return Held{}, nil
 	}
+	return Held{Hold: Hold{Why: Lost, Live: digest(string(k.in.Live))}}, slices.Sorted(maps.Keys(gone))
 }
 
 // stale looks for a stale save (design 35, E1, E3): two settings or more
@@ -376,14 +438,11 @@ func (k *look) lose() {
 // it.
 func (k *look) stale() {
 	k.back = map[string]bool{}
-	if k.lost {
-		return
-	}
 	var back, gone []string
 	for _, ptr := range keys(k.next.Base, k.live.values, k.declared) {
 		name, l := nameOf(ptr), k.live.values[ptr]
 		_, kept := k.next.Kept[name]
-		if k.next.Last[name] == digest(l) || machineKey(ptr) || emptyLists[ptr] || kept || k.live.apart[ptr] != "" || same(l, k.declared[ptr]) {
+		if k.next.Last[name] == digest(l) || machineKey(ptr) || emptyLists[ptr] || kept || k.live.apart[ptr] != "" || same(l, k.declared[ptr]) || k.meant && l == "" {
 			continue
 		}
 		if l == "" {
@@ -439,9 +498,6 @@ func (k *look) judge(ptr string) {
 func (k *look) become(ptr string, v verdict, why Why) {
 	switch v {
 	case settled:
-		if d := k.declared[ptr]; !same(d, k.next.Base[ptr]) {
-			k.begin.agree(ptr, d, k.now) // whatever becomes of the plan
-		}
 		k.settle(ptr, k.declared[ptr])
 	case give:
 		k.give(ptr)
@@ -517,7 +573,9 @@ func (k *look) emptied() {
 //  2. it is the file's own (Kept): left, or asked when the layers say
 //     something new of it;
 //  3. in conflict in the group: left, or held when the app changed it;
-//  4. the file and the layers agree: settled;
+//  4. the file and the layers agree: settled; what a plan that stopped was
+//     to do is done; and the group's change that did not go into the file is
+//     written, as it was to be;
 //  5. part of a pattern, of this save or of one before that still waits:
 //     held, for it or for what the group did to it since;
 //  6. a machine key: it follows the file, but for a credential;
@@ -534,8 +592,6 @@ func (k *look) decide(ptr string) (verdict, Why) {
 	if keep, kept := k.next.Kept[name]; kept {
 		gone := keep.Out == (l != "")
 		switch {
-		case gone && l == "" && k.losing: // the file may have it again
-			return leave, ""
 		case gone, !k.d.Undecided[ptr] && same(l, d), machineKey(ptr) && l != "" && len(secretsOf(ptr, l)) == 0:
 			// Not its own any more: as any other from now on, and what the group
 			// says now is new to it.
@@ -554,6 +610,10 @@ func (k *look) decide(ptr string) (verdict, Why) {
 		}
 	}
 	pattern := k.waitsFor(ptr)
+	// What did not go into the file is the group's to write still, whatever
+	// the base is: the app did not change it.
+	was := k.in.State.Held[name]
+	refused := (was.Why == NotHere || was.Why == Unchecked) && was.Live == digest(l)
 	switch {
 	case k.d.Undecided[ptr]:
 		if same(l, b) {
@@ -562,6 +622,12 @@ func (k *look) decide(ptr string) (verdict, Why) {
 		return waits, InConflict
 	case same(l, d):
 		return settled, ""
+	case k.due[ptr] != settled:
+		return k.due[ptr], ""
+	case refused && was.Declared == digest(d):
+		return give, ""
+	case refused:
+		return k.given(ptr, l, d)
 	case pattern != "" && same(d, b):
 		return waits, pattern
 	case pattern != "":
@@ -579,25 +645,26 @@ func (k *look) decide(ptr string) (verdict, Why) {
 	case k.back[ptr]:
 		return heal, ""
 	case same(l, b):
-		was := k.in.State.Held[name]
-		tried := was.Why == NotHere && was.Declared == digest(d) // it was given, and did not fit
-		if !k.met && !tried && k.in.Policy.HoldReceived && Widens(ptr, l, d) {
-			return waits, Arrived
-		}
-		return give, ""
+		return k.given(ptr, l, d)
 	case !same(d, b):
 		return waits, BothChanged
 	}
 	return k.changed(ptr, l, d)
 }
 
+// given is what becomes of a change of the group's: it is written, or asked
+// about first.
+func (k *look) given(ptr, l, d string) (verdict, Why) {
+	if !k.met && k.in.Policy.HoldReceived && Widens(ptr, l, d) {
+		return waits, Arrived
+	}
+	return give, ""
+}
+
 // waitsFor is the pattern the setting is part of, in this save, or in one
 // before that still waits, while the file has the same; "" for none.
 func (k *look) waitsFor(ptr string) Why {
 	l := k.live.values[ptr]
-	if k.lost && !same(l, k.next.Base[ptr]) {
-		return Lost
-	}
 	if again, ok := k.back[ptr]; ok && !again {
 		return k.pattern
 	}
@@ -610,7 +677,7 @@ func (k *look) waitsFor(ptr string) Why {
 // changed judges a setting the app changed and the group did not.
 func (k *look) changed(ptr, l, d string) (verdict, Why) {
 	name := nameOf(ptr)
-	if a, ok := k.next.Came[name]; ok && !a.Again && k.now-a.At <= backWithin && slices.Contains(a.Before, digest(l)) {
+	if a, ok := k.next.Came[name]; ok && !a.Again && (!k.meant || l != "") && k.now-a.At <= backWithin && slices.Contains(a.Before, digest(l)) {
 		// The group's change undone right after it was written: a session that
 		// had not read it yet saved its copy. Once more; a second time, it is
 		// the owner's (D14e-26).
@@ -624,7 +691,7 @@ func (k *look) changed(ptr, l, d string) (verdict, Why) {
 		return waits, Flips
 	case len(secretsOf(ptr, l)) > 0:
 		return waits, LooksSecret
-	case k.pattern == WentBack:
+	case k.pattern == WentBack && (!k.meant || l != ""):
 		return waits, Beside
 	case k.in.Policy.HoldWidening && Widens(ptr, d, l):
 		return waits, Widening
@@ -708,12 +775,8 @@ func (k *look) handlers() {
 }
 
 // forgetOwn forgets what was the file's own and is not there now: made again,
-// it is a change as any other. Not while a file that lost most of what it had
-// waits, as it may come back whole.
+// it is a change as any other.
 func (k *look) forgetOwn() {
-	if k.losing {
-		return
-	}
 	names := map[string]bool{}
 	for _, ptr := range k.said() {
 		names[nameOf(ptr)] = true
@@ -800,7 +863,6 @@ func (k *look) answer() error {
 			}
 		}
 	}
-	k.endLoss()
 	// The same handler in another group went with the one taken.
 	went := func(h Held) bool { return h.Part != "" && !slices.Contains(ids(k.live.left[h.Pointer]), h.Part) }
 	k.held = slices.DeleteFunc(k.held, went)
@@ -811,22 +873,16 @@ func (k *look) answer() error {
 		}
 	}
 	k.forgetOwn()
-	k.place()
-	return nil
-}
-
-// endLoss ends the wait of a file that lost most of what it had, once nothing
-// of it waits: what was the file's own and is gone is as any other.
-func (k *look) endLoss() {
-	if !k.losing || slices.ContainsFunc(k.held, func(h Held) bool { return h.since() == Lost }) {
-		return
-	}
-	k.losing, k.lost = false, false
-	for _, ptr := range keys(k.declared) {
-		if keep, ok := k.next.Kept[nameOf(ptr)]; ok && !keep.Out && k.live.values[ptr] == "" {
-			k.judge(ptr)
+	// What the layers could not have, they may with the answers in them.
+	for _, c := range k.unplaced {
+		if i := slices.IndexFunc(k.held, func(h Held) bool { return h.Pointer == c.Pointer && h.Part == "" }); i >= 0 && k.answered[c.Pointer].held.Pointer == "" {
+			k.held = slices.Delete(k.held, i, i+1)
+			k.captures = append(k.captures, c)
 		}
 	}
+	k.unplaced = nil
+	k.place()
+	return nil
 }
 
 // take does one answer, or says why it cannot: what the layers or the file
@@ -906,30 +962,45 @@ func (k *look) finish() Plan {
 	}
 	p.Kept = k.own()
 	p.Apart = slices.Sorted(maps.Keys(k.live.apart))
+	first := k.met && k.in.Adopted == nil
 	if len(k.placed) > 0 || p.Live != nil {
-		middle := k.begin.clone()
-		for _, c := range k.placed {
-			middle.done(c.Pointer, c.New, k.now)
-		}
-		for name := range k.arrived {
-			middle.Came[name] = k.next.Came[name]
-		}
-		middle.Giving = Values{}
+		// What this look came to, with what is still to do as it was before:
+		// a stop leaves the next one nothing to judge again.
+		middle := k.next.clone()
+		middle.Meeting, middle.Giving = k.begin.Meeting, Values{}
 		for _, ptr := range p.Wrote {
 			middle.Giving[ptr] = k.declared[ptr]
+			middle.baseOf(ptr, k.begin)
 		}
+		begin := middle.clone()
+		middle.holds(k.live)
+		middle.remember(k.live.values, k.live.values, first, k.in.Live != nil, k.now)
 		p.Middle = &middle
-	}
-	if len(k.placed) > 0 {
-		begin := k.begin.clone()
-		begin.Doing = Values{}
-		for _, c := range k.placed {
-			begin.Doing[c.Pointer] = c.New
+		if len(k.placed) > 0 {
+			begin.Doing = Values{}
+			for _, c := range k.placed {
+				begin.Doing[c.Pointer] = c.New
+				begin.baseOf(c.Pointer, k.begin)
+				begin.arrivedAs(nameOf(c.Pointer), k.begin)
+			}
+			for name := range k.arrived {
+				begin.arrivedAs(name, k.begin)
+			}
+			begin.holds(k.found)
+			begin.remember(k.found.values, k.found.values, first, k.in.Live != nil, k.now)
+			p.Begin = &begin
 		}
-		p.Begin = &begin
 	}
+	then := k.live // as it is once the plan is done
+	then.hooks = maps.Clone(k.live.hooks)
+	for _, ptr := range p.Wrote {
+		if isHooks(ptr) {
+			then.hooks[ptr] = putBack(k.declared[ptr], k.live.left[ptr])
+		}
+	}
+	k.next.holds(then)
 	k.next.Meeting = false
-	k.next.remember(k.live.values, k.after(p.Wrote), k.met && k.in.Adopted == nil, k.in.Live != nil, k.now)
+	k.next.remember(k.live.values, k.after(p.Wrote), first, k.in.Live != nil, k.now)
 	p.State = k.next
 	return p
 }

@@ -23,6 +23,12 @@ type State struct {
 	// so, by digest.
 	Kept      map[string]Keep     `json:"kept,omitempty"`
 	KeptHooks map[string][]string `json:"keptHooks,omitempty"`
+	// Left are an event's handlers that the last look left out, by digest, and
+	// Apart the settings and rules it did not compare, and each event's hooks
+	// whole, with the digest of what each was: what a repair needs beside Last
+	// to make the file again as it was.
+	Left  map[string][]string `json:"left,omitempty"`
+	Apart map[string]string   `json:"apart,omitempty"`
 	// Last is what the file held when the last look ended, by digest, and
 	// Seen every value it was seen to hold, with when it was last seen (Unix
 	// seconds, to the day): "" is a value too, none.
@@ -93,7 +99,7 @@ const (
 	Beside   Why = "changed in the same save as settings that went back"
 	// ManyGone: two or more went away at once. Lost: most of the file did.
 	ManyGone Why = "went away with others at once"
-	Lost     Why = "gone or changed in a file that lost most of what it held"
+	Lost     Why = "lost most of what it held"
 	// Flips: it goes back and forth.
 	Flips Why = "goes back and forth"
 	// BothChanged: the app and the group changed it apart.
@@ -113,6 +119,8 @@ const (
 	// NoWay: the layers cannot say it. NotHere: the file cannot hold it.
 	NoWay   Why = "the profile's layers cannot say it: change the declaration"
 	NotHere Why = "cannot be written in this machine's file as it is declared"
+	// Unchecked: Claude Code's own check of the file could not be run.
+	Unchecked Why = "waits until Claude Code can check the file it goes into"
 	// HereOnly and OutHere are not of what waits, but of what is this file's
 	// own: something in it, or that it is not in it.
 	HereOnly Why = "stays on this machine"
@@ -122,7 +130,7 @@ const (
 // pattern tells whether a reason is one of a whole save's, which a later look
 // cannot see again: what waits for it does until it is answered, whatever the
 // group does meanwhile, while the file has the same.
-func (w Why) pattern() bool { return w == WentBack || w == Beside || w == ManyGone || w == Lost }
+func (w Why) pattern() bool { return w == WentBack || w == Beside || w == ManyGone }
 
 // The reasons an answer could not be done, beside NotYet, NoWay, NotHere and
 // InConflict.
@@ -133,6 +141,8 @@ const (
 	ItsEvent Why = "goes with the rest of its event, which waits, stays here or was just written"
 	// WentToo: a handler to keep is the same as one that went.
 	WentToo Why = "is the same as one that went to the group, and went with it"
+	// Repairs: what a file lost is not taken from the layers one by one.
+	Repairs Why = "comes back by a repair of the file"
 )
 
 // Hold is a change that waits: why, and the digests of what the file and the
@@ -167,6 +177,9 @@ type Held struct {
 
 // Name is the held thing as it may be said.
 func (h Held) Name() string {
+	if h.Pointer == "" {
+		return "the settings file"
+	}
 	if h.Part != "" {
 		return Name(h.Pointer) + ", a handler"
 	}
@@ -238,6 +251,81 @@ func (s *State) agree(ptr, v string, now int64) {
 	}
 	if !machineKey(ptr) {
 		s.see(name, digest(v), now)
+	}
+}
+
+// Waits is why what a plan writes at pointer did not go into the file before,
+// NotHere or Unchecked; "" when it was another value, or was not tried.
+func (s State) Waits(pointer string, p Plan) Why {
+	h := s.Held[nameOf(pointer)]
+	if h.Why != NotHere && h.Why != Unchecked || p.State.Base == nil || h.Declared != digest(p.State.Base[pointer]) {
+		return ""
+	}
+	return h.Why
+}
+
+// Undone returns the state of a profile whose capture of value at pointer is
+// taken back, to what it was: back. One that looks like a credential, with
+// nothing to go in its place, is this file's own from now on: the layers let
+// it go, and the file does not.
+func (s State) Undone(pointer, value, back string, now time.Time) State {
+	s = s.clone()
+	if v, ok := s.Doing[pointer]; ok && same(v, value) {
+		s.done(pointer, value, now.Unix())
+		delete(s.Doing, pointer)
+	}
+	if s.Base == nil || !same(s.Base[pointer], value) {
+		return s
+	}
+	if !isHooks(pointer) {
+		if back == "" && len(secretsOf(pointer, value)) > 0 {
+			s.Kept[nameOf(pointer)] = Keep{}
+			delete(s.Base, pointer)
+		}
+		return s
+	}
+	if kept, left, _, err := split(value, nil, back); err == nil && len(left) > 0 {
+		for _, l := range left {
+			s.KeptHooks[pointer] = append(s.KeptHooks[pointer], l.id())
+		}
+		s.agree(pointer, kept, now.Unix())
+	}
+	return s
+}
+
+// baseOf makes the base at ptr what it was.
+func (s *State) baseOf(ptr string, was State) {
+	if v, ok := was.Base[ptr]; ok {
+		s.Base[ptr] = v
+	} else {
+		delete(s.Base, ptr)
+	}
+}
+
+// arrivedAs makes what is remembered of the group's last change of a setting
+// what it was.
+func (s *State) arrivedAs(name string, was State) {
+	if a, ok := was.Came[name]; ok {
+		s.Came[name] = a
+	} else {
+		delete(s.Came, name)
+	}
+}
+
+// holds remembers what the file holds that is not compared.
+func (s *State) holds(l live) {
+	s.Left, s.Apart = map[string][]string{}, map[string]string{}
+	for ptr, left := range l.left {
+		if len(left) > 0 {
+			s.Left[ptr] = ids(left)
+		}
+	}
+	for _, values := range []Values{l.apart, l.outside, l.hooks} {
+		for ptr, v := range values {
+			if v != "" { // an event whose hooks this look took away
+				s.Apart[nameOf(ptr)] = digest(v)
+			}
+		}
 	}
 }
 
@@ -344,6 +432,7 @@ func (s State) clone() State {
 	for ptr, v := range s.KeptHooks {
 		c.KeptHooks[ptr] = slices.Clone(v)
 	}
+	c.Left, c.Apart = maps.Clone(s.Left), maps.Clone(s.Apart)
 	for name, v := range s.Seen {
 		c.Seen[name] = maps.Clone(v)
 	}

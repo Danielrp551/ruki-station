@@ -1,6 +1,7 @@
 package render
 
 import (
+	"bytes"
 	"errors"
 	"maps"
 	"slices"
@@ -351,8 +352,8 @@ func TestTheMachineThatAdoptedLost(t *testing.T) {
 		want Why
 		n    int
 	}{
-		"all of it":  {`{}`, Lost, 8},
-		"most of it": {`{"language":"es"}`, Lost, 7},
+		"all of it":  {`{}`, Lost, 1},
+		"most of it": {`{"language":"es"}`, Lost, 1},
 		"two rules":  {strings.Replace(adopted, `"x","y",`, "", 1), ManyGone, 2},
 		"one rule":   {strings.Replace(adopted, `"x",`, "", 1), "", 0},
 	} {
@@ -962,8 +963,9 @@ func TestWhatTheLayersCannotSay(t *testing.T) {
 			t.Errorf("to %v: held %v", v, whys(p))
 		}
 	}
-	w.says(Profile, `{"verbose":true}`)
-	w.says(Machine, `{"$ruki":{"removed":["/verbose"]}}`)
+	// Said as the layer below gave it, it was that layer's again.
+	w.says(Profile, `{}`)
+	w.says(Machine, `{}`)
 	// A machine's own layer is written by its own release alone: what is empty
 	// in it waits for nobody.
 	w = newWorld(t, "", `{"language":"es"}`, "")
@@ -1298,4 +1300,195 @@ func p0(w *world) Plan {
 		w.t.Fatal(err)
 	}
 	return p
+}
+
+// What may not be written waits, for the reason given, and the rest goes on;
+// answered, it waits as it did.
+func TestWhatIsUnfit(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, "", `{"language":"es","x":1,"permissions":{"allow":["a","b"]}}`, "")
+	w.policy.Unfit = map[string]Why{"/x": NotHere, "/permissions/allow/b": Unchecked, "/y": NotHere}
+	p := w.look()
+	if want := map[string]Why{"/x": NotHere, "/permissions/allow/b": Unchecked}; !maps.Equal(whys(p), want) || !slices.Equal(p.Wrote, []string{"/language", "/permissions/allow/a"}) {
+		t.Errorf("held %v, wrote %v", whys(p), p.Wrote)
+	}
+	w.holds(`{"language":"es","permissions":{"allow":["a"]}}`)
+	w.take(p, TakeDeclared)
+	if p = w.look(); !maps.Equal(untaken(p), map[string]Why{"/x": NotHere, "/permissions/allow/b": Unchecked}) || len(p.Held) != 2 {
+		t.Errorf("answered: not done %v, held %v", untaken(p), whys(p))
+	}
+	// What did not go in is the group's to write still, whatever was the
+	// base: undone by an old copy, it is no change of the app's.
+	v := newWorld(t, "", `{"language":"es","x":1}`, "")
+	v.look()
+	v.declare(Profile, `{"language":"en","x":1}`)
+	v.look()
+	v.app(func(m map[string]any) { m["language"] = "es" })
+	v.policy.Unfit = map[string]Why{"/language": Unchecked}
+	if p = v.look(); !maps.Equal(whys(p), map[string]Why{"/language": Unchecked}) {
+		t.Errorf("undone, and unchecked: held %v, captured %v", whys(p), captured(p))
+	}
+	v.look()
+	v.now = v.now.Add(2 * time.Hour)
+	v.policy.Unfit = nil
+	if p = v.look(); len(p.Captures)+len(p.Held) > 0 || !slices.Equal(p.Wrote, []string{"/language"}) {
+		t.Errorf("once it can be: captured %v, held %v, wrote %v", captured(p), whys(p), p.Wrote)
+	}
+	// Changed here since, it is the owner's, and the group's is not put over
+	// it.
+	v.declare(Profile, `{"language":"it","x":1}`)
+	v.policy.Unfit = map[string]Why{"/language": NotHere}
+	v.look()
+	v.policy.Unfit = nil
+	v.app(func(m map[string]any) { m["language"] = "fr" })
+	if p = v.look(); !slices.Equal(p.Wrote, nil) || len(p.Captures)+len(p.Held) != 1 {
+		t.Errorf("changed here since: captured %v, held %v, wrote %v", captured(p), whys(p), p.Wrote)
+	}
+	// One that arrives and does not go in takes nothing from what is known of
+	// the one before it: a session's old copy is an old copy still.
+	v = newWorld(t, "", `{"language":"es","x":1}`, "")
+	v.look()
+	v.declare(Profile, `{"language":"en","x":1}`)
+	v.look()
+	v.declare(Profile, `{"language":"it","x":1}`)
+	v.policy.Unfit = map[string]Why{"/language": NotHere}
+	v.look()
+	v.app(func(m map[string]any) { m["language"] = "es" })
+	if p = v.look(); len(p.Captures) > 0 {
+		t.Errorf("an old copy: captured %v", captured(p))
+	}
+	// What the layers could not have goes in with the answer that makes room
+	// for it, in the same look.
+	v = newWorld(t, `{"autoMode":{"allow":["x"]}}`, `{"autoMode":{"allow":["y"]}}`, "")
+	v.look()
+	v.live = []byte(`{}`)
+	v.take(v.look(), TakeLive)
+	if p = v.look(); !maps.Equal(whys(p), map[string]Why{"/autoMode/allow/x": NoWay, "/autoMode/allow/y": NoWay}) {
+		t.Errorf("a list the shared layer has: held %v, captured %v", whys(p), captured(p))
+	}
+	v.take(p, TakeKeep, "/autoMode/allow/y")
+	if p = v.look(); len(p.Held) > 0 || !slices.Equal(captured(p), []string{"profile /autoMode/allow/x"}) {
+		t.Errorf("with one kept out: held %v, captured %v", whys(p), captured(p))
+	}
+	// A setting of this machine's own that does not go in: to keep what the
+	// file has is to say so in its layer.
+	v = newWorld(t, "", `{"x":1}`, `{"model":"opus"}`)
+	v.look()
+	v.declare(Machine, `{"model":"haiku"}`)
+	v.policy.Unfit = map[string]Why{"/model": NotHere}
+	v.take(v.look(), TakeKeep)
+	if p = v.look(); len(p.Held)+len(p.Kept) > 0 || !slices.Equal(captured(p), []string{"machine /model"}) {
+		t.Errorf("a machine's own, kept: held %v, kept %v, captured %v", whys(p), kept(p), captured(p))
+	}
+	v.says(Machine, `{"model":"opus"}`)
+	// A list with no rule of its own to wait for waits itself.
+	v = newWorld(t, "", `{"x":1}`, "")
+	v.look()
+	v.declare(Profile, `{"x":1,"autoMode":{"allow":[]}}`)
+	v.policy.Unfit = map[string]Why{"/autoMode/allow": NotHere}
+	if p = v.look(); len(p.Wrote) > 0 || !maps.Equal(whys(p), map[string]Why{"/autoMode/allow": NotHere}) {
+		t.Errorf("an empty list: held %v, wrote %v", whys(p), p.Wrote)
+	}
+	// A list waits with its last rule, whichever of them is refused.
+	for _, unfit := range []map[string]Why{{"/autoMode/allow/r": Unchecked}, {"/autoMode/allow/r": Unchecked, "/autoMode/allow": Unchecked}} {
+		v = newWorld(t, "", `{"autoMode":{"allow":["r"]}}`, "")
+		v.look()
+		v.declare(Profile, `{"autoMode":{"allow":[]}}`)
+		v.policy.Unfit = unfit
+		if p = v.look(); len(p.Wrote) > 0 || !maps.Equal(whys(p), map[string]Why{"/autoMode/allow/r": Unchecked}) || v.state.Base["/autoMode/allow"] != "" {
+			t.Errorf("the last rule of a list: held %v, wrote %v, base %v", whys(p), p.Wrote, v.state.Base)
+		}
+		v.policy.Unfit = nil
+		v.look()
+		v.holds(`{"autoMode":{"allow":[]}}`)
+	}
+	// On a machine that asks about what arrives, what was tried is not asked.
+	w.policy.HoldReceived = true
+	w.policy.Unfit = nil
+	if p = w.look(); len(p.Held) > 0 || len(p.Wrote) != 2 {
+		t.Errorf("once it may be: held %v, wrote %v", whys(p), p.Wrote)
+	}
+}
+
+// A value is put back in the layer it was in, and nothing else moves; what a
+// layer below gives already is left to it.
+func TestPutBack(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, `{"language":"es","permissions":{"deny":["s"]}}`, `{"x":1,"autoMode":{"allow":["r"]}}`, `{"model":"opus"}`)
+	says, undecided, err := Says(w.layers, home)
+	if err != nil || says["/language"] != `"es"` || says["/permissions/deny/s"] != inList || len(says) != 5 || len(undecided) > 0 {
+		t.Errorf("says %v, %v, %v", says, undecided, err)
+	}
+	Set := func(layers Sources, ptr, value string, home Home, policy Policy) (Sources, error) {
+		level := Profile
+		if machineKey(ptr) {
+			level = Machine
+		}
+		return PutBack(layers, Back{Pointer: ptr, Value: value, Level: level}, home, policy)
+	}
+	for name, tc := range map[string]struct {
+		b           Back
+		on          Level
+		from, after string
+	}{
+		"over the shared one":       {Back{"/language", `"es"`, Profile, false}, Profile, `{"language":"fr"}`, `{}`},
+		"taken away, and given":     {Back{"/language", `"es"`, Profile, false}, Profile, `{"$ruki":{"removed":["/language"]}}`, `{}`},
+		"this machine's":            {Back{"/env/E", `"vi"`, Machine, false}, Machine, `{"model":"opus"}`, `{"env":{"E":"vi"},"model":"opus"}`},
+		"one the layer below drops": {Back{"/language", `"es"`, Machine, false}, Machine, `{"language":"fr"}`, `{"language":"es"}`},
+		"this machine's rule":       {Back{"/permissions/allow/b", inList, Machine, false}, Machine, `{}`, `{"permissions":{"allow":["b"]}}`},
+		"a list that was empty":     {Back{"/autoMode/allow/q", "", Profile, true}, Profile, `{"autoMode":{"allow":["q"]}}`, `{"autoMode":{"allow":[]}}`},
+		"a list that was not there": {Back{"/autoMode/allow/q", "", Profile, false}, Profile, `{"autoMode":{"allow":["q"]}}`, `{}`},
+	} {
+		v := newWorld(t, `{"language":"es"}`, "", "")
+		if name == "one the layer below drops" {
+			v.declare(Profile, `{"$ruki":{"removed":["/language"]}}`)
+		}
+		v.declare(tc.on, tc.from)
+		out, err := PutBack(v.layers, tc.b, home, Policy{EmptyParts: true})
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		v.layers = out
+		v.says(tc.on, tc.after)
+		v.says(Shared, `{"language":"es"}`)
+	}
+	for _, tc := range []struct {
+		ptr, value string
+		level      Level
+		want       string
+	}{
+		{"/language", `"fr"`, Profile, `{"x":1,"autoMode":{"allow":["r"]},"language":"fr"}`},
+		{"/language", "", Profile, `{"$ruki":{"removed":["/language"]},"x":1,"autoMode":{"allow":["r"]}}`},
+		{"/permissions/deny/s", "", Profile, `{"$ruki":{"removed":["/permissions/deny/s"]},"x":1,"autoMode":{"allow":["r"]}}`},
+		{"/permissions/allow/b", inList, Profile, `{"x":1,"autoMode":{"allow":["r"]},"permissions":{"allow":["b"]}}`},
+		{"/autoMode/allow/r", "", Profile, `{"x":1}`},
+		{"/model", `"haiku"`, Machine, `{"model":"haiku"}`},
+	} {
+		out, err := Set(w.layers, tc.ptr, tc.value, home, Policy{EmptyParts: true})
+		if err != nil {
+			t.Errorf("%s to %q: %v", tc.ptr, tc.value, err)
+			continue
+		}
+		next := *w
+		next.layers = out
+		next.says(tc.level, tc.want)
+		for l := range out {
+			if Level(l) != tc.level && !bytes.Equal(out[l].Data, w.layers[l].Data) {
+				t.Errorf("%s to %q changed the %s layer", tc.ptr, tc.value, Level(l))
+			}
+		}
+	}
+	// What they cannot say is an error that says why, and no rule.
+	_, err = Set(w.layers, "/permissions/allow/Bash(aws configure set aws_secret_access_key:*)", inList, home, Policy{})
+	if err == nil || !strings.Contains(err.Error(), string(Refused)) || strings.Contains(err.Error(), "aws") {
+		t.Errorf("a rule the group's scan holds: %v", err)
+	}
+	w.layers[Shared].Data = []byte("{")
+	if _, err := Set(w.layers, "/x", "2", home, Policy{}); !errors.Is(err, ErrUndecided) {
+		t.Errorf("layers that do not read: %v", err)
+	}
+	if _, _, err := Says(w.layers, home); !errors.Is(err, ErrUndecided) {
+		t.Errorf("layers that do not read, said: %v", err)
+	}
 }

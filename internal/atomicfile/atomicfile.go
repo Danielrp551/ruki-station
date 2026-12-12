@@ -184,7 +184,13 @@ func PrepareFrom(path string, write func(io.Writer) error) (*Pending, error) {
 }
 
 // Commit puts the prepared file in its place.
-func (p *Pending) Commit() error {
+func (p *Pending) Commit() error { return p.CommitIf(nil) }
+
+// CommitIf is Commit while check allows it: it is asked right before each
+// try, as a rename refused for a reason that passes is tried again for two
+// seconds, in which the file may change. An error from it puts nothing there
+// and is returned.
+func (p *Pending) CommitIf(check func() error) error {
 	defer os.Remove(p.temp)
 	dir := filepath.Dir(p.path)
 	f, err := openFolder(dir)
@@ -192,7 +198,14 @@ func (p *Pending) Commit() error {
 		return err
 	}
 	defer func() { _ = f.Close() }()
-	if err := retry(func() error { return f.replace(filepath.Base(p.temp), filepath.Base(p.path)) }); err != nil {
+	if err := retry(func() error {
+		if check != nil {
+			if err := check(); err != nil {
+				return err
+			}
+		}
+		return f.replace(filepath.Base(p.temp), filepath.Base(p.path))
+	}); err != nil {
 		return err
 	}
 	if err := syncDir(dir); err != nil {

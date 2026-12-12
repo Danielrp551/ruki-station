@@ -246,6 +246,18 @@ func Name(ptr string) string {
 	return "/" + strings.Join(parts, "/")
 }
 
+// ruleName is a rule as nameOf has it.
+var ruleName = regexp.MustCompile(`^(/[^/]+/[^/]+)#[0-9a-f]{16}$`)
+
+// sayName is what a state remembers a setting or a rule by, as it may be
+// said.
+func sayName(name string) string {
+	if m := ruleName.FindStringSubmatch(name); m != nil {
+		return Name(m[1]) + ", a rule"
+	}
+	return Name(name)
+}
+
 var (
 	// ErrDamaged reports a settings file that is not to be read for a capture
 	// nor written over: it does not read as strict JSON of a settings file's
@@ -266,8 +278,9 @@ type live struct {
 	// apart are the settings and rules left out of the comparison, by their
 	// pointers, as written: they hold the sentinel's own name, so what they
 	// say cannot be told from a home's, or they are an event's hooks that
-	// look like a credential and are no list to take it out of.
-	apart Values
+	// look like a credential and are no list to take it out of. outside are
+	// those of another step's, as written.
+	apart, outside Values
 }
 
 // rule tells whether there is one in the list at pointer list.
@@ -284,30 +297,36 @@ func (v Values) rule(list string) bool {
 const settingsPath = "profiles/x/settings.json"
 
 // readLive reads raw, a settings file, as declarations would have it: its
-// hooks whole, and apart what cannot be compared.
-func readLive(raw []byte, home Home) (v, apart Values, err error) {
+// hooks whole, apart what cannot be compared, and outside what another step's.
+func readLive(raw []byte, home Home) (v, apart, out Values, err error) {
 	body := strings.TrimPrefix(string(raw), "\xef\xbb\xbf")
 	if strings.Trim(body, "\x00") == "" {
-		return nil, nil, fmt.Errorf("%w: it is empty, or all zero bytes", ErrDamaged)
+		return nil, nil, nil, fmt.Errorf("%w: it is empty, or all zero bytes", ErrDamaged)
 	}
 	if !utf8.ValidString(body) {
-		return nil, nil, fmt.Errorf("%w: it is not written in UTF-8", ErrUnreadable)
-	}
-	l, err := decl.Read(settingsPath, []byte(body))
-	if err != nil {
-		return nil, nil, fmt.Errorf("%w: %w", ErrDamaged, err)
-	}
-	if loneSurrogate(body) {
-		return nil, nil, fmt.Errorf("%w: a character written as half of one (\\ud800 to \\udfff alone)", ErrUnreadable)
+		return nil, nil, nil, fmt.Errorf("%w: it is not written in UTF-8", ErrUnreadable)
 	}
 	var members map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(body), &members); err != nil {
-		return nil, nil, fmt.Errorf("%w: %w", ErrDamaged, err)
+		return nil, nil, nil, fmt.Errorf("%w: %w", ErrDamaged, err)
+	}
+	l, err := decl.Read(settingsPath, []byte(body))
+	if err != nil {
+		// Not why: it names the member, which may be a credential.
+		return nil, nil, nil, fmt.Errorf("%w: a member is there twice, or is not of a settings file's shape", ErrDamaged)
+	}
+	if loneSurrogate(body) {
+		return nil, nil, nil, fmt.Errorf("%w: a character written as half of one (\\ud800 to \\udfff alone)", ErrUnreadable)
 	}
 	if _, ok := members[decl.Reserved]; ok {
-		return nil, nil, fmt.Errorf("%w: a member named %s, which only declarations have", ErrUnreadable, decl.Reserved)
+		return nil, nil, nil, fmt.Errorf("%w: a member named %s, which only declarations have", ErrUnreadable, decl.Reserved)
 	}
-	v, apart = Values{}, Values{}
+	v, apart, out = Values{}, Values{}, Values{}
+	for ptr, value := range l.Units {
+		if outside[top(ptr)] {
+			out[ptr] = value
+		}
+	}
 	for ptr, value := range valuesOf(l.Units, l.Sets) {
 		if aiconfig.HoldsSentinel(ptr) || aiconfig.HoldsSentinel(value) {
 			apart[ptr] = value
@@ -316,7 +335,7 @@ func readLive(raw []byte, home Home) (v, apart Values, err error) {
 		p, val := comparedOne(ptr, value, home)
 		v[p] = val
 	}
-	return v, apart, nil
+	return v, apart, out, nil
 }
 
 // surrogate is an escape of a UTF-16 surrogate where a text begins.

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -824,7 +825,7 @@ func TestAStaleSave(t *testing.T) {
 		"in conflict": `{"$ruki":{"conflicts":{"/language":{"generation":0,"values":[{"value":"en"},{"value":"de"}]}}},"a":1,"b":2,"c":3,"verbose":true}`,
 		"changed":     `{"language":"en","a":1,"b":2,"c":3,"verbose":true}`,
 	} {
-		for pattern, left := range map[Why]string{ManyGone: `{"a":1,"b":2,"c":3}`, Lost: `{"x":1}`} {
+		for pattern, left := range map[Why]string{ManyGone: `{"a":1,"b":2,"c":3}`} {
 			w = newWorld(t, "", `{"language":"es","a":1,"b":2,"c":3,"verbose":true}`, "")
 			w.look()
 			w.live = []byte(left)
@@ -931,69 +932,91 @@ func TestADamagedFile(t *testing.T) {
 	w.look()
 }
 
-// A file that lost most of what it held is left without it, and whatever
-// changed in it waits: the owner may have meant it. What the group changes
-// goes in.
+// Over a file that lost most of what it held nothing is done, nor remembered,
+// until it is made again, comes back by itself, or the owner says that it is
+// as they meant it.
 func TestAFileThatLostMost(t *testing.T) {
 	t.Parallel()
 	const profile = `{"a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"permissions":{"allow":["r","s"]}}`
-	lost := func() (*world, Plan) {
-		w := newWorld(t, "", profile, "")
+	lost := func(w *world) Plan {
+		t.Helper()
+		before := w.state
+		p := w.look()
+		if !p.Lost() || !maps.Equal(whys(p), map[string]Why{"": Lost}) || len(p.Captures)+len(p.Wrote)+len(p.Kept) > 0 || p.Begin != nil || p.Middle != nil {
+			t.Fatalf("wrote %v, captured %v, held %v", p.Wrote, captured(p), whys(p))
+		}
+		if !reflect.DeepEqual(*filledState(&w.state), *filledState(&before)) {
+			t.Errorf("remembered %+v, before %+v", w.state, before)
+		}
+		return p
+	}
+	start := func() *world {
+		w := newWorld(t, "", profile, `{"model":"opus"}`)
 		w.look()
-		w.live = []byte(`{"a":7,"f":6,"permissions":{"allow":["r"]},"model":"opus"}`)
-		w.declare(Profile, strings.Replace(profile, `"f":6`, `"f":8`, 1))
-		p, err := Look(w.input())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !slices.Equal(p.Wrote, []string{"/f"}) || len(p.Captures) > 0 || len(p.Held) != 7 {
-			t.Errorf("wrote %v, captured %v, held %v", p.Wrote, captured(p), whys(p))
-		}
-		for ptr, why := range whys(p) {
-			if why != Lost {
-				t.Errorf("%s waits: %s", ptr, why)
-			}
-		}
-		w.do(p, all)
-		w.still(p)
-		return w, p
+		w.live = []byte(`{"a":7,"f":6,"permissions":{"allow":["r"]},"model":"haiku","new":1}`)
+		return w
 	}
-	// What it lost waits on, and the rest goes on.
-	w, _ := lost()
-	w.app(func(m map[string]any) { m["language"] = "es" })
-	p := w.look()
-	if len(p.Held) != 7 || !slices.Equal(captured(p), []string{"profile /language"}) {
-		t.Errorf("the next look: held %v, wrote %v, captured %v", whys(p), p.Wrote, captured(p))
+	w := start()
+	if p := lost(w); !slices.Equal(p.Gone, []string{"/b", "/c", "/d", "/e", "/permissions/allow, a rule"}) || p.Held[0].Name() != "the settings file" {
+		t.Errorf("gone %v, said of %s", p.Gone, p.Held[0].Name())
 	}
+	w.declare(Profile, strings.Replace(profile, `"f":6`, `"f":8`, 1))
+	p := lost(w)
+	// One made again has what the group changed since, and what was changed
+	// in it is a change as any other.
+	whole := []byte(strings.TrimSuffix(profile, "}") + `,"model":"haiku","new":1}`)
+	w.live = whole
+	if p := w.look(); !slices.Equal(p.Wrote, []string{"/f"}) || !slices.Equal(captured(p), []string{"machine /model", "profile /new"}) || len(p.Held) > 0 {
+		t.Errorf("back whole: wrote %v, captured %v, held %v", p.Wrote, captured(p), whys(p))
+	}
+	// An answer for what it was is not for what it is now; nor is the group's
+	// side, or to keep it so, anything but a repair.
+	w.live = []byte(`{}`)
 	w.take(p, TakeLive)
-	if p := w.look(); len(p.Held) > 0 {
-		t.Errorf("meant: held %v", whys(p))
+	if _, err := Look(w.input()); !errors.Is(err, ErrTake) {
+		t.Errorf("an answer for another loss: %v", err)
 	}
-	w.says(Profile, `{"a":7,"f":8,"language":"es","permissions":{"allow":["r"]}}`)
-	w.says(Machine, `{"model":"opus"}`)
-	w, p = lost()
-	w.take(p, TakeDeclared)
+	w.policy.Take = nil
+	for _, take := range []Take{TakeDeclared, TakeKeep} {
+		w.take(lost(w), take)
+		p, err := Look(w.input())
+		if err != nil || !p.Lost() || len(p.Untaken) != 1 || p.Untaken[0].Why != Repairs {
+			t.Errorf("answered %d: not done %+v, %v", take, p.Untaken, err)
+		}
+		w.policy.Take = nil
+	}
+	// Meant, all of it goes everywhere at once, and the rest is judged as on
+	// any look.
+	w = start()
+	w.declare(Profile, strings.Replace(profile, `"f":6`, `"f":8`, 1))
+	w.take(lost(w), TakeLive)
+	if p := w.look(); len(p.Held) > 0 || p.Lost() || !slices.Equal(p.Wrote, []string{"/f"}) {
+		t.Errorf("meant: held %v, wrote %v", whys(p), p.Wrote)
+	}
+	w.says(Profile, `{"a":7,"f":8,"permissions":{"allow":["r"]},"new":1}`)
+	w.says(Machine, `{"model":"haiku"}`)
+	// Beside it, what went back to older values is a stale save's still.
+	w = newWorld(t, "", `{"a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"p":1,"q":1}`, "")
 	w.look()
-	w.holds(`{"a":1,"b":2,"c":3,"d":4,"e":5,"f":8,"permissions":{"allow":["r","s"]}}`)
-	// All of it is most of it, however little: the layers say what it was,
-	// and the owner whether to have it back. With nothing said, nothing is
-	// lost.
-	for live, back := range map[string]string{`{}`: `{"a":1,"model":"opus"}`, `{"env":{}}`: `{"env":{},"a":1,"model":"opus"}`} {
+	w.app(func(m map[string]any) { m["p"], m["q"] = 2, 2 })
+	w.look()
+	w.live = []byte(`{"p":1,"q":1}`)
+	w.take(lost(w), TakeLive)
+	if p := w.look(); !maps.Equal(whys(p), map[string]Why{"/p": WentBack, "/q": WentBack}) || len(p.Captures) != 6 {
+		t.Errorf("meant, with others gone back: held %v, captured %v", whys(p), captured(p))
+	}
+	// All of it is most of it, however little, also right after the group
+	// gave it. With nothing said, nothing is lost.
+	for _, live := range []string{`{}`, `{"env":{}}`} {
 		w = newWorld(t, "", `{"a":1}`, `{"model":"opus"}`)
+		w.live = []byte(`{"x":1}`)
 		w.look()
 		w.live = []byte(live)
-		if p = w.look(); !maps.Equal(whys(p), map[string]Why{"/a": Lost, "/model": Lost}) || len(p.Captures) > 0 {
-			t.Errorf("left with %s: held %v, captured %v", live, whys(p), captured(p))
+		w.take(lost(w), TakeLive)
+		if p := w.look(); len(p.Held)+len(p.Wrote)+len(p.Kept) > 0 {
+			t.Errorf("left with %s, and meant: held %v, wrote %v, kept %v", live, whys(p), p.Wrote, kept(p))
 		}
-		w.take(p, TakeDeclared)
-		w.look()
-		w.holds(back)
-		// To keep a setting of this machine's own is to say so in its layer.
-		w.live = []byte(live)
-		w.take(w.look(), TakeKeep)
-		if p = w.look(); len(p.Held) > 0 || !slices.Equal(kept(p), []string{"/a"}) {
-			t.Errorf("kept as %s: held %v, kept %v", live, whys(p), kept(p))
-		}
+		w.says(Profile, `{}`)
 		w.says(Machine, `{}`)
 	}
 	w = newWorld(t, "", `{}`, "")
@@ -1026,39 +1049,32 @@ func TestAFileThatLostMost(t *testing.T) {
 			// Six the group gives now were never in the file.
 			w.declare(Profile, `{"a":1,"b":2,"m":1,"n":1,"o":1,"p":1,"q":1,"r":1}`)
 		}
-		p = w.look()
-		if got := slices.Contains(slices.Collect(maps.Values(whys(p))), Lost); got != tc.lost {
+		if p = w.look(); p.Lost() != tc.lost {
 			t.Errorf("%s: held %v", name, whys(p))
 		}
 	}
-	// What is the file's own is not forgotten while it may come back whole.
-	w = newWorld(t, "", `{"a":1,"b":2,"language":"es"}`, "")
-	w.live = []byte(`{"a":1,"b":2,"language":"en","permissions":{"allow":["mine","yours"]},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"x --password hunter"}]}]}}`)
+	// What is the file's own counts as what the layers say, and is not
+	// forgotten while it may come back whole.
+	w = newWorld(t, "", `{"a":1}`, "")
+	w.live = []byte(`{"a":1,"permissions":{"allow":["m","n","o"]},"env":{"MY_TOKEN":"t"},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"x --password hunter"}]}]}}`)
 	w.take(w.look(), TakeKeep)
 	w.look()
-	whole := w.live
-	w.live = []byte(`{}`)
-	w.look()
-	w.look() // and a look later
+	whole = w.live
+	w.live = []byte(`{"language":"es"}`)
+	lost(w)
+	w.now = w.now.Add(48 * time.Hour)
+	lost(w) // and a look later
 	w.live = whole
-	if p = w.look(); len(p.Held)+len(p.Captures)+len(p.Wrote) > 0 || len(p.Kept) != 4 {
+	if p = w.look(); len(p.Held)+len(p.Captures)+len(p.Wrote) > 0 || len(p.Kept) != 5 {
 		t.Errorf("back whole: held %v, captured %v, wrote %v, kept %v", whys(p), captured(p), p.Wrote, kept(p))
 	}
-	// It is, once the owner has said what becomes of what was lost, and the
-	// group's goes in the place of what was this file's own.
-	w.live = []byte(`{}`)
-	w.take(w.look(), TakeDeclared)
-	if p = w.look(); len(p.Held)+len(p.Kept) > 0 || len(w.state.Kept) > 0 {
-		t.Errorf("answered: held %v, kept %v", whys(p), kept(p))
-	}
-	w.holds(`{"a":1,"b":2,"language":"es"}`)
 	// What the group took away itself is not lost, whatever became of the
 	// state; nor what waits already, however long.
 	w = newWorld(t, "", profile, "")
 	w.look()
 	w.declare(Profile, `{"a":1}`)
-	p, err := Look(w.input())
-	if err != nil {
+	var err error
+	if p, err = Look(w.input()); err != nil {
 		t.Fatal(err)
 	}
 	w.do(p, all-1)
@@ -1428,9 +1444,540 @@ func TestWhatIsRemembered(t *testing.T) {
 	}
 }
 
+// A file made again is the file the last look left, from whatever copy has
+// each thing of it; what had gone by then stays gone, what waits still does,
+// and what no copy has is said.
+func TestRestore(t *testing.T) {
+	t.Parallel()
+	secret := func(n string) map[string]any {
+		return map[string]any{"hooks": []any{map[string]any{"type": "command", "command": "x --password hunter" + n}}}
+	}
+	w := newWorld(t, "", `{"language":"es","x":1,"z":1,"permissions":{"allow":["a","b","out"]},"autoMode":{"allow":["r"]}}`, `{"model":"opus","fastMode":true}`)
+	w.live = []byte(`{"language":"en","x":1,"z":1,"env":{"MY_TOKEN":"t","E":"ruki-home"},"permissions":{"allow":["mine","a","b","out"]},"autoMode":{"allow":["r"]},"model":"opus","fastMode":true}`)
+	w.app(func(m map[string]any) { m["hooks"] = map[string]any{"Stop": []any{secret("1"), secret("2")}} })
+	w.take(w.look(), TakeKeep)
+	w.look()
+	copies := [][]byte{w.live}
+	// Since then: x changed, b gone, the list emptied, a rule kept out, the
+	// fast mode off, one handler of two deleted; and a token that waits.
+	w.app(func(m map[string]any) {
+		m["x"] = 2
+		rules(m, "permissions", "allow", "mine", "a", "out")
+		rules(m, "autoMode", "allow", []string{}...)
+		delete(m, "fastMode")
+		m["hooks"] = map[string]any{"Stop": []any{secret("2")}}
+	})
+	for range 2 {
+		w.take(w.look(), TakeLive)
+	}
+	w.look()
+	w.app(func(m map[string]any) {
+		rules(m, "permissions", "allow", "mine", "a")
+		m["env"].(map[string]any)["X_API_KEY"] = "k"
+		m["language2"] = "q"
+	})
+	w.look()
+	w.app(func(m map[string]any) { delete(m, "language2") })
+	p := w.look()
+	if !maps.Equal(whys(p), map[string]Why{"/env/X_API_KEY": LooksSecret}) {
+		t.Fatalf("held %v", whys(p))
+	}
+	whole := w.live
+	// The group's d is the next look's.
+	w.declare(Profile, strings.Replace(string(w.layers[Profile].Data), "{", `{"d":4,`, 1))
+	damaged := func() Input {
+		in := w.input()
+		in.Live = []byte("{")
+		return in
+	}
+	made := func(copies ...[]byte) Restored {
+		t.Helper()
+		r, err := Restore(damaged(), copies, false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	same := func(name string, r Restored, missing ...string) {
+		t.Helper()
+		v := *w
+		v.live = r.Live
+		v.holds(string(whole))
+		if !slices.Equal(r.Missing, missing) {
+			t.Errorf("%s: missing %v, want %v", name, r.Missing, missing)
+		}
+		v.keep(r.State)
+		if p := v.look(); !maps.Equal(whys(p), map[string]Why{"/env/X_API_KEY": LooksSecret}) || len(p.Captures) > 0 || !slices.Equal(p.Wrote, []string{"/d"}) || len(p.Kept) != 4 {
+			t.Errorf("%s, a look after: held %v, captured %v, wrote %v, kept %v", name, whys(p), captured(p), p.Wrote, kept(p))
+		}
+	}
+	same("from the file itself", made(whole))
+	same("from a poorer one, and an older", made([]byte(`{}`), []byte(`{"env":{"X_API_KEY":"k"}}`), copies[0]))
+	// The older alone has no token that waits: it is said, and forgotten.
+	r := made(copies[0])
+	if !slices.Equal(r.Missing, []string{"/env/X_API_KEY"}) {
+		t.Errorf("from the older: missing %v", r.Missing)
+	}
+	v := *w
+	v.live = r.Live
+	v.keep(r.State)
+	v.holds(string(without(t, whole, "env", "X_API_KEY")))
+	if p := v.look(); len(p.Held)+len(p.Captures) > 0 || len(p.Kept) != 4 {
+		t.Errorf("a look after it: held %v, captured %v, kept %v", whys(p), captured(p), kept(p))
+	}
+	// With none, only what was applied, when that is meant; the file's own
+	// is said to be missing, each.
+	if _, err := Restore(damaged(), [][]byte{[]byte("{"), nil}, false, false); !errors.Is(err, ErrNoCopy) {
+		t.Errorf("no copy that reads: %v", err)
+	}
+	r, err := Restore(damaged(), [][]byte{[]byte("{")}, true, false)
+	if want := []string{"/env/E", "/env/MY_TOKEN", "/env/X_API_KEY", "/hooks/Stop, a handler", "/language", "/permissions/allow, a rule"}; err != nil || !slices.Equal(r.Missing, want) {
+		t.Errorf("alone: missing %v, %v", r.Missing, err)
+	}
+	v = *w
+	v.live = r.Live
+	v.holds(`{"x":2,"z":1,"permissions":{"allow":["a"]},"autoMode":{"allow":[]},"model":"opus"}`)
+	v.keep(r.State)
+	if p := v.look(); len(p.Held)+len(p.Captures) > 0 || !slices.Equal(p.Wrote, []string{"/d", "/language"}) {
+		t.Errorf("a look after that: held %v, captured %v, wrote %v", whys(p), captured(p), p.Wrote)
+	}
+	// What was changed here and waits, in no copy, is what was applied again.
+	w = newWorld(t, "", `{"language":"es","x":1}`, "")
+	w.look()
+	first := w.live
+	w.app(func(m map[string]any) { m["language"] = "fr" })
+	w.declare(Profile, `{"language":"en","x":1}`)
+	w.look()
+	if r = made(first); !slices.Equal(r.Missing, []string{"/language"}) || !bytes.Equal(r.Live, first) {
+		t.Errorf("a change that waited: missing %v, %s", r.Missing, r.Live)
+	}
+	w.live = r.Live
+	w.keep(r.State)
+	if p := w.look(); len(p.Held) > 0 || !slices.Equal(p.Wrote, []string{"/language"}) {
+		t.Errorf("a look after: held %v, wrote %v", whys(p), p.Wrote)
+	}
+	// Nor is it known whether what a stop left untold was there.
+	w.keep(w.state)
+	w.state.Base["/x"], w.state.Last[nameOf("/x")] = untold, digest("5")
+	if r = made([]byte(`{"language":"en"}`)); !slices.Equal(r.Missing, []string{"/x"}) || string(r.Live) != `{"language":"en"}` {
+		t.Errorf("one a stop left untold: missing %v, %s", r.Missing, r.Live)
+	}
+	// What was its own and is in no copy is not its own any more.
+	w = newWorld(t, "", `{"x":1}`, "")
+	w.live = []byte(`{"x":1,"env":{"MY_TOKEN":"t"}}`)
+	w.take(w.look(), TakeKeep)
+	w.look()
+	if r = made([]byte(`{"x":1}`)); len(w.state.Kept) != 1 || len(r.State.Kept) > 0 || r.State.Last["/env/MY_TOKEN"] != "" {
+		t.Errorf("kept %v, then %v, last %v", w.state.Kept, r.State.Kept, r.State.Last)
+	}
+	// Nor is a handler; and an empty list that waits is in every file.
+	w = newWorld(t, "", `{"x":1,"autoMode":{"allow":["r"]}}`, "")
+	w.look()
+	older := w.live
+	w.policy.EmptyParts = false
+	w.app(func(m map[string]any) {
+		rules(m, "autoMode", "allow", []string{}...)
+		m["hooks"] = map[string]any{"Stop": []any{secret("1")}}
+	})
+	w.take(w.look(), TakeKeep, "/hooks/Stop")
+	if p := w.look(); !maps.Equal(whys(p), map[string]Why{"/autoMode/allow/r": NotYet}) {
+		t.Fatalf("held %v", whys(p))
+	}
+	r = made(older)
+	if !slices.Equal(r.Missing, []string{"/hooks/Stop, a handler"}) || len(w.state.KeptHooks["/hooks/Stop"]) != 1 || len(r.State.KeptHooks["/hooks/Stop"]) > 0 {
+		t.Errorf("missing %v, kept %v", r.Missing, r.State.KeptHooks)
+	}
+	w.live = r.Live
+	w.holds(`{"x":1,"autoMode":{"allow":[]}}`)
+	// What went after one loss was mended is not back with the next.
+	w = newWorld(t, "", `{"a":1,"b":1,"c":1,"d":1,"e":1,"f":1}`, "")
+	w.look()
+	whole = w.live
+	for range 2 {
+		w.live = []byte(`{}`)
+		if p := w.look(); !p.Lost() {
+			t.Fatalf("held %v", whys(p))
+		}
+		if r = made(whole); len(r.Missing) > 0 {
+			t.Errorf("missing %v", r.Missing)
+		}
+		w.live = r.Live
+		w.keep(r.State)
+		w.look()
+		w.app(func(m map[string]any) { delete(m, "f") })
+		w.look()
+	}
+	w.holds(`{"a":1,"b":1,"c":1,"d":1,"e":1}`)
+	// Never looked at, the copy is all there is.
+	w = newWorld(t, "", `{"language":"es"}`, "")
+	if r = made([]byte(`{"q":1}`)); string(r.Live) != `{"q":1}` {
+		t.Errorf("never looked at: %s", r.Live)
+	}
+	// With nothing left out of the file then, a handler of the copy's is gone.
+	w.live = []byte(`{"language":"es"}`)
+	w.look()
+	if r = made([]byte(`{"language":"es","hooks":{"Stop":[{"hooks":[{"type":"command","command":"x --password hunter"}]}]}}`)); strings.Contains(string(r.Live), "hunter") {
+		t.Errorf("a handler taken away: %s", r.Live)
+	}
+}
+
+// without returns file with no member name of the object in.
+func without(t *testing.T, file []byte, in, name string) []byte {
+	t.Helper()
+	m := parsed(t, string(file))
+	delete(m[in].(map[string]any), name)
+	data, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// A capture taken back leaves a credential where it is, as the file's own.
+func TestUndone(t *testing.T) {
+	t.Parallel()
+	const hook = `{"hooks":[{"command":"x --password hunter","type":"command"}]}`
+	w := newWorld(t, "", `{"language":"es","hooks":{"Stop":[{"hooks":[{"command":"a.exe","type":"command"}]}]}}`, "")
+	w.look()
+	w.app(func(m map[string]any) {
+		m["env"] = map[string]any{"MY_TOKEN": "t", "EDITOR": "vi"}
+		m["hooks"].(map[string]any)["Stop"] = append(m["hooks"].(map[string]any)["Stop"].([]any), parsed(t, hook))
+	})
+	w.take(w.look(), TakeLive)
+	p := w.look()
+	if len(p.Captures) != 2 || len(p.Held) > 0 {
+		t.Fatalf("captured %v, held %v", captured(p), whys(p))
+	}
+	before := w.live
+	for _, c := range []struct{ ptr, back string }{
+		{"/env/MY_TOKEN", ""}, {"/env/EDITOR", ""}, {"/hooks/Stop", `[{"hooks":[{"command":"a.exe","type":"command"}]}]`},
+	} {
+		says, _, err := Says(w.layers, home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.keep(w.state.Undone(c.ptr, says[c.ptr], c.back, w.now))
+		if w.layers, err = PutBack(w.layers, Back{Pointer: c.ptr, Value: c.back, Level: Profile}, home, w.policy); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.says(Profile, `{"language":"es","hooks":{"Stop":[{"hooks":[{"command":"a.exe","type":"command"}]}]}}`)
+	p = w.look()
+	if len(p.Held)+len(p.Captures) > 0 || !slices.Equal(p.Wrote, []string{"/env/EDITOR"}) || !slices.Equal(kept(p), []string{"/env/MY_TOKEN", "/hooks/Stop"}) {
+		t.Errorf("held %v, captured %v, wrote %v, kept %v", whys(p), captured(p), p.Wrote, kept(p))
+	}
+	w.holds(string(without(t, before, "env", "EDITOR")))
+}
+
 func filledState(s *State) *State {
 	if s == nil {
 		return &State{}
 	}
 	return s
+}
+
+// A repair makes the file of each stop of a plan, and what it was putting in
+// the layers is in none of the copies; a file that lost most of it keeps what
+// it got since, and one made again by force says what it had.
+func TestRestoreAfterAStop(t *testing.T) {
+	t.Parallel()
+	const hooks = `{"Stop":[{"hooks":[{"command":"a.exe","type":"command"},{"command":"x --password hunter","type":"command"}]},{"matcher":"Bash","hooks":[{"command":"b.exe","type":"command"}]}]}`
+	for parts := 1; parts <= all; parts++ {
+		w := newWorld(t, "", `{"language":"es","x":1}`, "")
+		w.look()
+		first := w.live
+		w.app(func(m map[string]any) {
+			m["language"], m["hooks"], m["env"] = "fr", parsed(t, hooks), map[string]any{"MY_TOKEN": "t"}
+		})
+		w.declare(Profile, `{"language":"es","x":2}`)
+		p, err := Look(w.input())
+		if err != nil || p.Begin == nil || p.Live == nil {
+			t.Fatalf("%v: %+v", err, p)
+		}
+		w.do(p, parts)
+		whole := w.live
+		in := w.input()
+		in.Live = nil
+		r, err := Restore(in, [][]byte{first}, false, false)
+		if err != nil {
+			t.Fatalf("after %d parts: %v", parts, err)
+		}
+		// What waited is in no copy: it is said; what was captured is there.
+		if want := []string{"/env/MY_TOKEN", "/hooks/Stop, a handler"}; !slices.Equal(r.Missing, want) {
+			t.Errorf("after %d parts: missing %v", parts, r.Missing)
+		}
+		v := *w
+		v.live = r.Live
+		x := "1"
+		if parts == all {
+			x = "2"
+		}
+		v.holds(`{"language":"fr","x":` + x + `,"hooks":{"Stop":[{"hooks":[{"command":"a.exe","type":"command"}]},{"matcher":"Bash","hooks":[{"command":"b.exe","type":"command"}]}]}}`)
+		v.keep(r.State)
+		v.look()
+		v.says(Profile, `{"language":"fr","x":2,"hooks":{"Stop":[{"hooks":[{"command":"a.exe","type":"command"}]},{"matcher":"Bash","hooks":[{"command":"b.exe","type":"command"}]}]}}`)
+		// With the file itself as a copy, it is the same to the byte, but for
+		// what a stop left to write.
+		if r, err = Restore(in, [][]byte{first, whole}, false, false); err != nil || len(r.Missing) > 0 || parts != 4 && !bytes.Equal(r.Live, whole) {
+			t.Errorf("after %d parts, from itself: missing %v, %v, %s", parts, r.Missing, err, r.Live)
+		}
+	}
+	// An event the group took away is not missing.
+	e := newWorld(t, "", `{"language":"es","hooks":`+hooks[:len(hooks)-1]+`}}`, "")
+	e.declare(Profile, `{"language":"es","hooks":{"Stop":[{"hooks":[{"command":"a.exe","type":"command"}]}]}}`)
+	e.look()
+	e.declare(Profile, `{"language":"es"}`)
+	e.look()
+	gone := e.input()
+	gone.Live = nil
+	if r, err := Restore(gone, [][]byte{e.live}, false, false); err != nil || len(r.Missing) > 0 || !bytes.Equal(r.Live, e.live) {
+		t.Errorf("without an event: missing %v, %v, %s", r.Missing, err, r.Live)
+	}
+	// A handler that was going into the layers is in no copy yet.
+	e = newWorld(t, "", `{"language":"es"}`, "")
+	e.look()
+	before := e.live
+	e.app(func(m map[string]any) { m["hooks"] = parsed(t, hooks) })
+	e.take(e.look(), TakeLive)
+	p, err := Look(e.input())
+	if err != nil || len(p.Captures) != 1 {
+		t.Fatalf("captured %v, %v", captured(p), err)
+	}
+	e.do(p, 1)
+	gone = e.input()
+	gone.Live = nil
+	e.live = nil
+	if r, err := Restore(gone, [][]byte{before}, false, false); err != nil || len(r.Missing) > 0 || !strings.Contains(string(r.Live), "hunter") || !strings.Contains(string(r.Live), "b.exe") {
+		t.Errorf("a handler on its way: missing %v, %v, %s", r.Missing, err, r.Live)
+	}
+	// Nor is it beside one that stays here, which a copy has.
+	own := func(more ...string) map[string]any {
+		var handlers []any
+		for _, command := range append([]string{"x --password hunter1"}, more...) {
+			handlers = append(handlers, map[string]any{"type": "command", "command": command})
+		}
+		return map[string]any{"Stop": []any{map[string]any{"hooks": handlers}}}
+	}
+	e = newWorld(t, "", `{"language":"es"}`, "")
+	e.live = []byte(`{"language":"es"}`)
+	e.look()
+	e.app(func(m map[string]any) { m["hooks"] = own() })
+	e.take(e.look(), TakeKeep)
+	e.look()
+	before = e.live
+	e.app(func(m map[string]any) { m["hooks"] = own("x --password hunter2") })
+	e.take(e.look(), TakeLive)
+	if p, err = Look(e.input()); err != nil || len(p.Captures) != 1 {
+		t.Fatalf("captured %v, %v", captured(p), err)
+	}
+	e.do(p, 1)
+	gone = e.input()
+	gone.Live = nil
+	if r, err := Restore(gone, [][]byte{before}, false, false); err != nil || len(r.Missing) > 0 || !strings.Contains(string(r.Live), "hunter1") || !strings.Contains(string(r.Live), "hunter2") {
+		t.Errorf("a handler on its way beside another: missing %v, %v, %s", r.Missing, err, r.Live)
+	}
+	// Plugins, and what names a home, are as they were, each from a copy that
+	// has it so; Ruki's own handler too.
+	w := newWorld(t, "", `{"language":"es","x":1}`, "")
+	w.policy.Ours = func(h string) bool { return strings.Contains(h, "ruki.exe") }
+	with := func(x, on, ours string) []byte {
+		return []byte(`{"language":"es","x":` + x + `,"enabledPlugins":{"p@m":` + on + `},"env":{"A":"Z:\\RUKI-HOME\\` + on + `"},"permissions":{"allow":["Bash(RUKI-HOME ` + on + `)"]}` + ours + `}`)
+	}
+	const ours = `,"hooks":{"SessionStart":[{"hooks":[{"command":"ruki.exe","type":"command"}]}]}`
+	w.live = with("1", "true", ours)
+	w.look()
+	old := w.live
+	w.live = with("1", "false", "")
+	w.look()
+	whole := w.live
+	in := w.input()
+	in.Live = []byte("{")
+	r, err := Restore(in, [][]byte{old}, false, false)
+	if want := []string{"/enabledPlugins/p@m", "/env/A", "/permissions/allow, a rule"}; err != nil || !slices.Equal(r.Missing, want) {
+		t.Errorf("from an older copy: missing %v, %v", r.Missing, err)
+	}
+	v := *w
+	v.live = r.Live
+	v.holds(`{"language":"es","x":1}`)
+	if r, err = Restore(in, [][]byte{old, whole}, false, false); err != nil || len(r.Missing) > 0 || !bytes.Equal(r.Live, whole) {
+		t.Errorf("from both: missing %v, %v, %s", r.Missing, err, r.Live)
+	}
+	w.live = old
+	w.look()
+	in = w.input()
+	in.Live = nil
+	if r, err = Restore(in, [][]byte{whole, old}, false, false); err != nil || !bytes.Equal(r.Live, old) {
+		t.Errorf("back to the first: missing %v, %v, %s", r.Missing, err, r.Live)
+	}
+	// One that lost the rest keeps what it got: a value over the one it had,
+	// and what is beside.
+	w = newWorld(t, "", `{"a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"permissions":{"allow":["r"]}}`, "")
+	w.live = []byte(`{"a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"permissions":{"allow":["r"]},"autoMode":{"allow":["r"]},"enabledPlugins":{"p@m":true},"hooks":` + hooks + `}`)
+	w.take(w.look(), TakeKeep)
+	w.look()
+	whole = w.live
+	w.live = []byte(`{"a":9,"permissions":{"allow":["s"]},"autoMode":{"allow":[]},"env":{"MY_TOKEN":"t","B":"Z:\\RUKI-HOME\\b"},"enabledPlugins":{"p@m":false},"hooks":{"Stop":[{"hooks":[{"command":"c.exe","type":"command"},{"command":"a.exe","type":"command"}]}],"PreCompact":[{"hooks":[{"command":"d.exe","type":"command"}]}]}}`)
+	if r, err = Restore(w.input(), [][]byte{whole}, false, true); err != nil || len(r.Missing)+len(r.Dropped) > 0 {
+		t.Errorf("with what it got since: missing %v, dropped %v, %v", r.Missing, r.Dropped, err)
+	}
+	v = *w
+	v.live = r.Live
+	v.holds(`{"a":9,"b":2,"c":3,"d":4,"e":5,"f":6,"permissions":{"allow":["r","s"]},"autoMode":{"allow":["r"]},"enabledPlugins":{"p@m":false},"env":{"MY_TOKEN":"t","B":"Z:\\RUKI-HOME\\b"},
+		"hooks":{"PreCompact":[{"hooks":[{"command":"d.exe","type":"command"}]}],"Stop":[{"hooks":[{"command":"a.exe","type":"command"},{"command":"x --password hunter","type":"command"},{"command":"c.exe","type":"command"}]},{"matcher":"Bash","hooks":[{"command":"b.exe","type":"command"}]}]}}`)
+	r, err = Restore(w.input(), [][]byte{whole}, false, false)
+	if want := []string{"/a", "/enabledPlugins/p@m", "/env/B", "/env/MY_TOKEN", "/hooks/PreCompact, a handler", "/hooks/Stop, a handler", "/permissions/allow, a rule"}; err != nil || !slices.Equal(r.Dropped, want) || !bytes.Equal(r.Live, whole) {
+		t.Errorf("as it was: dropped %v, %v, %s", r.Dropped, err, r.Live)
+	}
+	// The machine that adopted the profile knows what its file held before
+	// any look.
+	w = newWorld(t, "", `{"a":1,"b":2,"c":3,"d":4,"e":5}`, "")
+	adopted := w.layers
+	w.adopted = &adopted
+	w.live = []byte(`{}`)
+	if p := w.look(); !p.Lost() {
+		t.Fatalf("held %v", whys(p))
+	}
+	if r, err = Restore(w.input(), nil, false, true); err != nil || len(r.Missing) > 0 || r.State.Base != nil {
+		t.Errorf("adopted: missing %v, %v", r.Missing, err)
+	}
+	w.live = r.Live
+	w.holds(`{"a":1,"b":2,"c":3,"d":4,"e":5}`)
+	if p := w.look(); !p.Met || len(p.Held)+len(p.Captures)+len(p.Wrote) > 0 {
+		t.Errorf("adopted, and made again: held %v, captured %v, wrote %v", whys(p), captured(p), p.Wrote)
+	}
+}
+
+// A plan that stopped leaves what it had decided, and was answered, to be done
+// as it was: the next look judges again only what changed since.
+func TestWhatAPlanHadDecided(t *testing.T) {
+	t.Parallel()
+	// An answer that was to go into the layers, or into the file.
+	const wide = `{"permissions":{"allow":["Bash(rm:*)"]}}`
+	for parts := 1; parts < all; parts++ {
+		w := newWorld(t, "", `{"x":1}`, "")
+		w.policy.HoldWidening, w.policy.HoldReceived = true, true
+		w.look()
+		w.app(func(m map[string]any) { m["permissions"] = parsed(t, wide)["permissions"] })
+		w.declare(Profile, `{"x":1,"permissions":{"defaultMode":"bypassPermissions"}}`)
+		p := w.look()
+		if want := map[string]Why{"/permissions/allow/Bash(rm:*)": Widening, "/permissions/defaultMode": Arrived}; !maps.Equal(whys(p), want) {
+			t.Fatalf("held %v", whys(p))
+		}
+		w.take(p, TakeLive, "/permissions/allow/Bash(rm:*)")
+		for id, take := range func() map[string]Take {
+			v := *w
+			v.take(p, TakeDeclared, "/permissions/defaultMode")
+			return v.policy.Take
+		}() {
+			w.policy.Take[id] = take
+		}
+		p, err := Look(w.input())
+		if err != nil || len(p.Captures) != 1 || len(p.Wrote) != 1 {
+			t.Fatalf("captured %v, wrote %v, %v", captured(p), p.Wrote, err)
+		}
+		w.do(p, parts)
+		if p = w.look(); len(p.Held) > 0 {
+			t.Errorf("after %d parts: held %v", parts, whys(p))
+		}
+		w.says(Profile, `{"x":1,"permissions":{"allow":["Bash(rm:*)"],"defaultMode":"bypassPermissions"}}`)
+		w.holds(`{"x":1,"permissions":{"allow":["Bash(rm:*)"],"defaultMode":"bypassPermissions"}}`)
+	}
+	// What the group says since is another change of its own: it is asked.
+	w := newWorld(t, "", `{"x":1}`, "")
+	w.policy.HoldReceived = true
+	w.look()
+	w.declare(Profile, `{"x":1,"permissions":{"defaultMode":"plan"}}`)
+	p, err := Look(w.input())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.do(p, 3)
+	w.declare(Profile, `{"x":1,"permissions":{"defaultMode":"bypassPermissions"}}`)
+	if p = w.look(); len(p.Wrote) > 0 || !maps.Equal(whys(p), map[string]Why{"/permissions/defaultMode": Arrived}) {
+		t.Errorf("the group went on: wrote %v, held %v", p.Wrote, whys(p))
+	}
+	// One to write again after an old copy undid it: done, the owner's next
+	// change to the same is theirs; changed before it is done, so is that.
+	for _, now := range []string{"es", "fr", "es, from the first"} {
+		w = newWorld(t, "", `{"language":"es"}`, "")
+		w.look()
+		w.declare(Profile, `{"language":"en"}`)
+		w.look()
+		w.app(func(m map[string]any) { m["language"], m["x"] = "es", 1 })
+		if p, err = Look(w.input()); err != nil || !slices.Equal(p.Wrote, []string{"/language"}) || len(p.Captures) != 1 {
+			t.Fatalf("wrote %v, captured %v, %v", p.Wrote, captured(p), err)
+		}
+		parts := 3
+		if now == "es, from the first" {
+			now, parts = "es", 1
+		}
+		w.do(p, parts)
+		if now == "es" {
+			if p = w.look(); !slices.Equal(p.Wrote, []string{"/language"}) {
+				t.Errorf("not written again: held %v, captured %v", whys(p), captured(p))
+			}
+		}
+		w.app(func(m map[string]any) { m["language"] = now })
+		if p = w.look(); len(p.Held)+len(p.Wrote) > 0 || !slices.Equal(captured(p), []string{"profile /language"}) {
+			t.Errorf("then %s: held %v, wrote %v, captured %v", now, whys(p), p.Wrote, captured(p))
+		}
+	}
+	// Before the layers are written nothing of it has arrived, and the file
+	// is as it was read: with a handler that is to go to them still its own.
+	w = newWorld(t, "", `{"x":1,"y":1}`, "")
+	w.look()
+	w.declare(Profile, `{"x":2,"y":1}`)
+	w.look()
+	came := maps.Clone(w.state.Came)
+	w.app(func(m map[string]any) {
+		m["x"] = 3
+		m["hooks"] = parsed(t, `{"h":{"Stop":[{"hooks":[{"type":"command","command":"x --password hunter"}]}]}}`)["h"]
+	})
+	w.take(w.look(), TakeLive, "/hooks/Stop")
+	w.declare(Profile, `{"x":3,"y":2}`)
+	w.app(func(m map[string]any) { m["x"] = 4 })
+	if p, err = Look(w.input()); err != nil || len(p.Captures) != 2 || !slices.Equal(p.Wrote, []string{"/y"}) {
+		t.Fatalf("captured %v, wrote %v, %v", captured(p), p.Wrote, err)
+	}
+	if _, ok := p.Begin.Came["/y"]; ok || len(p.Middle.Came) != 1 || len(came) != 1 {
+		t.Errorf("arrived %v, then %v, then %v", came, p.Begin.Came, p.Middle.Came)
+	}
+	if len(p.Begin.Left["/hooks/Stop"]) != 1 || p.Begin.Last["/hooks/Stop"] != "" || len(p.Middle.Left) > 0 || p.Middle.Last["/hooks/Stop"] == "" {
+		t.Errorf("the handler: left out %v and %v, last %v and %v", p.Begin.Left, p.Middle.Left, p.Begin.Last, p.Middle.Last)
+	}
+	// A capture of what the group had just changed: it arrived, until done.
+	w = newWorld(t, "", `{"x":1}`, "")
+	w.look()
+	w.declare(Profile, `{"x":2}`)
+	w.look()
+	w.app(func(m map[string]any) { m["x"] = 3 })
+	if p, err = Look(w.input()); err != nil || len(p.Begin.Came) != 1 || len(p.Middle.Came) > 0 {
+		t.Errorf("captured: arrived %v, then %v, %v", p.Begin.Came, p.Middle.Came, err)
+	}
+}
+
+// An event is made again with its handlers where they were, and as a look
+// last wrote it.
+func TestRestoreAnEvent(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, "", `{"x":1,"hooks":{"Stop":[{"hooks":[{"command":"a.exe","type":"command"}]}]}}`, "")
+	w.live = []byte(`{"x":1,"hooks":{"Stop":[{"hooks":[{"command":"x --password hunter","type":"command"},{"command":"a.exe","type":"command"}]}]}}`)
+	w.take(w.look(), TakeKeep)
+	w.look()
+	in := w.input()
+	in.Live = nil
+	first := w.live
+	if r, err := Restore(in, [][]byte{[]byte(`{"x":1}`), first}, false, false); err != nil || !strings.Contains(string(r.Live), `hunter","type":"command"},{"command":"a.exe"`) && !strings.Contains(strings.Join(strings.Fields(string(r.Live)), ""), `hunter","type":"command"},{"command":"a.exe"`) {
+		t.Errorf("in another order: %v, %s", err, r.Live)
+	}
+	w.declare(Profile, `{"x":1,"hooks":{"Stop":[{"hooks":[{"command":"a.exe","type":"command"},{"command":"b.exe","type":"command"}]}]}}`)
+	if p := w.look(); !slices.Equal(p.Wrote, []string{"/hooks/Stop"}) {
+		t.Fatalf("wrote %v, held %v", p.Wrote, whys(p))
+	}
+	in = w.input()
+	in.Live = nil
+	r, err := Restore(in, [][]byte{first}, false, false)
+	if err != nil || len(r.Missing) > 0 || !strings.Contains(string(r.Live), "b.exe") || !strings.Contains(string(r.Live), "hunter") {
+		t.Errorf("as it was before the last look wrote it: missing %v, %v, %s", r.Missing, err, r.Live)
+	}
 }

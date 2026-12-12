@@ -3,6 +3,7 @@ package render
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"maps"
 	"path"
 	"regexp"
@@ -57,6 +58,7 @@ func (k *look) placeParts(parts [][]Capture) {
 				k.untake(c.Pointer, whyNot(err))
 			} else {
 				k.hold(c.Pointer, whyNot(err))
+				k.unplaced = append(k.unplaced, c)
 			}
 		}
 	}
@@ -83,7 +85,7 @@ func (k *look) taken(captures []Capture) {
 			k.next.returned(name, k.now)
 		}
 		if i := slices.IndexFunc(k.placed, func(p Capture) bool { return p.Pointer == c.Pointer }); i >= 0 {
-			k.placed[i].Level, k.placed[i].New = c.Level, c.New
+			k.placed[i].Level, k.placed[i].New, k.placed[i].Both = c.Level, c.New, c.Both
 			continue
 		}
 		k.placed = append(k.placed, c)
@@ -149,6 +151,61 @@ func (k *look) edited(captures []Capture) (Sources, Desired, error) {
 	return src, cur, nil
 }
 
+// Says are what the layers say together, as a look on the machine whose home
+// is home compares it, and the settings they hold in conflict.
+func Says(layers Sources, home Home) (Values, map[string]bool, error) {
+	d, err := Combine(layers)
+	if err != nil {
+		return nil, nil, err
+	}
+	v, _ := compared(d.values(), home)
+	return v, d.Undecided, nil
+}
+
+// Empty tells whether pointer is a rule of one of autoMode's lists that v has
+// with no rule: what it says is lost when the rule goes again, unless it is
+// put back (Back.List).
+func Empty(v Values, pointer string) bool {
+	list := listKey(pointer)
+	return list != "" && list != pointer && v[list] == emptyList
+}
+
+// Back is a value to put back in the layers, where it was.
+type Back struct {
+	Pointer, Value string // "" for none
+	Level          Level
+	// List is set for a rule that was the first of one of autoMode's lists:
+	// the list was there before it, with none.
+	List bool
+}
+
+// PutBack returns the layers saying b: what takes a capture back. An error
+// says why they cannot (NoWay, Refused, NotYet), or matches ErrUndecided.
+func PutBack(layers Sources, b Back, home Home, policy Policy) (Sources, error) {
+	d, err := Combine(layers)
+	if err != nil {
+		return Sources{}, err
+	}
+	pointer := b.Pointer
+	says, _ := compared(d.values(), home)
+	c := []Capture{{Pointer: pointer, Old: says[pointer], New: b.Value}}
+	if b.Value == "" {
+		delete(says, pointer)
+	} else {
+		says[pointer] = b.Value
+	}
+	if list := listKey(pointer); b.List && b.Value == "" && !says.rule(list) {
+		says[list] = emptyList
+	}
+	k := &look{in: Input{Layers: layers, Home: home, Policy: policy}, src: layers, live: live{values: says}, level: &b.Level}
+	k.setLayers(d)
+	out, _, err := k.edited(c)
+	if err != nil {
+		return Sources{}, fmt.Errorf("render: %s %s", Name(pointer), whyNot(err))
+	}
+	return out, nil
+}
+
 // editors edit the layers, each read and written once.
 type editors struct {
 	src  Sources
@@ -188,6 +245,9 @@ func (e *editors) done() (Sources, error) {
 // shared layer, which a capture never writes: the profile's says otherwise
 // above it (D14e-3).
 func (k *look) levelOf(ptr string) Level {
+	if k.level != nil {
+		return *k.level
+	}
 	l := k.cur.layers[Machine]
 	if _, ok := l.Units[ptr]; ok || machineKey(ptr) || l.Undecided[ptr] || l.RemovedUnits[ptr] {
 		return Machine
@@ -211,6 +271,14 @@ func (k *look) edit(e *editors, c *Capture) error {
 			return at.DeclareSet(ptr)
 		}
 		return k.dropEmpty(e, ptr)
+	}
+	if below := k.cur.below(c.Level, ptr); c.New != "" && below != "" && !isHooks(ptr) && same(below, c.New) {
+		// What the layers below give already is theirs to change.
+		if err := at.Set(ptr, nil); err != nil {
+			return err
+		}
+		at.DropRemoval(ptr)
+		return nil
 	}
 	var value []byte
 	if c.New != "" {
@@ -248,12 +316,14 @@ func (k *look) dropEmpty(e *editors, set string) error {
 // editRule writes a rule added or taken away.
 func (k *look) editRule(e *editors, c *Capture, set, element string) error {
 	if c.New == "" {
+		in := map[Level]bool{}
 		// The layers may write it otherwise than this machine does: with its
 		// home as another machine, whose home it is not, has it.
 		for _, ptr := range append([]string{c.Pointer}, k.spelled[c.Pointer]...) {
 			_, as, _ := listOf(ptr)
 			for _, l := range k.cur.Sets[set][as] {
 				c.Level = max(l, Profile)
+				in[c.Level] = true
 				at, err := e.at(c.Level)
 				if err != nil {
 					return err
@@ -267,6 +337,9 @@ func (k *look) editRule(e *editors, c *Capture, set, element string) error {
 					return err
 				}
 			}
+		}
+		if c.Both = len(in) > 1; c.Both {
+			c.Level = Profile
 		}
 		if !emptyLists[set] || k.emptyHere(set) {
 			return nil
@@ -288,7 +361,10 @@ func (k *look) editRule(e *editors, c *Capture, set, element string) error {
 	if slices.Contains(k.cur.layers[Shared].Sets[set], element) {
 		return nil // the shared layer gives it, and nothing above takes it away now
 	}
-	at, err := e.at(Profile)
+	if k.level != nil {
+		c.Level = max(*k.level, Profile)
+	}
+	at, err := e.at(c.Level)
 	if err != nil {
 		return err
 	}
@@ -320,6 +396,21 @@ func (k *look) emptyHere(list string) bool {
 	return (k.live.values[list] == emptyList || k.live.apart.rule(list)) && !k.after(slices.Collect(maps.Keys(k.write))).rule(list)
 }
 
+// below is the value the layers below level give the setting at ptr, "" for
+// none or one in conflict.
+func (d Desired) below(level Level, ptr string) string {
+	given := ""
+	for _, l := range d.layers[:level] {
+		if l.RemovedUnits[ptr] || l.Undecided[ptr] {
+			given = ""
+		}
+		if v, ok := l.Units[ptr]; ok {
+			given = v
+		}
+	}
+	return given
+}
+
 // gives tells whether a layer below level gives the setting at ptr, or holds
 // it in conflict, and none between takes it away.
 func (d Desired) gives(below Level, ptr string) bool {
@@ -338,16 +429,47 @@ func (d Desired) gives(below Level, ptr string) bool {
 // fit holds what would be written and this machine's file cannot hold as it
 // is declared: the others go without it.
 func (k *look) fit() {
+	k.unputAll(k.in.Policy.Unfit)
+	bad := map[string]Why{}
 	for _, ptr := range k.unfit(slices.Sorted(maps.Keys(k.write))) {
-		k.settle(ptr, k.write[ptr])
-		delete(k.write, ptr)
-		delete(k.next.Came, nameOf(ptr))
-		delete(k.arrived, nameOf(ptr))
-		if _, ok := k.answered[ptr]; ok {
-			k.untake(ptr, NotHere)
-		} else {
-			k.hold(ptr, NotHere)
+		bad[ptr] = NotHere
+	}
+	k.unputAll(bad)
+}
+
+// unputAll holds what would be written at the pointers of bad. One of
+// autoMode's lists is left with no rule only once its last one goes: when
+// that waits, the list does with it, unsaid.
+func (k *look) unputAll(bad map[string]Why) {
+	for _, ptr := range slices.Sorted(maps.Keys(bad)) {
+		if _, ok := k.write[ptr]; ok && !emptyLists[ptr] {
+			k.unput(ptr, bad[ptr])
 		}
+	}
+	for _, list := range slices.Sorted(maps.Keys(emptyLists)) {
+		base, ok := k.write[list]
+		switch why, is := bad[list]; {
+		case !ok:
+		case k.ruled(k.after(slices.Collect(maps.Keys(k.write))), list):
+			k.settle(list, base)
+			delete(k.write, list)
+		case is:
+			k.unput(list, why)
+		}
+	}
+}
+
+// unput leaves what was to be written at ptr waiting, as it was.
+func (k *look) unput(ptr string, why Why) {
+	name := nameOf(ptr)
+	k.settle(ptr, k.write[ptr])
+	delete(k.write, ptr)
+	delete(k.arrived, name)
+	k.next.arrivedAs(name, k.begin) // as it was: nothing arrived
+	if _, ok := k.answered[ptr]; ok {
+		k.untake(ptr, why)
+	} else {
+		k.hold(ptr, why)
 	}
 }
 
