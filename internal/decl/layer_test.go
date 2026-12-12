@@ -318,3 +318,33 @@ func TestAMachinesApplySettings(t *testing.T) {
 		t.Errorf("a loop that is no list: %v", err)
 	}
 }
+
+// Several edits made at once are the same as one after another.
+func TestAnEditorMakesEveryEdit(t *testing.T) {
+	t.Parallel()
+	const in = `{"$ruki":{"conflicts":{"/env/A":{"generation":4,"values":[{"value":"1"},{"value":"2"}]}},"removed":["/x"]},"autoMode":{"deny":1},"model":"a","permissions":{"allow":["a","b"]}}`
+	e, err := Open(layer, []byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, err := range []error{e.Set("/model", nil), e.Set("/env/A", json.RawMessage(`"3"`)), e.AddElement("/permissions/allow", "c"), e.RemoveElement("/permissions/allow", "a"),
+		e.AddElement("/permissions/deny", "d"), e.DropSet("/permissions/deny"), e.DeclareSet("/autoMode/allow"), e.AddRemoval("/language")} {
+		if err != nil {
+			t.Error(err)
+		}
+	}
+	e.DropRemoval("/x")
+	for name, err := range map[string]error{"a set of nothing": e.AddElement("/model", "x"), "a removal of nothing": e.AddRemoval("/permissions"), "a unit of nothing": e.Set("/permissions", nil)} {
+		if err == nil {
+			t.Error(name)
+		}
+	}
+	got, err := e.Bytes()
+	const want = `{"$ruki":{"generations":{"/env/A":5},"removed":["/language"]},"autoMode":{"allow":[],"deny":1},"env":{"A":"3"},"permissions":{"allow":["b","c"]}}`
+	if err != nil || compact(t, got) != want || !IsNormal(layer, got) {
+		t.Errorf("%s, %v\nwant %s", got, err, want)
+	}
+	if _, err := Open(layer, []byte(`{`)); !errors.Is(err, ErrShape) {
+		t.Errorf("what is no declaration was opened: %v", err)
+	}
+}

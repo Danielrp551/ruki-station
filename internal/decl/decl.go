@@ -966,7 +966,10 @@ func Resolve(p string, data []byte, ptr, take string) ([]byte, error) {
 	if !found {
 		return nil, ErrNoSuchValue
 	}
-	return f.settle(ptr, chosen)
+	if err := f.settle(ptr, chosen); err != nil {
+		return nil, err
+	}
+	return f.encode()
 }
 
 // Set writes value (nil for no value) as the unit at ptr of the declaration
@@ -974,40 +977,41 @@ func Resolve(p string, data []byte, ptr, take string) ([]byte, error) {
 // conflict (a capture of a value of the person's own, design 25 R3); an edit,
 // at its generation, when it is agreed.
 func Set(p string, data []byte, ptr string, value json.RawMessage) ([]byte, error) {
-	f, err := parse(p, data, false)
-	if err != nil {
-		return nil, err
-	}
+	return edit(p, data, func(e *Editor) error { return e.Set(ptr, value) })
+}
+
+func (f *file) set(p, ptr string, value json.RawMessage) error {
 	if !unitPointer(p, ptr) {
-		return nil, fmt.Errorf("decl: %s names no unit of %s", ptr, p)
+		return fmt.Errorf("decl: %s names no unit of %s", ptr, p)
 	}
 	v := absent
 	if value != nil {
+		var err error
 		if v, err = f.kind.canonical(ptr, value); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	if !f.units[ptr].conflict {
-		u := f.units[ptr]
-		u.value = v
-		if u.none() {
-			delete(f.units, ptr)
-		} else {
-			f.units[ptr] = u
-		}
-		return f.encode()
+	u := f.units[ptr]
+	if u.conflict {
+		return f.settle(ptr, v)
 	}
-	return f.settle(ptr, v)
+	u.value = v
+	if u.none() {
+		delete(f.units, ptr)
+	} else {
+		f.units[ptr] = u
+	}
+	return nil
 }
 
 // settle makes the conflicted unit at ptr agreed on v at the next generation.
-func (f *file) settle(ptr, v string) ([]byte, error) {
+func (f *file) settle(ptr, v string) error {
 	u := f.units[ptr]
 	if u.gen == math.MaxInt64 {
-		return nil, fmt.Errorf("decl: %s: its generation is at its end", ptr)
+		return fmt.Errorf("decl: %s: its generation is at its end", ptr)
 	}
 	f.units[ptr] = unit{value: v, gen: u.gen + 1}
-	return f.encode()
+	return nil
 }
 
 // Generation is a unit's generation, for tests and status.
