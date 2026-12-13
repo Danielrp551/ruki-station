@@ -8,6 +8,24 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- `config apply` brings a profile's plugins and marketplaces together too, as
+  the rest of its settings, beside Claude Code's own records of what was
+  installed: one installed in a profile is every Claude profile's, on every
+  machine; one turned off or uninstalled is so in that profile alone. One that
+  a session's old copy of the file brings back, or takes away, is put as it
+  was or waits for a word, and is never published. A marketplace that comes
+  from another place than before waits too. Claude Code does the installing,
+  as a session starts: Ruki Station declares.
+- `ruki-station config plugins` says how each plugin stands in this machine's
+  Claude profiles: on or off, its version in each, what differs, what waits.
+  `--share` says once, for every profile, what each has alike; `--trust
+  <marketplace>` lets Claude Code bring its plugins up to date by itself, in
+  every profile, and with `--off` no more; `--update <plugin>@<marketplace>`
+  brings one to what its author has now, in every profile here that has it;
+  `--remove` takes one out of all.
+- The notices say, once, what plugins came to a profile and which were
+  uninstalled in one; those at more than one version; and those that no
+  session has installed for a day.
 - `ruki-station notices` says what waits for you on this machine, in a line or
   a few, each with the command that looks at it: a preview of the config group
   to approve, settings in conflict between the machines, changes that wait for

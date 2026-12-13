@@ -288,6 +288,7 @@ type appliedJSON struct {
 	Apart     []string    `json:"notCompared,omitempty"`
 	Unseen    []string    `json:"notShownToClaudeCode,omitempty"`
 	Unchecked string      `json:"unchecked,omitempty"`
+	NoRecords string      `json:"pluginsNotRead,omitempty"`
 	Problems  int         `json:"claudeCodeRefuses,omitempty"`
 	Copy      string      `json:"copy,omitempty"`
 	Notices   string      `json:"noticesEntry,omitempty"`
@@ -301,11 +302,11 @@ func applied(r apply.Run, res apply.Result, preview bool) appliedJSON {
 	if preview {
 		wrote = res.Plan.Wrote
 		for _, c := range res.Plan.Captures {
-			out.Publishes = append(out.Publishes, published{Of: core.Name(c.Pointer), Where: where(c.Level == core.Machine), Gone: c.New == ""})
+			out.Publishes = append(out.Publishes, published{Of: core.Name(c.Pointer), Where: where(c.Level), Gone: c.New == ""})
 		}
 	}
 	for _, c := range res.Captured {
-		out.Publishes = append(out.Publishes, published{Capture: c.ID, Of: c.Name(), Where: where(strings.HasPrefix(c.Layer, "machines/")), Gone: c.New == ""})
+		out.Publishes = append(out.Publishes, published{Capture: c.ID, Of: c.Name(), Where: where(levelOf(c.Layer)), Gone: c.New == ""})
 	}
 	for _, ptr := range wrote {
 		out.Writes = append(out.Writes, written{Of: core.Name(ptr), Gone: res.Plan.State.Base[ptr] == ""})
@@ -318,6 +319,9 @@ func applied(r apply.Run, res apply.Result, preview bool) appliedJSON {
 	}
 	if res.Unchecked != nil {
 		out.Unchecked = res.Unchecked.Error()
+	}
+	if res.NoRecords != nil {
+		out.NoRecords = unreadSaid(res.NoRecords)
 	}
 	return out
 }
@@ -346,9 +350,24 @@ func saidEntry(d apply.EntryDone, preview bool) string {
 	return ""
 }
 
-func where(machine bool) string {
-	if machine {
+// levelOf is the layer a file of the config root is.
+func levelOf(rel string) core.Level {
+	switch {
+	case strings.HasPrefix(rel, "machines/"):
+		return core.Machine
+	case strings.HasPrefix(rel, "shared/"):
+		return core.Shared
+	}
+	return core.Profile
+}
+
+func where(l core.Level) string {
+	switch l {
+	case core.Machine:
 		return "this machine's layer"
+	case core.Shared:
+		return "every profile, on every machine"
+	case core.Profile:
 	}
 	return "every machine"
 }
@@ -423,6 +442,9 @@ func sayApplied(w io.Writer, r apply.Run, res apply.Result, preview bool, again 
 	}
 	if v.Unchecked != "" {
 		fmt.Fprintf(w, "\nClaude Code could not check the file, so nothing is written into it: %s.\n", v.Unchecked)
+	}
+	if v.NoRecords != "" {
+		fmt.Fprintf(w, "\nIts plugins and marketplaces were not looked at: %s\n", v.NoRecords)
 	}
 	if v.Problems > 0 {
 		fmt.Fprintln(w, "\nClaude Code would refuse some of it, which waits: an update of it is asked again.")
@@ -543,7 +565,7 @@ func applyLog(r apply.Run, asJSON bool, stdout, stderr io.Writer) int {
 	}
 	out := []logged{}
 	for _, c := range slices.Backward(all) {
-		out = append(out, logged{Capture: c.ID, At: c.At, Of: c.Name(), Where: where(strings.HasPrefix(c.Layer, "machines/")), Gone: c.New == ""})
+		out = append(out, logged{Capture: c.ID, At: c.At, Of: c.Name(), Where: where(levelOf(c.Layer)), Gone: c.New == ""})
 	}
 	if asJSON {
 		return sayJSON(stdout, stderr, out)

@@ -29,6 +29,7 @@ type world struct {
 	home    Home
 	live    []byte
 	state   State
+	plugins *Plugins // nil: no records are given
 	policy  Policy
 	now     time.Time
 }
@@ -56,7 +57,7 @@ func (w *world) declare(l Level, text string) {
 }
 
 func (w *world) input() Input {
-	return Input{Layers: w.layers, Live: w.live, Home: w.home, State: w.state, Adopted: w.adopted, Now: w.now, Policy: w.policy}
+	return Input{Layers: w.layers, Live: w.live, Home: w.home, State: w.state, Adopted: w.adopted, Plugins: w.plugins, Now: w.now, Policy: w.policy}
 }
 
 // look looks, does what the plan says, and looks again: a plan done leaves

@@ -143,7 +143,7 @@ func (b *box) values(file []byte) Values {
 	if file == nil {
 		return Values{}
 	}
-	v, _, _, err := readLive(file, b.home)
+	v, _, _, err := readLive(file, b.home, false)
 	if err != nil {
 		return Values{}
 	}
@@ -1082,7 +1082,7 @@ func modelRun(t *testing.T, seed uint64, counts map[string]int) {
 			t.Fatal(err)
 		}
 		declared, _ := compared(d.values(), b.home)
-		l, err := readFile(b.live, b.home, b.policy.Ours, b.state.Base, declared)
+		l, err := readFile(b.live, b.home, b.policy.Ours, false, b.state.Base, declared)
 		if err != nil {
 			t.Fatal(err)
 		}

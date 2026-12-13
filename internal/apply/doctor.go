@@ -12,12 +12,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/Danielrp551/ruki-station/internal/atomicfile"
+	"github.com/Danielrp551/ruki-station/internal/claudestate"
 	"github.com/Danielrp551/ruki-station/internal/decl"
 	"github.com/Danielrp551/ruki-station/internal/render"
 )
@@ -327,7 +327,7 @@ func (c Claude) run(ctx context.Context, settings []byte) ([]string, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, c.Exe, "doctor") //nolint:gosec // G204: Claude Code's own program, by its absolute path
 	cmd.Dir = work
-	cmd.Env = append(cleared(os.Environ()), append([]string{"CLAUDE_CONFIG_DIR=" + config}, c.Env...)...)
+	cmd.Env = append(claudestate.Cleared(os.Environ()), append([]string{"CLAUDE_CONFIG_DIR=" + config}, c.Env...)...)
 	cmd.WaitDelay = 2 * time.Second
 	var said bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &said, &said
@@ -353,15 +353,6 @@ func (c Claude) run(ctx context.Context, settings []byte) ([]string, error) {
 		}
 	}
 	return lines, nil
-}
-
-// cleared is the environment without what would point Claude Code at a
-// profile, or at a session it would take itself to run in.
-func cleared(env []string) []string {
-	return slices.DeleteFunc(slices.Clone(env), func(v string) bool {
-		name, _, _ := strings.Cut(strings.ToUpper(v), "=")
-		return strings.HasPrefix(name, "CLAUDE") || strings.HasPrefix(name, "ANTHROPIC")
-	})
 }
 
 // blamed are those of wrote that problems are about, by the dotted name a

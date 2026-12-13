@@ -31,16 +31,19 @@ type Told struct {
 	notices.Waiting
 	// Off is set when the notices of the session's profile are off.
 	Off bool
-	// remember is what makes what is said once said.
-	remember func() error
+	// remember are what makes what is said once said.
+	remember []func() error
 }
 
 // Remember makes what widened, said once, said: for who has told it.
 func (t Told) Remember() error {
-	if t.remember == nil {
-		return nil
+	var errs []error
+	for _, remember := range t.remember {
+		if remember != nil {
+			errs = append(errs, remember())
+		}
 	}
-	return t.remember()
+	return errors.Join(errs...)
 }
 
 // WhatWaits reads what waits for the owner on this machine, for the session of
@@ -62,7 +65,16 @@ func (s Station) WhatWaits(ctx context.Context, dir string, now time.Time) Told 
 				if add != nil {
 					add(w)
 				}
-				told.remember = remember
+				told.remember = append(told.remember, remember)
+			}, err
+		}},
+		{"the plugins", func() (func(*notices.Waiting), error) {
+			add, remember, err := s.pluginsWait(dir, now)
+			return func(w *notices.Waiting) {
+				if add != nil {
+					add(w)
+				}
+				told.remember = append(told.remember, remember)
 			}, err
 		}},
 	})
@@ -208,8 +220,11 @@ func (s Station) profilesWait(dir string) (func(*notices.Waiting), error) {
 		default:
 			p.Held = map[string]int{}
 			for _, h := range st.Plan.Held {
-				p.Held[heldAs(h)]++
+				if h.Why != render.NoFolder { // nobody's word brings a folder here
+					p.Held[heldAs(h)]++
+				}
 			}
+			p.NoRecords = st.NoRecords != nil
 		}
 		out = append(out, p)
 	}
@@ -222,8 +237,10 @@ func heldAs(h render.Held) string {
 	switch h.Why {
 	case render.LooksSecret:
 		return "that may be a secret"
-	case render.WentBack, render.Beside, render.ManyGone:
+	case render.WentBack, render.Beside, render.ManyGone, render.ManyOff, render.OnAgain, render.GoneAgain:
 		return "that an old copy may have undone"
+	case render.TakenOut:
+		return "that the group took out before"
 	case render.BothChanged, render.WasHere, render.WasOut:
 		return "that the group has otherwise"
 	case render.InConflict:
@@ -232,6 +249,8 @@ func heldAs(h render.Held) string {
 		return "that widens what it may do"
 	case render.NotHere, render.Unchecked:
 		return "that Claude Code does not take"
+	case render.NewSource, render.NoMarket:
+		return "about where a plugin comes from"
 	}
 	return "for another reason"
 }
@@ -388,6 +407,9 @@ func (s Station) widened() (add func(*notices.Waiting), remember func() error, e
 		before, known := was[id]
 		kinds, is := map[string]int{}, wideSaid{Wide: []string{}, Guards: []string{}}
 		for _, v := range wide {
+			if v.Kind == "plugins" || v.Kind == "marketplaces" {
+				continue // said by name (pluginsWait)
+			}
 			sum := sha256.Sum256([]byte(v.Pointer + "\x00" + v.Value))
 			name := hex.EncodeToString(sum[:8])
 			switch {

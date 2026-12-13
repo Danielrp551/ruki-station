@@ -25,7 +25,7 @@ func SidesOf(in Input, h Held) (Sides, error) {
 		return Sides{}, err
 	}
 	says, _ := compared(d.values(), in.Home)
-	file, err := readFile(in.Live, in.Home, in.Policy.Ours, says)
+	file, err := readFile(in.Live, in.Home, in.Policy.Ours, true, says)
 	if err != nil {
 		return Sides{}, err
 	}
@@ -68,7 +68,7 @@ func LooksSecretAt(pointer, value string) bool {
 // Holds counts how many of the settings and rules of says a settings file has,
 // whatever it says of each. An error matches ErrDamaged or ErrUnreadable.
 func Holds(raw []byte, home Home, says Values) (int, error) {
-	l, err := readFile(raw, home, nil, says)
+	l, err := readFile(raw, home, nil, true, says)
 	if err != nil {
 		return 0, err
 	}

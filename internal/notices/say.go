@@ -37,6 +37,14 @@ type Waiting struct {
 	// Widened are the profiles for which the group published, since it was
 	// last said, what widens what they may do.
 	Widened []Widened
+	// Came and Went are the plugins that came to profiles applied here since it
+	// was last said, and those uninstalled in some of them alone; Last those
+	// uninstalled in the one that still had them. Differ are those that this
+	// machine's profiles have at more than one version, and that do not update
+	// themselves; Absent those on in the session's profile and not installed
+	// for longer than they should.
+	Came, Went, Last []Plugins
+	Differ, Absent   []string
 	// WidenedUnknown is set when what was last said of it does not read: what
 	// is new cannot be told.
 	WidenedUnknown bool
@@ -56,7 +64,14 @@ type Profile struct {
 	// that does not read, and Broken one that cannot be applied for another
 	// reason.
 	Lost, Damaged, Broken bool
+	// NoRecords is set when Claude Code's records of its plugins do not read:
+	// they are left as they are.
+	NoRecords bool
 }
+
+// Plugins are some plugins, by id, and the profiles something is said of them
+// in.
+type Plugins struct{ IDs, Profiles []string }
 
 // Group is a group of files that does not synchronize, for how long, and
 // why, when that is known (remote.Cause).
@@ -88,7 +103,59 @@ const (
 var (
 	plain = regexp.MustCompile(`^[A-Za-z0-9._@:/-]{1,40}$`)
 	id    = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,39}$`)
+	// plugin is a plugin's, which its author and its marketplace's chose.
+	plugin = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}@[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$`)
 )
+
+// plugins says the first of ids, those that may be said by name.
+func plugins(ids []string) string {
+	var out []string
+	other := 0
+	for _, p := range ids {
+		if len(out) == 4 || !plugin.MatchString(p) {
+			other++
+			continue
+		}
+		out = append(out, p)
+	}
+	switch {
+	case len(out) == 0:
+		return "whose names are not plain"
+	case other > 0:
+		out = append(out, fmt.Sprintf("and %d more", other))
+	}
+	return strings.Join(out, ", ")
+}
+
+func pluginCount(n int) string {
+	if n == 1 {
+		return "a plugin"
+	}
+	return fmt.Sprintf("%d plugins", n)
+}
+
+// wasOrWere is a count of plugins that something was done to.
+func wasOrWere(n int) string {
+	if n == 1 {
+		return pluginCount(n) + " was"
+	}
+	return pluginCount(n) + " were"
+}
+
+// those says profiles by their ids.
+func those(profiles []string) string {
+	if len(profiles) == 1 {
+		return the(profiles[0])
+	}
+	var out []string
+	for _, p := range profiles {
+		if !id.MatchString(p) {
+			return fmt.Sprintf("%d profiles", len(profiles))
+		}
+		out = append(out, p)
+	}
+	return "the profiles " + strings.Join(out, ", ")
+}
 
 // setting is a setting's name, an entry's after the one it is in, when each
 // may be said.
@@ -150,6 +217,15 @@ func Lines(w Waiting) (lines []Line, all bool) {
 			others = append(others, fmt.Sprintf("%s (%d)", strings.TrimPrefix(the(p.ID), "the profile "), sum(p.Held)))
 		}
 	}
+	const look = "ruki-station config plugins"
+	for _, p := range w.Profiles {
+		if p.NoRecords {
+			add(look, "Claude Code's records of the plugins of %s do not read: it may load none of them, and Ruki Station leaves them as they are", the(p.ID))
+		}
+	}
+	if n := len(w.Absent); n > 0 {
+		add(look, "%s on in this profile and not installed for a day or more: %s", map[bool]string{true: "a plugin is", false: fmt.Sprintf("%d plugins are", n)}[n == 1], plugins(w.Absent))
+	}
 	if len(others) > 0 {
 		add("ruki-station config status", "changes wait for a word in other profiles: %s", strings.Join(others, ", "))
 	}
@@ -166,6 +242,18 @@ func Lines(w Waiting) (lines []Line, all bool) {
 		add(of("ruki-station notices --install", p, " --preview"), "%s says nothing of this any more: its settings file lost the entry that does", the(p))
 	}
 	once := len(out)
+	for _, c := range w.Came {
+		add(look, "%s came to %s, for a session to install as it starts: %s", pluginCount(len(c.IDs)), those(c.Profiles), plugins(c.IDs))
+	}
+	for _, c := range w.Went {
+		add(look, "%s uninstalled in %s, and stays in the others: %s", wasOrWere(len(c.IDs)), those(c.Profiles), plugins(c.IDs))
+	}
+	for _, c := range w.Last {
+		add(look, "%s uninstalled in %s, and no other profile here has it: %s", wasOrWere(len(c.IDs)), those(c.Profiles), plugins(c.IDs))
+	}
+	if n := len(w.Differ); n > 0 {
+		add(look, "%s not at one version in this machine's profiles, and waits for a word to be leveled: %s", map[bool]string{true: "a plugin is", false: fmt.Sprintf("%d plugins are", n)}[n == 1], plugins(w.Differ))
+	}
 	for _, v := range w.Widened {
 		add("ruki-station config versions profiles/"+v.Profile+"/settings.json", "what %s may do grew since this was last said: %s", the(v.Profile), counted(v.Kinds))
 		if !id.MatchString(v.Profile) {

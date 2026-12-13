@@ -18,6 +18,7 @@ import (
 	"github.com/Danielrp551/ruki-station/internal/decl"
 	"github.com/Danielrp551/ruki-station/internal/lockfile"
 	"github.com/Danielrp551/ruki-station/internal/notices"
+	"github.com/Danielrp551/ruki-station/internal/plugins"
 	"github.com/Danielrp551/ruki-station/internal/profiles"
 	"github.com/Danielrp551/ruki-station/internal/render"
 )
@@ -98,12 +99,28 @@ func (s Station) ProfileRun(id, claude string) (apply.Run, error) {
 		Entry: entry,
 		ID:    id, File: filepath.Join(s.UserHome, declared[i].Folder, "settings.json"), Dir: filepath.Join(applied, id),
 		Root: root, Machine: machine, Home: aiconfig.HomeOf(s.UserHome), Policy: policy,
-		Quiet: applyQuiet, Patience: applyPatience,
+		Quiet: applyQuiet, Patience: applyPatience, Plugins: s.pluginRecords(filepath.Join(s.UserHome, declared[i].Folder)),
 		Doctor: apply.Claude{Exe: claude, Dir: filepath.Join(applied, ".claude-code"), Timeout: doctorTimeout},
 		Locked: func(ctx context.Context, do func() error) error {
 			return s.asPersonLocked(ctx, func(string) error { return do() })
 		},
 	}, nil
+}
+
+// pluginRecords reads what Claude Code's records say of the plugins of the
+// profile whose folder is dir.
+func (s Station) pluginRecords(dir string) func() (*render.Plugins, error) {
+	return func() (*render.Plugins, error) {
+		r, err := plugins.Read(dir)
+		if err != nil {
+			return nil, err
+		}
+		root, err := s.Workspace().Root()
+		if err != nil {
+			root = "" // no folder is the same on every machine, by what this one knows
+		}
+		return r.ForLook(root), nil
+	}
 }
 
 // emptyParts is what a machine says in the keeps of its apply.json when its

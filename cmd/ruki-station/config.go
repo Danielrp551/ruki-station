@@ -34,6 +34,8 @@ The AI tools' configuration (milestone 4):
   ruki-station config apply --profile <id> [--preview] [--json] [--take <name>=live|declared|keep]...
   ruki-station config apply --profile <id> --show <name> | --log | --undo <capture> | --repair
   ruki-station config apply --enable <id> | --disable <id>
+  ruki-station config plugins [--json] | --share [--preview] | --trust <marketplace> [--off]
+  ruki-station config plugins --update <plugin>@<marketplace> [--preview] | --remove <plugin>@<marketplace>
 
 The config group keeps the declarations of that configuration the same on
 every machine, in a group of its own beside memory's and the workspace's,
@@ -171,6 +173,23 @@ publishes is in the cycle's log. --disable has it not. --hold-widening on makes
 what widens a profile's permissions, hooks or environment wait for a word when
 it is changed on this machine, and --hold-received on when it arrives from the
 group.
+
+The plugins and the marketplaces of a profile go with its settings, beside
+what Claude Code's own records say was done: one installed in a profile is
+every Claude profile's, on every machine; one turned off, or uninstalled, is
+so in that profile alone; and one that an old copy of the file brings back, or
+writes away, is nobody's word, and is put back or waits. Ruki installs
+nothing: a session installs what its settings turn on, as it starts.
+
+config plugins says how each plugin stands in this machine's Claude profiles,
+and what waits, reaching no network. --share says once, for every Claude
+profile, what each has in its own layer alike. --trust lets Claude Code bring
+the plugins of a marketplace up to date by itself, in each profile that is
+used, as it does those of Anthropic's own; --off takes it back, and a
+marketplace that comes is not trusted. --update brings one, in every profile
+here that has it, to what its author has now, by Claude Code's own commands,
+which are not shown a login; --remove takes one out of every profile on every
+machine, and leaves its files. The last four are the owner's to ask.
 `
 
 // configLaunchers are the folders whose scripts may start Claude Code
@@ -199,6 +218,8 @@ func configRun(args []string, stdout, stderr io.Writer) int {
 			return launchersRun(args[1:], stdout, stderr)
 		case "profiles":
 			return profilesRun(args[1:], stdout, stderr)
+		case "plugins":
+			return pluginsRun(args[1:], stdout, stderr)
 		}
 		if code, ok := rootedRun(configCmd, args, stdout, stderr); ok {
 			return code

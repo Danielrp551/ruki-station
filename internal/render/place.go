@@ -18,6 +18,7 @@ import (
 // must come out as the file has it, and nothing else move. One the layers
 // cannot say is held, and the others go without it.
 func (k *look) place() {
+	k.marketless()
 	var parts [][]Capture
 	lists := map[string]int{}
 	for _, c := range k.captures {
@@ -33,6 +34,7 @@ func (k *look) place() {
 		parts = append(parts, []Capture{c})
 	}
 	k.captures = nil
+	slices.SortStableFunc(parts, func(a, b []Capture) int { return marketFirst(a[0], b[0]) })
 	k.placeParts(parts)
 }
 
@@ -108,7 +110,7 @@ var (
 func (k *look) edited(captures []Capture) (Sources, Desired, error) {
 	e := editors{src: k.src}
 	for i := range captures {
-		if err := k.edit(&e, &captures[i]); err != nil {
+		if err := k.edit(&e, &captures[i], captures[:i]); err != nil {
 			return Sources{}, Desired{}, err
 		}
 	}
@@ -242,9 +244,10 @@ func (e *editors) done() (Sources, error) {
 
 // levelOf is the layer a change of the setting at ptr goes into: a machine
 // key's, this machine's; any other's, the one that decides it, but for the
-// shared layer, which a capture never writes: the profile's says otherwise
-// above it (D14e-3).
-func (k *look) levelOf(ptr string) Level {
+// shared layer, which a capture writes for a plugin or a marketplace alone
+// (pluginLevel): the profile's says otherwise above it (D14e-3). value is what
+// goes into it, and beside the captures placed before it.
+func (k *look) levelOf(ptr, value string, beside []Capture) Level {
 	if k.level != nil {
 		return *k.level
 	}
@@ -252,13 +255,22 @@ func (k *look) levelOf(ptr string) Level {
 	if _, ok := l.Units[ptr]; ok || machineKey(ptr) || l.Undecided[ptr] || l.RemovedUnits[ptr] {
 		return Machine
 	}
+	if l, ok := k.pluginLevel(ptr, value, beside); ok {
+		return l
+	}
 	return Profile
 }
 
-// edit writes one capture into the layers.
-func (k *look) edit(e *editors, c *Capture) error {
+// says tells whether a layer says anything of the setting at ptr.
+func (l layer) says(ptr string) bool {
+	_, ok := l.Units[ptr]
+	return ok || l.Undecided[ptr] || l.RemovedUnits[ptr]
+}
+
+// edit writes one capture into the layers, after those in beside.
+func (k *look) edit(e *editors, c *Capture, beside []Capture) error {
 	ptr := c.Pointer
-	c.Level = k.levelOf(ptr)
+	c.Level = k.levelOf(ptr, c.New, beside)
 	if set, element, ok := listOf(ptr); ok {
 		return k.editRule(e, c, set, element)
 	}
@@ -430,6 +442,7 @@ func (d Desired) gives(below Level, ptr string) bool {
 // is declared: the others go without it.
 func (k *look) fit() {
 	k.unputAll(k.in.Policy.Unfit)
+	k.fitPlugins()
 	bad := map[string]Why{}
 	for _, ptr := range k.unfit(slices.Sorted(maps.Keys(k.write))) {
 		bad[ptr] = NotHere
@@ -464,6 +477,9 @@ func (k *look) unput(ptr string, why Why) {
 	name := nameOf(ptr)
 	k.settle(ptr, k.write[ptr])
 	delete(k.write, ptr)
+	if to, ok := k.mended[ptr]; ok {
+		delete(k.next.Healed, to) // it was not put back
+	}
 	delete(k.arrived, name)
 	k.next.arrivedAs(name, k.begin) // as it was: nothing arrived
 	if _, ok := k.answered[ptr]; ok {
@@ -531,7 +547,7 @@ func (k *look) made(ptrs []string) (out []byte, ok bool) {
 		return nil, false
 	}
 	now, _ := compared(k.cur.values(), k.in.Home)
-	got, err := readFile(out, k.in.Home, k.in.Policy.Ours, append(slices.Clone(k.known), now)...)
+	got, err := readFile(out, k.in.Home, k.in.Policy.Ours, k.plugins(), append(slices.Clone(k.known), now)...)
 	if err != nil || !maps.Equal(got.apart, k.live.apart) {
 		return nil, false
 	}
@@ -628,6 +644,12 @@ func Widens(ptr, was, is string) bool {
 			ok, _ := path.Match(pattern, strings.ToUpper(parts[1]))
 			return ok
 		})
+	}
+	if _, from := pluginOf(ptr); from != "" {
+		return isOn(is) && !isOn(was)
+	}
+	if marketOf(ptr) != "" && is != "" {
+		return was == "" || !sameSource(was, is) || readMarket(is).auto == "true" && readMarket(was).auto != "true"
 	}
 	return is != "" && wideSettings[parts[0]]
 }

@@ -51,6 +51,10 @@ type Run struct {
 	Home    render.Home
 	Policy  render.Policy
 	Doctor  Doctor
+	// Plugins reads what Claude Code's records of the profile say of its
+	// plugins: with an error, or nil, its plugins and marketplaces are left as
+	// they are.
+	Plugins func() (*render.Plugins, error)
 	// Entry is this program's own handler of a session's start, to be in the
 	// file beside what is declared: nil leaves what there is of it, and one
 	// that says nothing takes it out (Policy.Ours tells it).
@@ -93,6 +97,9 @@ type Result struct {
 	Problems  []string
 	Unchecked error
 	Unseen    []string
+	// NoRecords is why the records of the profile's plugins did not read:
+	// nothing of its plugins was looked at.
+	NoRecords error
 	// Entry is what became of this program's own entry.
 	Entry EntryDone
 	// Late are the answers for what changed while the run was at it, by the
@@ -252,6 +259,31 @@ func (r Run) still(ctx context.Context) (seen, error) {
 	}
 }
 
+// records are the profile's of its plugins, as they were read: none, with why,
+// when they do not read.
+type records struct {
+	plugins *render.Plugins
+	err     error
+}
+
+func (r Run) records() records {
+	if r.Plugins == nil {
+		return records{}
+	}
+	p, err := r.Plugins()
+	if err != nil {
+		return records{err: err}
+	}
+	return records{plugins: p}
+}
+
+func (a records) same(b records) bool {
+	if a.plugins == nil || b.plugins == nil {
+		return a.plugins == nil && b.plugins == nil
+	}
+	return maps.Equal(a.plugins.Installed, b.plugins.Installed) && maps.Equal(a.plugins.Known, b.plugins.Known)
+}
+
 // layerPaths are the profile's three layers in the group's root.
 func (r Run) layerPaths() [3]string {
 	return [3]string{"shared/settings.json", "profiles/" + r.ID + "/settings.json", "machines/" + r.Machine + "/" + r.ID + "/settings.json"}
@@ -343,6 +375,7 @@ func (r Run) Preview(ctx context.Context) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	recs := r.records()
 	file, err := r.read()
 	if err != nil {
 		return Result{}, err
@@ -351,8 +384,8 @@ func (r Run) Preview(ctx context.Context) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	var out Result
-	in, _, err := r.input(s, f, file, layers, len(r.Policy.Take) > 0)
+	out := Result{NoRecords: recs.err}
+	in, _, err := r.input(s, f, file, layers, recs, len(r.Policy.Take) > 0)
 	if err != nil {
 		return Result{}, err
 	}
@@ -409,11 +442,20 @@ func (r Run) pass(ctx context.Context, s store, g *progress, out *Result) error 
 	if err != nil {
 		return err
 	}
+	// The records as they are beside this file: an install writes the file
+	// first and its record last, and one read without the other is no news.
+	recs := r.records()
+	out.NoRecords = recs.err
+	if again, err := r.read(); err != nil {
+		return err
+	} else if !again.same(file) {
+		return errMoved
+	}
 	layers, err := r.lockedLayers(ctx)
 	if err != nil {
 		return err
 	}
-	in, key, err := r.input(s, f, file, layers, len(r.Policy.Take) > 0)
+	in, key, err := r.input(s, f, file, layers, recs, len(r.Policy.Take) > 0)
 	if err != nil {
 		return err
 	}
@@ -457,7 +499,7 @@ func (r Run) pass(ctx context.Context, s store, g *progress, out *Result) error 
 			if err != nil {
 				return err
 			}
-			if !sameLayers(now, layers) || !again.same(file) {
+			if !sameLayers(now, layers) || !again.same(file) || !recs.same(r.records()) {
 				return errMoved
 			}
 			return r.capture(s, f, p, layers, out)
@@ -737,8 +779,8 @@ func (r Run) refusedNow(ctx context.Context, in *render.Input, ids []string) (ou
 // answering is set when a name of what waits is to be found in it. key names
 // all that there is to write and who checks it, when what is to be written is
 // asked about whole; "" when part of it waits unasked.
-func (r Run) input(s store, f stateFile, file seen, layers render.Sources, answering bool) (in render.Input, key string, err error) {
-	in = render.Input{Layers: layers, Live: file.data, Home: r.Home, State: f.State, Now: r.now(), Policy: r.Policy}
+func (r Run) input(s store, f stateFile, file seen, layers render.Sources, recs records, answering bool) (in render.Input, key string, err error) {
+	in = render.Input{Layers: layers, Live: file.data, Home: r.Home, State: f.State, Plugins: recs.plugins, Now: r.now(), Policy: r.Policy}
 	in.Policy.Take = nil
 	in.Policy.Unfit = maps.Clone(r.Policy.Unfit)
 	if in.Policy.Unfit == nil {
@@ -1009,6 +1051,7 @@ func (r Run) Repair(ctx context.Context, alone, force, preview bool) (Result, er
 	if err != nil {
 		return out, err
 	}
+	recs := r.records()
 	file, err := r.still(ctx)
 	if err != nil {
 		return out, err
@@ -1017,7 +1060,7 @@ func (r Run) Repair(ctx context.Context, alone, force, preview bool) (Result, er
 	if err != nil {
 		return out, err
 	}
-	in, _, err := r.input(s, f, file, layers, false)
+	in, _, err := r.input(s, f, file, layers, recs, false)
 	if err != nil {
 		return out, err
 	}
@@ -1107,6 +1150,17 @@ func (r Run) Undo(ctx context.Context, id string, force bool) (Captured, error) 
 		says, undecided, err := render.Says(layers, r.Home)
 		if err != nil {
 			return err
+		}
+		if was.Layer == layers[render.Shared].Path {
+			// It is every profile's: what this one says over it is another thing.
+			var alone render.Sources
+			for l := range layers {
+				alone[l].Path = layers[l].Path
+			}
+			alone[render.Shared] = layers[render.Shared]
+			if says, undecided, err = render.Says(alone, r.Home); err != nil {
+				return err
+			}
 		}
 		switch now := says[was.Pointer]; {
 		case undecided[was.Pointer] && !force:

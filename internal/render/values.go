@@ -30,10 +30,6 @@ const (
 	emptyList = "[]"
 )
 
-// outside are the settings 14e neither writes nor captures: plugins and
-// marketplaces are installed by Claude Code's own commands (step 14f).
-var outside = map[string]bool{"enabledPlugins": true, "extraKnownMarketplaces": true}
-
 // top is the name of the top member a pointer is in.
 func top(ptr string) string {
 	parts, err := decl.Tokens(ptr)
@@ -104,11 +100,7 @@ func (d Desired) values() Values {
 	return valuesOf(units, sets)
 }
 
-func (v Values) put(ptr, value string) {
-	if !outside[top(ptr)] {
-		v[ptr] = value
-	}
-}
+func (v Values) put(ptr, value string) { v[ptr] = value }
 
 // compared is v with every reference to the home as the sentinel, and the
 // pointers that are written otherwise in v, by what they are in it. A layer
@@ -279,7 +271,7 @@ type live struct {
 	// pointers, as written: they hold the sentinel's own name, so what they
 	// say cannot be told from a home's, or they are an event's hooks that
 	// look like a credential and are no list to take it out of. outside are
-	// those of another step's, as written.
+	// the plugins and marketplaces, as written, when they are not compared.
 	apart, outside Values
 }
 
@@ -297,8 +289,9 @@ func (v Values) rule(list string) bool {
 const settingsPath = "profiles/x/settings.json"
 
 // readLive reads raw, a settings file, as declarations would have it: its
-// hooks whole, apart what cannot be compared, and outside what another step's.
-func readLive(raw []byte, home Home) (v, apart, out Values, err error) {
+// hooks whole, apart what cannot be compared, and out the plugins and
+// marketplaces, when they are not to be, as with no records beside them.
+func readLive(raw []byte, home Home, plugins bool) (v, apart, out Values, err error) {
 	body := strings.TrimPrefix(string(raw), "\xef\xbb\xbf")
 	if strings.Trim(body, "\x00") == "" {
 		return nil, nil, nil, fmt.Errorf("%w: it is empty, or all zero bytes", ErrDamaged)
@@ -322,12 +315,11 @@ func readLive(raw []byte, home Home) (v, apart, out Values, err error) {
 		return nil, nil, nil, fmt.Errorf("%w: a member named %s, which only declarations have", ErrUnreadable, decl.Reserved)
 	}
 	v, apart, out = Values{}, Values{}, Values{}
-	for ptr, value := range l.Units {
-		if outside[top(ptr)] {
-			out[ptr] = value
-		}
-	}
 	for ptr, value := range valuesOf(l.Units, l.Sets) {
+		if !plugins && outside(ptr) {
+			out[ptr] = value
+			continue
+		}
 		if aiconfig.HoldsSentinel(ptr) || aiconfig.HoldsSentinel(value) {
 			apart[ptr] = value
 			continue

@@ -68,8 +68,11 @@ type Desired struct {
 	// when one of the layers holds it so, and that says something.
 	Sets map[string]map[string][]Level
 
-	layers [levels]decl.Layer
+	layers [levels]layer
 }
+
+// layer is one of them, as read.
+type layer struct{ decl.Layer }
 
 // Combine reads the layers and combines them, unit by unit, from the lowest
 // to the highest (design 35, "Layers combined").
@@ -85,7 +88,7 @@ func Combine(s Sources) (Desired, error) {
 		if err != nil {
 			return Desired{}, fmt.Errorf("%w: %s", ErrUndecided, src.Path)
 		}
-		d.layers[i] = l
+		d.layers[i] = layer{l}
 	}
 	for i, l := range d.layers {
 		level := Level(i)

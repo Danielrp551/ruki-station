@@ -584,6 +584,56 @@ only the file has stays its own, and what it says otherwise waits. What it
 remembers of each profile is in `config/applied/<id>` of the program's folder,
 on this machine alone.
 
+### Plugins
+
+```
+ruki-station config plugins [--json]
+ruki-station config plugins --share [--preview]
+ruki-station config plugins --trust <marketplace> [--off]
+ruki-station config plugins --update <plugin>@<marketplace> [--preview]
+ruki-station config plugins --remove <plugin>@<marketplace>
+```
+
+The plugins and the marketplaces of a profile go with its settings, with one
+more thing looked at: Claude Code's own records of what was installed. The
+settings say what is on, whoever wrote them; the records say what somebody did.
+
+- One installed in a profile is every Claude profile's, on every machine. Not
+  so one whose marketplace only this machine can have, as a folder outside the
+  workspace: it stays here. And one that was taken out of the group before
+  waits for a word, as an old copy of the file may be what installed it.
+- One turned off, or uninstalled, is so in that profile alone, on every
+  machine.
+- One that comes back, or goes away, with nobody installing or uninstalling it,
+  as a session that saves an old copy of the file does to it, is put as it was,
+  or waits for a word. It is never published.
+- A marketplace that comes from another place than before waits for a word: its
+  plugins are off until Claude Code has fetched it. A plugin waits for its
+  marketplace; and one whose marketplace is a folder, for that folder to be on
+  the machine.
+
+Ruki Station installs nothing. Claude Code does, as a session of the profile
+starts, with your login and you there: it loads the plugin in that session, and
+has its record at the next.
+
+`config plugins` says how each plugin stands in this machine's Claude profiles:
+on or off, the version and the commit of each, what differs, what waits and
+why; and which marketplaces there are, for whom. It starts nothing and reaches
+no network. The rest is yours to ask:
+
+- `--share` says once, for every Claude profile, what each has alike in its own
+  layer, as adoption left it. What is not alike stays, and is said.
+- `--trust` lets Claude Code bring a marketplace's plugins up to date by itself,
+  in each profile that is used, as it does those of Anthropic's. What its
+  author publishes then runs with nobody asked: a marketplace that comes is
+  never trusted until you say so.
+- `--update` brings one plugin, in every profile here that has it, to what its
+  author has now, by Claude Code's own commands (2.1.341 or later). They are
+  not shown your login, which a short command may spoil as it renews it, and
+  Ruki Station stops none in the middle, nor does Ctrl-C.
+- `--remove` takes one out of every profile on every machine. Its files and its
+  data stay on the disk, not loaded.
+
 ### Notices
 
 ```
@@ -597,9 +647,11 @@ ruki-station notices --off | --on --profile <id>
 preview of the config group to approve, settings in conflict between the
 machines, changes that wait for a word, a settings file that does not read or
 lost most of what it held, a group that has not synchronized well for a day, a
-profile the scheduled cycle could not bring together for as long, and what the
+profile the scheduled cycle could not bring together for as long, what the
 group published since it was last said that widens what a profile may
-do. At most six lines, each with the command that looks at it, never a value,
+do, and, of plugins, those that came to a profile or were uninstalled in one,
+those at more than one version, and those a session should have installed and
+did not. At most six lines, each with the command that looks at it, never a value,
 and nothing when nothing waits. A name is said only when it is one a profile or
 a setting can have: whoever writes a declaration chooses it, and Claude reads
 this.

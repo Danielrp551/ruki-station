@@ -51,6 +51,10 @@ type State struct {
 	Doing   Values `json:"doing,omitempty"`
 	Giving  Values `json:"giving,omitempty"`
 	Meeting bool   `json:"meeting,omitempty"`
+	// Plugins are the profile's records of its plugins as they were settled,
+	// nil until a look had them: until then the state remembers the plugins
+	// and marketplaces as what is not compared (Apart).
+	Plugins *Settled `json:"plugins,omitempty"`
 }
 
 // Keep is a setting or a rule of this file's own: what it holds, or, Out,
@@ -104,6 +108,25 @@ const (
 	Flips Why = "goes back and forth"
 	// BothChanged: the app and the group changed it apart.
 	BothChanged Why = "changed here and by the group"
+	// ManyOff: two plugins or more were turned off at once, as a fault of
+	// Claude Code's did once.
+	ManyOff Why = "turned off with others at once"
+	// OnAgain: a plugin or a marketplace is in the file again, and its records
+	// do not say that anybody put it there. GoneAgain: one went that nobody
+	// took away, and did again after it was put back.
+	OnAgain   Why = "is on here, with nobody installing it now"
+	GoneAgain Why = "went away with nobody uninstalling it, again after it was put back"
+	// TakenOut: a plugin that the group had, and has no more, is installed
+	// here: by a person, or by Claude Code over an old copy of the file.
+	TakenOut Why = "was taken out of the group before, and is installed here again"
+	// NewSource: a marketplace's plugins are off from when its file names
+	// another source until Claude Code fetches it.
+	NewSource Why = "comes from another place now: its plugins are off until Claude Code fetches it"
+	// NoMarket: no layer gives the marketplace a plugin comes from, or the
+	// file has it from another place. NoFolder: it is a folder this machine
+	// has not, or one that is never used.
+	NoMarket Why = "waits for its marketplace"
+	NoFolder Why = "comes from a folder that is not on this machine"
 	// InConflict: the group holds it in conflict.
 	InConflict Why = "in conflict in the group"
 	// WasHere: the file has its own value, and the group says another.
@@ -130,7 +153,9 @@ const (
 // pattern tells whether a reason is one of a whole save's, which a later look
 // cannot see again: what waits for it does until it is answered, whatever the
 // group does meanwhile, while the file has the same.
-func (w Why) pattern() bool { return w == WentBack || w == Beside || w == ManyGone }
+func (w Why) pattern() bool {
+	return w == WentBack || w == Beside || w == ManyGone || w == ManyOff
+}
 
 // The reasons an answer could not be done, beside NotYet, NoWay, NotHere and
 // InConflict.
@@ -320,7 +345,11 @@ func (s *State) holds(l live) {
 			s.Left[ptr] = ids(left)
 		}
 	}
-	for _, values := range []Values{l.apart, l.outside, l.hooks} {
+	without := l.outside
+	if s.Plugins != nil {
+		without = nil // remembered as they were, for when they are compared again
+	}
+	for _, values := range []Values{l.apart, without, l.hooks} {
 		for ptr, v := range values {
 			if v != "" { // an event whose hooks this look took away
 				s.Apart[nameOf(ptr)] = digest(v)
@@ -342,9 +371,15 @@ func (s *State) see(name, d string, now int64) {
 // remember makes what the file held at this look, before and after the plan,
 // the last look's, and every value of it seen. One that no earlier look saw
 // was none before: first is set on the first look of a machine that joins,
-// which knows of no earlier one, and read when there was a file.
-func (s *State) remember(before, after Values, first, read bool, now int64) {
+// which knows of no earlier one, and read when there was a file. Without
+// plugins, what is remembered of them stays.
+func (s *State) remember(before, after Values, first, read, plugins bool, now int64) {
 	last := map[string]string{}
+	for name, d := range s.Last {
+		if !plugins && outside(name) {
+			last[name] = d
+		}
+	}
 	for ptr, v := range after {
 		last[nameOf(ptr)] = digest(v)
 	}
@@ -361,7 +396,7 @@ func (s *State) remember(before, after Values, first, read bool, now int64) {
 		}
 	}
 	for name := range s.Last {
-		if s.Seen[name] != nil {
+		if s.Seen[name] != nil && (plugins || !outside(name)) {
 			names[name] = true // gone now, perhaps
 		}
 	}
@@ -426,7 +461,7 @@ func (s *State) forgetTheFuture(now int64) {
 // clone copies the state, with every map there to write in but those of a
 // plan under way.
 func (s State) clone() State {
-	c := State{Base: maps.Clone(s.Base), Meeting: s.Meeting, Kept: filled(s.Kept), KeptHooks: map[string][]string{}, Last: filled(s.Last),
+	c := State{Base: maps.Clone(s.Base), Meeting: s.Meeting, Plugins: s.Plugins.clone(), Kept: filled(s.Kept), KeptHooks: map[string][]string{}, Last: filled(s.Last),
 		Seen: map[string]map[string]int64{}, Held: filled(s.Held), Came: filled(s.Came), Healed: filled(s.Healed),
 		Returns: map[string][]int64{}, Doing: maps.Clone(s.Doing), Giving: maps.Clone(s.Giving)}
 	for ptr, v := range s.KeptHooks {

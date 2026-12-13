@@ -43,6 +43,9 @@ type Input struct {
 	// the machine that adopted the profile: a first look's base. Nil for a
 	// machine that joins the profile.
 	Adopted *Sources
+	// Plugins are the profile's records of its plugins. Nil when they do not
+	// read: its plugins and marketplaces are left as they are, unsaid.
+	Plugins *Plugins
 	Now     time.Time
 	Policy  Policy
 }
@@ -114,9 +117,12 @@ func Look(in Input) (Plan, error) {
 	if err != nil {
 		return Plan{}, err
 	}
-	k := &look{in: in, now: in.Now.Unix(), next: in.State.clone(), write: map[string]string{}, arrived: map[string]bool{}, src: in.Layers, d: d}
+	k := &look{in: in, now: in.Now.Unix(), next: in.State.clone(), write: map[string]string{}, arrived: map[string]bool{}, mended: map[string]string{}, src: in.Layers, d: d}
 	k.setLayers(d)
-	k.declared, _ = compared(d.values(), in.Home)
+	k.declared, _ = compared(k.without(d.values()), in.Home)
+	if k.plugins() && k.next.Plugins == nil {
+		k.next.Plugins = (&Settled{}).clone()
+	}
 	k.next.forgetTheFuture(k.now)
 	k.met = in.State.Base == nil || in.State.Meeting
 	if in.State.Base == nil {
@@ -156,7 +162,7 @@ func Look(in Input) (Plan, error) {
 		}
 	}
 	k.stale()
-	for _, ptr := range keys(k.next.Base, k.live.values, k.declared) {
+	for _, ptr := range k.pointers() {
 		if listKey(ptr) == "" {
 			k.judge(ptr)
 		}
@@ -208,6 +214,9 @@ type look struct {
 	// once (pattern), each with whether this look writes it again.
 	back    map[string]bool
 	pattern Why
+	// mended are the plugins this look writes again, by pointer, each with
+	// what is remembered of it.
+	mended map[string]string
 	// captures are those to place; placed, the ones in src, the layers with
 	// them, which combined give cur. spelled are the pointers this machine
 	// compares, by how cur has them, where that is not the same.
@@ -267,7 +276,7 @@ func (k *look) start() error {
 	if err != nil {
 		return fmt.Errorf("render: the layers as this machine adopted them: %w", err)
 	}
-	base, _ := compared(a.values(), k.in.Home)
+	base, _ := compared(k.without(a.values()), k.in.Home)
 	for ptr, v := range base {
 		k.next.done(ptr, v, k.now)
 	}
@@ -278,7 +287,7 @@ func (k *look) start() error {
 // of them.
 func (k *look) read() error {
 	k.known = []Values{maps.Clone(k.next.Base), k.declared}
-	l, err := readFile(k.in.Live, k.in.Home, k.in.Policy.Ours, k.known...)
+	l, err := readFile(k.in.Live, k.in.Home, k.in.Policy.Ours, k.plugins(), k.known...)
 	if err != nil {
 		return err
 	}
@@ -297,18 +306,21 @@ func (k *look) read() error {
 // and is asked.
 func (k *look) resume() {
 	k.due = map[string]verdict{}
-	for ptr, v := range k.next.Doing {
+	doing, later := k.split(k.next.Doing)
+	giving, given := k.split(k.next.Giving)
+	defer func() { k.next.Doing, k.next.Giving = later, given }()
+	for ptr, v := range doing {
 		switch {
 		case !k.d.Undecided[ptr] && same(k.declared[ptr], v):
 			k.next.done(ptr, v, k.now)
 			k.resumed = append(k.resumed, ptr)
 		case !same(k.declared[ptr], k.next.Base[ptr]):
 			k.next.Base[ptr] = untold
-		case same(k.live.values[ptr], v):
+		case same(k.live.values[ptr], v) && k.stands(ptr, v):
 			k.due[ptr] = capture
 		}
 	}
-	for ptr, v := range k.next.Giving {
+	for ptr, v := range giving {
 		has := k.live.values[ptr]
 		if event := k.live.hooks[ptr]; event != "" {
 			has, _, _, _ = split(event, k.in.Policy.Ours, v)
@@ -325,18 +337,18 @@ func (k *look) resume() {
 			k.next.Base[ptr] = untold
 		}
 	}
-	k.next.Doing, k.next.Giving = nil, nil
 }
 
-// readFile reads a settings file, nil for none. What declared have of an
-// event's hooks is compared whatever it looks like.
-func readFile(raw []byte, home Home, ours func(string) bool, declared ...Values) (live, error) {
+// readFile reads a settings file, nil for none: its plugins too when they are
+// to be compared. What declared have of an event's hooks is compared whatever
+// it looks like.
+func readFile(raw []byte, home Home, ours func(string) bool, plugins bool, declared ...Values) (live, error) {
 	l := live{values: Values{}, hooks: Values{}, left: map[string][]leftOut{}, apart: Values{}}
 	if raw == nil {
 		return l, nil
 	}
 	var err error
-	if l.values, l.apart, l.outside, err = readLive(raw, home); err != nil {
+	if l.values, l.apart, l.outside, err = readLive(raw, home, plugins); err != nil {
 		return live{}, err
 	}
 	for _, ptr := range keys(l.values) {
@@ -416,15 +428,15 @@ func (k *look) lose() (Held, []string) {
 		count[nameOf(ptr)] = true
 	}
 	for name := range k.next.Kept {
-		count[name] = true
+		count[name] = k.plugins() || !outside(name)
 	}
 	had, n, gone := 0, 0, map[string]bool{}
-	for name := range count {
-		if k.next.Last[name] == "" {
+	for name, counts := range count {
+		if !counts || k.next.Last[name] == "" {
 			continue
 		}
 		had++
-		if !has[name] {
+		if !has[name] && (!outside(name) || !k.uninstalled(name)) {
 			n++
 			gone[sayName(name)] = true
 		}
@@ -443,15 +455,21 @@ func (k *look) lose() (Held, []string) {
 // it.
 func (k *look) stale() {
 	k.back = map[string]bool{}
-	var back, gone []string
-	for _, ptr := range keys(k.next.Base, k.live.values, k.declared) {
+	var back, gone, off []string
+	for _, ptr := range k.pointers() {
 		name, l := nameOf(ptr), k.live.values[ptr]
 		_, kept := k.next.Kept[name]
+		if k.plugins() && outside(ptr) && (k.installed(ptr) || k.uninstalled(ptr)) {
+			continue // done, the records say: no old copy does that
+		}
 		if k.next.Last[name] == digest(l) || machineKey(ptr) || emptyLists[ptr] || kept || k.live.apart[ptr] != "" || same(l, k.declared[ptr]) || k.meant && l == "" {
 			continue
 		}
 		if l == "" {
 			gone = append(gone, ptr)
+		}
+		if _, from := pluginOf(ptr); from != "" && l == turnedOff {
+			off = append(off, ptr)
 		}
 		if _, ok := k.next.Seen[name][digest(l)]; ok {
 			back = append(back, ptr)
@@ -476,6 +494,11 @@ func (k *look) stale() {
 	case len(gone) >= 2:
 		k.pattern = ManyGone
 		for _, ptr := range gone {
+			k.back[ptr] = false
+		}
+	case len(off) >= 2:
+		k.pattern = ManyOff
+		for _, ptr := range off {
 			k.back[ptr] = false
 		}
 	}
@@ -633,6 +656,8 @@ func (k *look) decide(ptr string) (verdict, Why) {
 		return give, ""
 	case refused:
 		return k.given(ptr, l, d)
+	case outside(ptr):
+		return k.witnessed(ptr, b, l, d, pattern)
 	case pattern != "" && same(d, b):
 		return waits, pattern
 	case pattern != "":
@@ -660,6 +685,9 @@ func (k *look) decide(ptr string) (verdict, Why) {
 // given is what becomes of a change of the group's: it is written, or asked
 // about first.
 func (k *look) given(ptr, l, d string) (verdict, Why) {
+	if marketOf(ptr) != "" && l != "" && d != "" && !sameSource(l, d) {
+		return waits, NewSource // its plugins are off until it is fetched, if it can be
+	}
 	if !k.met && k.in.Policy.HoldReceived && Widens(ptr, l, d) {
 		return waits, Arrived
 	}
@@ -786,7 +814,7 @@ func (k *look) forgetOwn() {
 	for _, ptr := range k.said() {
 		names[nameOf(ptr)] = true
 	}
-	maps.DeleteFunc(k.next.Kept, func(name string, _ Keep) bool { return !names[name] })
+	maps.DeleteFunc(k.next.Kept, func(name string, _ Keep) bool { return !names[name] && (k.plugins() || !outside(name)) })
 	for ptr, parts := range k.next.KeptHooks {
 		there := ids(k.live.left[ptr])
 		if parts = slices.DeleteFunc(parts, func(id string) bool { return !slices.Contains(there, id) }); len(parts) == 0 {
@@ -887,6 +915,19 @@ func (k *look) answer() error {
 	}
 	k.unplaced = nil
 	k.place()
+	// What waited for its marketplace may have it now.
+	k.held = slices.DeleteFunc(k.held, func(h Held) bool {
+		switch {
+		case h.Why != NoMarket:
+			return false
+		case k.declared[h.Pointer] != "":
+			k.give(h.Pointer)
+		default:
+			k.captures = append(k.captures, Capture{Pointer: h.Pointer, New: k.live.values[h.Pointer]})
+		}
+		return true
+	})
+	k.place()
 	return nil
 }
 
@@ -939,6 +980,9 @@ func (k *look) take(h Held, t Take) Why {
 	case t == TakeDeclared:
 		delete(k.next.Kept, name)
 		k.give(ptr)
+	case marketOf(ptr) != "" && l != "" && k.folder(l) == Never:
+		delete(k.answered, ptr)
+		return NoFolder
 	default:
 		delete(k.next.Kept, name)
 		k.captures = append(k.captures, Capture{Pointer: ptr, Old: d, New: l})
@@ -955,6 +999,13 @@ func (k *look) finish() Plan {
 	slices.SortFunc(k.held, func(a, b Held) int { return strings.Compare(a.Pointer+"\x00"+a.Part, b.Pointer+"\x00"+b.Part) })
 	p.Held, p.Untaken = k.held, k.untaken
 	k.next.Held = map[string]Hold{}
+	if !k.plugins() {
+		for name, h := range k.in.State.Held {
+			if outside(name) {
+				k.next.Held[name] = h
+			}
+		}
+	}
 	for _, h := range k.held {
 		if h.Part == "" {
 			k.next.Held[nameOf(h.Pointer)] = h.Hold
@@ -968,21 +1019,29 @@ func (k *look) finish() Plan {
 	p.Kept = k.own()
 	p.Apart = slices.Sorted(maps.Keys(k.live.apart))
 	first := k.met && k.in.Adopted == nil
+	k.seePlugins()
 	if len(k.placed) > 0 || p.Live != nil {
 		// What this look came to, with what is still to do as it was before:
 		// a stop leaves the next one nothing to judge again.
 		middle := k.next.clone()
+		_, later := k.split(k.begin.Giving)
 		middle.Meeting, middle.Giving = k.begin.Meeting, Values{}
+		maps.Copy(middle.Giving, later)
 		for _, ptr := range p.Wrote {
 			middle.Giving[ptr] = k.declared[ptr]
 			middle.baseOf(ptr, k.begin)
 		}
 		begin := middle.clone()
+		for _, c := range k.placed {
+			k.went(middle.Plugins, c.Pointer)
+		}
 		middle.holds(k.live)
-		middle.remember(k.live.values, k.live.values, first, k.in.Live != nil, k.now)
+		middle.remember(k.live.values, k.live.values, first, k.in.Live != nil, k.plugins(), k.now)
 		p.Middle = &middle
 		if len(k.placed) > 0 {
+			_, later := k.split(k.begin.Doing)
 			begin.Doing = Values{}
+			maps.Copy(begin.Doing, later)
 			for _, c := range k.placed {
 				begin.Doing[c.Pointer] = c.New
 				begin.baseOf(c.Pointer, k.begin)
@@ -992,7 +1051,7 @@ func (k *look) finish() Plan {
 				begin.arrivedAs(name, k.begin)
 			}
 			begin.holds(k.found)
-			begin.remember(k.found.values, k.found.values, first, k.in.Live != nil, k.now)
+			begin.remember(k.found.values, k.found.values, first, k.in.Live != nil, k.plugins(), k.now)
 			p.Begin = &begin
 		}
 	}
@@ -1005,7 +1064,8 @@ func (k *look) finish() Plan {
 	}
 	k.next.holds(then)
 	k.next.Meeting = false
-	k.next.remember(k.live.values, k.after(p.Wrote), first, k.in.Live != nil, k.now)
+	k.settlePlugins(p.Wrote)
+	k.next.remember(k.live.values, k.after(p.Wrote), first, k.in.Live != nil, k.plugins(), k.now)
 	p.State = k.next
 	return p
 }

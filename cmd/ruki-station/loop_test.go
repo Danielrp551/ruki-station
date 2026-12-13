@@ -342,7 +342,7 @@ func TestWhatTheLoopSays(t *testing.T) {
 		"a capture": {r: apply.Result{Captured: []apply.Captured{{ID: "0a1b2c3d", Layer: "profiles/x/settings.json", Pointer: "/language", New: `"hunter2"`}}},
 			done: []string{"published /language in profiles/x/settings.json (capture 0a1b2c3d, now 4ddbb67b)"}},
 		"one taken out": {r: apply.Result{Captured: []apply.Captured{{ID: "0a1b2c3d", Layer: "shared/settings.json", Pointer: "/language", Old: `"hunter2"`}}},
-			done: []string{"published /language in shared/settings.json (capture 0a1b2c3d, gone)"}},
+			done: []string{"published /language in shared/settings.json, for every Claude profile (capture 0a1b2c3d, gone)"}},
 		"taken up":              {r: apply.Result{Resumed: []string{"/a", "/b"}}, done: []string{resumed}},
 		"taken up, in trouble":  {r: apply.Result{Resumed: []string{"/a", "/b"}}, err: errors.New("y"), notes: []string{resumed, "y"}},
 		"taken up, over a loss": {r: apply.Result{Resumed: []string{"/a", "/b"}, Plan: gone}, notes: []string{resumed, "the file lost most of what it held (2): nothing is done with it until it is settled"}},

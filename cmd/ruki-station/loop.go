@@ -59,7 +59,11 @@ func saidLooped(l station.Looped) (done, notes []string) {
 			sum := sha256.Sum256([]byte(c.New))
 			now = "now " + hex.EncodeToString(sum[:4])
 		}
-		done = append(done, fmt.Sprintf("published %s in %s (capture %s, %s)", c.Name(), c.Layer, c.ID, now))
+		every := ""
+		if strings.HasPrefix(c.Layer, "shared/") {
+			every = ", for every Claude profile"
+		}
+		done = append(done, fmt.Sprintf("published %s in %s%s (capture %s, %s)", c.Name(), c.Layer, every, c.ID, now))
 	}
 	if n := len(l.Result.Resumed); n > 0 {
 		resumed := fmt.Sprintf("published by a run before this one, which did not end: %d (config apply --profile %s --log has them)", n, l.ID)
@@ -99,6 +103,9 @@ func saidLooped(l station.Looped) (done, notes []string) {
 	}
 	if l.Result.Unchecked != nil {
 		notes = append(notes, fmt.Sprintf("nothing is written into the file: %v", l.Result.Unchecked))
+	}
+	if l.Result.NoRecords != nil {
+		notes = append(notes, "its plugins are left as they are: "+unreadSaid(l.Result.NoRecords))
 	}
 	if l.Err != nil {
 		notes = append(notes, l.Err.Error())

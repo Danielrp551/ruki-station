@@ -94,7 +94,7 @@ func (m *mend) read(data []byte) (live, bool) {
 	if data == nil {
 		return live{}, false
 	}
-	l, err := readFile(data, m.in.Home, m.in.Policy.Ours, m.s.Base)
+	l, err := readFile(data, m.in.Home, m.in.Policy.Ours, m.s.Plugins != nil, m.s.Base)
 	if err != nil {
 		return live{}, false
 	}
@@ -309,7 +309,7 @@ func (m *mend) write() ([]byte, error) {
 			return nil, err
 		}
 	}
-	made, err := readFile(raw, m.in.Home, m.in.Policy.Ours, m.s.Base)
+	made, err := readFile(raw, m.in.Home, m.in.Policy.Ours, m.s.Plugins != nil, m.s.Base)
 	if err != nil || len(m.differ(made)) > 0 {
 		return nil, errors.New("render: the settings file made again does not hold what was meant, so it is not written")
 	}

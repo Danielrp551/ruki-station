@@ -61,6 +61,10 @@ func wideKind(ptr string) string {
 		return "events with hooks"
 	case top(ptr) == "env":
 		return "variables"
+	case top(ptr) == pluginsMember:
+		return "plugins"
+	case marketOf(ptr) != "":
+		return "marketplaces"
 	}
 	return "settings"
 }

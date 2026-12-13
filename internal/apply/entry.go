@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -284,6 +285,9 @@ func (r Run) whole(data []byte, layers render.Sources) error {
 	if err != nil {
 		return err
 	}
+	// A profile may have none of its plugins yet: they say nothing of what the
+	// file lost.
+	maps.DeleteFunc(says, func(ptr, _ string) bool { id, _ := render.Plugin(ptr); return id != "" || render.Market(ptr) != "" })
 	has, err := render.Holds(data, r.Home, says)
 	if err != nil {
 		return err
