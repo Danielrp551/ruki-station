@@ -19,6 +19,7 @@ import (
 // RUKI_FAKE_CLAUDE=version says a version; =hang says it and leaves a child
 // holding its output open, as a process it started may.
 func TestMain(m *testing.M) {
+	hookTimes = [3]time.Duration{noticesTime, hookWait, saidTime}
 	// Asked for a doctor it is one, whatever its environment, and never runs
 	// the tests again.
 	if len(os.Args) > 1 && os.Args[1] == "doctor" {
@@ -47,6 +48,9 @@ func TestMain(m *testing.M) {
 		time.Sleep(15 * time.Second)
 		os.Exit(0)
 	}
+	// What the hook does is tested apart from how long it takes (quick): a
+	// machine that runs these may be slow.
+	noticesTime, hookWait, saidTime = time.Minute, time.Minute, time.Minute
 	os.Exit(m.Run())
 }
 

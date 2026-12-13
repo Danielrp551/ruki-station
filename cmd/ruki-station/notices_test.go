@@ -16,6 +16,20 @@ import (
 	"github.com/Danielrp551/ruki-station/internal/station"
 )
 
+// hookTimes are how long the hook takes to read, waits for its input, and
+// takes to remember what it said, as the program has them.
+var hookTimes [3]time.Duration
+
+// quick has the hook take no longer than the program's does, until patient.
+func quick(t *testing.T) (patient func()) {
+	t.Helper()
+	a, b, c := noticesTime, hookWait, saidTime
+	noticesTime, hookWait, saidTime = hookTimes[0], hookTimes[1], hookTimes[2]
+	patient = func() { noticesTime, hookWait, saidTime = a, b, c }
+	t.Cleanup(patient)
+	return patient
+}
+
 // hook runs notices --hook as a session of the profile whose folder is dir
 // does, its input said.
 func (p profileAt) hook(dir, input string) (said, context string) {
@@ -269,6 +283,10 @@ func TestTheHookIsNeverInTheWay(t *testing.T) {
 	t.Setenv("USERPROFILE", m.home)
 	t.Setenv("HOME", m.home)
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	quick(t)
+	if all := noticesTime + hookWait + saidTime; all > 2*time.Second {
+		t.Errorf("it may take %s", all)
+	}
 	for name, tc := range map[string]struct {
 		args []string
 		in   io.Reader
@@ -291,6 +309,20 @@ func TestTheHookIsNeverInTheWay(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(filepath.Dir(m.ruki)); err != nil || len(entries) > 0 {
 		t.Errorf("it made %v, %v", entries, err)
+	}
+}
+
+// What was said is remembered in its time, or left: a session does not wait.
+func TestWithin(t *testing.T) {
+	t.Parallel()
+	stop := make(chan struct{})
+	defer close(stop)
+	at := time.Now()
+	if err := within(50*time.Millisecond, func() error { <-stop; return os.ErrClosed }); err != nil || time.Since(at) > 4*time.Second {
+		t.Errorf("one that does not end: %v, in %s", err, time.Since(at))
+	}
+	if err := within(time.Minute, func() error { return os.ErrClosed }); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("one that fails: %v", err)
 	}
 }
 

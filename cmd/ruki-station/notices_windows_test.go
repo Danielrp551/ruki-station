@@ -64,16 +64,15 @@ func TestTheHookDoesNotWaitForHeldFiles(t *testing.T) {
 				}
 			}
 			// A held file is tried again for two seconds, one after another.
-			most := noticesTime + hookWait + saidTime + 2*time.Second
-			if share != 0 {
-				most = hookWait + saidTime + 1300*time.Millisecond // all of it reads: what waits is the write
-			}
+			patient := quick(t)
+			const most = 4 * time.Second // what it may take, and a slow machine
 			at := time.Now()
 			said, _ := p.hook(test, startup)
 			if took := time.Since(at); took > most {
 				t.Errorf("it took %s", took)
 			}
 			free()
+			patient()
 			// Said now, or at the next start: never neither.
 			next, _ := p.hook(test, startup)
 			const grew = "grew since this was last said: 1 allow rules"

@@ -52,17 +52,22 @@ form such a hook prints. It always ends well, within two seconds.
 `
 
 const (
+	// hookInput bounds what is read of a hook's input, and noticesLog what is
+	// kept of the hook's own faults.
+	hookInput  = 64 << 10
+	noticesLog = 64 << 10
+)
+
+// A test of anything but time gives them more: a machine may be slow.
+var (
 	// noticesTime is how long the hook reads before it says what it has: a
 	// session waits for it.
 	noticesTime = 1500 * time.Millisecond
-	// hookInput bounds what is read of a hook's input, and hookWait how long
-	// it is waited for.
-	hookInput = 64 << 10
-	hookWait  = 200 * time.Millisecond
+	// hookWait is how long the hook's input is waited for.
+	hookWait = 200 * time.Millisecond
 	// saidTime is how long what was told once may take to be remembered: told
 	// again is better than waited for.
-	saidTime   = 300 * time.Millisecond
-	noticesLog = 64 << 10
+	saidTime = 300 * time.Millisecond
 )
 
 // noticesRun says what waits for the owner (design 35, "Notices").
@@ -279,17 +284,24 @@ func noticesHook(args []string, stdin io.Reader, stdout io.Writer) int {
 	// What is said once is spent once it was said, on a session that starts,
 	// and not on one that goes on after its context was made shorter.
 	if all && (source == "startup" || source == "resume" || source == "clear") {
-		done := make(chan error, 1)
-		go func() { done <- w.Remember() }()
-		select {
-		case err := <-done:
-			if err != nil {
-				logNotices(*home, err.Error())
-			}
-		case <-time.After(saidTime):
+		if err := within(saidTime, w.Remember); err != nil {
+			logNotices(*home, err.Error())
 		}
 	}
 	return 0
+}
+
+// within runs do, and waits for it no longer than most: what it does after
+// that is not known.
+func within(most time.Duration, do func() error) error {
+	done := make(chan error, 1)
+	go func() { done <- do() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(most):
+		return nil
+	}
 }
 
 // hookSource is why the session starts, as the hook's input says it, "" when
