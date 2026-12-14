@@ -281,7 +281,7 @@ func TestWhatTheLoopFollows(t *testing.T) {
 		"one stopped":     {ctx: stopped, g: configCmd, o: task},
 	} {
 		var out bytes.Buffer
-		settingsLoop(tc.ctx, tc.g, st, tc.o, tc.r, tc.err, p.log, &out, &out)
+		settingsLoop(tc.ctx, tc.g, st, tc.o, time.Now(), tc.r, tc.err, p.log, &out, &out)
 		if out.Len() > 0 || p.live() != `{"language":"es"}` {
 			t.Errorf("%s: %s, %s", name, out.String(), p.live())
 		}
@@ -292,7 +292,7 @@ func TestWhatTheLoopFollows(t *testing.T) {
 	if asked, why := reconcile.StopAsked(stop, time.Now()); !asked {
 		t.Fatalf("no request: %s", why)
 	}
-	settingsLoop(ctx, configCmd, st, task, reconcile.WorkspaceReport{}, nil, "", io.Discard, io.Discard)
+	settingsLoop(ctx, configCmd, st, task, time.Now(), reconcile.WorkspaceReport{}, nil, "", io.Discard, io.Discard)
 	if p.live() != `{"language":"es"}` {
 		t.Errorf("with a person waiting: %s", p.live())
 	}
@@ -311,7 +311,7 @@ func TestWhatTheLoopFollows(t *testing.T) {
 			p.write(claude, "#!/bin/sh\n")
 		}
 		var out bytes.Buffer
-		settingsLoop(ctx, configCmd, st, task, reconcile.WorkspaceReport{}, nil, "", &out, &out)
+		settingsLoop(ctx, configCmd, st, task, time.Now(), reconcile.WorkspaceReport{}, nil, "", &out, &out)
 		if p.live() != `{"language":"es"}` || !strings.Contains(out.String(), "Settings of test: nothing is written into the file: ") {
 			t.Errorf("with no Claude Code, a script %v: %s\n%s", script, p.live(), out.String())
 		}

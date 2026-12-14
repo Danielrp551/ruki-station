@@ -24,6 +24,8 @@ import (
 type pluginsSaid struct {
 	There  map[string][]string `json:"there"`
 	Differ map[string]string   `json:"differ"`
+	// Last is, by profile, the last of what it had published.
+	Last map[string]string `json:"last,omitempty"`
 }
 
 func (s Station) pluginsSaidPath() string {
@@ -31,7 +33,7 @@ func (s Station) pluginsSaidPath() string {
 }
 
 // absentPath is where it is remembered since when each plugin was seen on and
-// not installed.
+// not installed in a profile that the scheduled cycle is not over.
 func (s Station) absentPath() string {
 	return filepath.Join(s.Config().syncDir(), "notices-absent.json")
 }
@@ -39,8 +41,10 @@ func (s Station) absentPath() string {
 // pluginsWait reads what is to be said of the plugins: those that came to the
 // profiles applied here, and those uninstalled in one, since it was last said;
 // those at more than one version that wait for a word; and those on in the
-// profile whose folder is dir, with no record since a day. The first time,
-// nothing came: what there is was there.
+// profile whose folder is dir and missing since a day, or not in its copy of
+// their marketplace. The first time, nothing came: what there is was there.
+// One that a profile published itself did not come to it: its owner installed
+// it there.
 func (s Station) pluginsWait(dir string, now time.Time) (add func(*notices.Waiting), remember func() error, err error) {
 	var was pluginsSaid
 	data, err := atomicfile.ReadFileLimit(s.pluginsSaidPath(), maxDeclaration)
@@ -55,12 +59,21 @@ func (s Station) pluginsWait(dir string, now time.Time) (add func(*notices.Waiti
 	if err != nil {
 		return nil, nil, err
 	}
-	is := pluginsSaid{There: maps.Clone(was.There), Differ: map[string]string{}}
+	is := pluginsSaid{There: maps.Clone(was.There), Differ: map[string]string{}, Last: maps.Clone(was.Last)}
 	if is.There == nil {
 		is.There = map[string][]string{}
 	}
+	if is.Last == nil {
+		is.Last = map[string]string{}
+	}
+	var loop []string
+	if len(ids) > 0 { // in no group there is none to read
+		if loop, err = s.Looping(); err != nil {
+			return nil, nil, err
+		}
+	}
 	came, went := map[string][]string{}, map[string][]string{} // by plugin, the profiles
-	var absent []string
+	var absent, behind []string
 	for _, id := range ids {
 		r, err := s.ProfileRun(id, s.ClaudeCode())
 		if err != nil {
@@ -72,9 +85,19 @@ func (s Station) pluginsWait(dir string, now time.Time) (add func(*notices.Waiti
 		}
 		before, had := was.There[id]
 		there, in, out := since(before, file, says, conflict)
+		captures, err := r.Captures()
+		if err != nil {
+			captures = nil // what came is said with what it published, then
+		}
+		own := published(captures, was.Last[id])
+		if len(captures) > 0 {
+			is.Last[id] = captures[len(captures)-1].ID
+		}
 		if had {
 			for _, p := range in {
-				came[p] = append(came[p], id)
+				if !own[p] {
+					came[p] = append(came[p], id)
+				}
 			}
 			for _, p := range out {
 				went[p] = append(went[p], id)
@@ -82,7 +105,7 @@ func (s Station) pluginsWait(dir string, now time.Time) (add func(*notices.Waiti
 		}
 		is.There[id] = there
 		if sameFolder(filepath.Dir(r.File), dir) {
-			absent = s.absent(r, now)
+			absent, behind = s.absent(r, slices.Contains(loop, id), now)
 		}
 	}
 	// What differs is of every Claude profile here, applied or not: each is
@@ -108,7 +131,7 @@ func (s Station) pluginsWait(dir string, now time.Time) (add func(*notices.Waiti
 		is.Differ = was.Differ
 	}
 	return func(w *notices.Waiting) {
-			w.Came, w.Went, w.Last, w.Differ, w.Absent = byProfiles(came), byProfiles(went), byProfiles(last), differ, absent
+			w.Came, w.Went, w.Last, w.Differ, w.Absent, w.Behind = byProfiles(came), byProfiles(went), byProfiles(last), differ, absent, behind
 		}, func() error {
 			if data == nil && len(is.There)+len(is.Differ) == 0 {
 				return nil // nothing is applied here: no folder is made for it
@@ -151,6 +174,20 @@ func since(before []string, file, says render.Values, conflict map[string]bool) 
 	}
 	slices.Sort(there)
 	return there, came, went
+}
+
+// published are the plugins that a profile published as turned on, by its log,
+// after the capture whose id is after: all of the log when that one is not in
+// it any more.
+func published(captures []apply.Captured, after string) map[string]bool {
+	out := map[string]bool{}
+	from := slices.IndexFunc(captures, func(c apply.Captured) bool { return c.ID == after }) + 1
+	for _, c := range captures[from:] {
+		if id, _ := render.Plugin(c.Pointer); id != "" {
+			out[id] = render.TurnsOn(c.New)
+		}
+	}
+	return out
 }
 
 // parted tells apart the plugins that went, by profile: those that a profile
@@ -209,16 +246,14 @@ func byProfiles(plugins map[string][]string) []notices.Plugins {
 	return out
 }
 
-// absent are the plugins on in the profile of r that no session of it has
-// installed for a day: seen so by one, and by another a day later.
-func (s Station) absent(r apply.Run, now time.Time) []string {
-	records, err := r.Installed()
+// absent are the plugins missing in the profile of r for a day: since the
+// scheduled cycle saw it, when that is over the profile (loop), or since a
+// session did. behind are those that its copy of their marketplace does not
+// have, which no wait mends.
+func (s Station) absent(r apply.Run, loop bool, now time.Time) (out, behind []string) {
+	list, err := missing(r)
 	if err != nil {
-		return nil // said of the profile
-	}
-	file, says, _, err := r.Members()
-	if err != nil {
-		return nil
+		return nil, nil // said of the profile
 	}
 	var was map[string]time.Time
 	if data, err := atomicfile.ReadFileLimit(s.absentPath(), maxDeclaration); err == nil {
@@ -230,18 +265,32 @@ func (s Station) absent(r apply.Run, now time.Time) []string {
 			is[key] = at // another profile's
 		}
 	}
-	var out []string
-	for ptr, v := range file {
-		id, market := render.Plugin(ptr)
-		if market == "" || !render.TurnsOn(v) || !render.TurnsOn(says[ptr]) || records[id] {
+	n, err := notedOf(r)
+	if err != nil {
+		return nil, nil // the next session says it
+	}
+	tries := n.Tries
+	for _, m := range list {
+		at, ok := was[r.ID+" "+m.ID]
+		switch {
+		case m.Hurdle == OfItsMarket: // a change that waits, and is said so
 			continue
-		}
-		at, ok := was[r.ID+" "+id]
-		if !ok || at.After(now) {
+		case m.Hurdle == OfItsCopy && tries[m.ID].Code != NotOffered: // the word was given, then
+			behind = append(behind, m.ID)
+			continue
+		case loop:
+			at = tries[m.ID].Since
+			if at.IsZero() {
+				continue // the next cycle sees it
+			}
+		case !ok || at.After(now):
 			at = now.UTC()
 		}
-		if is[r.ID+" "+id] = at; now.Sub(at) >= staleAfter {
-			out = append(out, id)
+		if !loop {
+			is[r.ID+" "+m.ID] = at
+		}
+		if now.Sub(at) >= staleAfter {
+			out = append(out, m.ID)
 		}
 	}
 	if !maps.EqualFunc(was, is, time.Time.Equal) {
@@ -249,6 +298,5 @@ func (s Station) absent(r apply.Run, now time.Time) []string {
 			_ = s.keepSaid(s.absentPath(), data) // the next session tries again
 		}
 	}
-	slices.Sort(out)
-	return out
+	return out, behind
 }

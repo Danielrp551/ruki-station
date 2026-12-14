@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Danielrp551/ruki-station/internal/apply"
 	"github.com/Danielrp551/ruki-station/internal/plugins"
@@ -24,6 +25,7 @@ const pluginsUsage = "usage: ruki-station config plugins [--json]\n" +
 	"       ruki-station config plugins --share [--preview]\n" +
 	"       ruki-station config plugins --trust <marketplace> [--off]\n" +
 	"       ruki-station config plugins --update <plugin>@<marketplace> [--preview] [--claude <claude.exe>]\n" +
+	"       ruki-station config plugins --install <plugin>@<marketplace> [--preview] [--claude <claude.exe>]\n" +
 	"       ruki-station config plugins --remove <plugin>@<marketplace>\n"
 
 // marketName is a marketplace's name as it may be given, and said.
@@ -39,18 +41,19 @@ func pluginsRun(args []string, stdout, stderr io.Writer) int {
 	trust := fs.String("trust", "", "let Claude Code bring this marketplace's plugins up to date by itself, in every profile")
 	off := fs.Bool("off", false, "with --trust, no more")
 	update := fs.String("update", "", "bring this plugin to what its author has now, in every profile here that has it")
+	install := fs.String("install", "", "install this plugin now in every profile applied here where it is on and missing, its marketplace fetched again first")
 	remove := fs.String("remove", "", "take this plugin out of every profile, on every machine")
-	preview := fs.Bool("preview", false, "with --share and --update, say what it would do, changing nothing")
-	claude := fs.String("claude", "", "with --update, the Claude Code to use, when it is not the native install's")
+	preview := fs.Bool("preview", false, "with --share, --update and --install, say what it would do, changing nothing")
+	claude := fs.String("claude", "", "with --update and --install, the Claude Code to use, when it is not the native install's")
 	usage := func() int { fmt.Fprint(stderr, pluginsUsage); return 2 }
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		return usage()
 	}
 	given := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
-	allowed := map[string][]string{"share": {"preview"}, "trust": {"off"}, "update": {"preview", "claude"}, "remove": nil, "": {"json"}}
+	allowed := map[string][]string{"share": {"preview"}, "trust": {"off"}, "update": {"preview", "claude"}, "install": {"preview", "claude"}, "remove": nil, "": {"json"}}
 	doing := ""
-	for _, name := range []string{"share", "trust", "update", "remove"} {
+	for _, name := range []string{"share", "trust", "update", "install", "remove"} {
 		if given[name] {
 			if doing != "" {
 				return usage()
@@ -77,6 +80,8 @@ func pluginsRun(args []string, stdout, stderr io.Writer) int {
 		return pluginsTrust(ctx, st, *trust, !*off, stdout, stderr)
 	case doing == "update":
 		return pluginsUpdate(ctx, st, *update, *claude, *preview, stdout, stderr)
+	case doing == "install":
+		return pluginsInstall(ctx, st, *install, *claude, *preview, stdout, stderr)
 	case doing == "remove":
 		return pluginsRemove(ctx, st, *remove, stdout, stderr)
 	case doing != "":
@@ -108,6 +113,16 @@ func plainly(r station.PluginsReport) station.PluginsReport {
 			if u.User != nil {
 				i := plugins.Install{Scope: u.User.Scope, Version: versionPlain.FindString(u.User.Version), Commit: versionPlain.FindString(u.User.Commit), Auto: u.User.Auto}
 				u.User = &i
+			}
+			var needs []string
+			for _, id := range u.Needs {
+				needs = append(needs, pluginSaid(id))
+			}
+			u.Needs = needs
+			if u.Missing != nil && !codePlain.MatchString(u.Missing.Code) {
+				m := *u.Missing
+				m.Code = ""
+				u.Missing = &m
 			}
 			uses = append(uses, u)
 		}
@@ -164,7 +179,7 @@ func pluginsSay(st station.Station, asJSON bool, stdout, stderr io.Writer) int {
 	} else {
 		fmt.Fprintf(stdout, "Plugins of this machine's Claude profiles (%d):\n", len(r.Plugins))
 	}
-	var differ []string
+	var differ, missing []string
 	for _, p := range r.Plugins {
 		said := pluginSaid(p.ID)
 		fmt.Fprintf(stdout, "  %s%s\n", said, pluginNotes(p))
@@ -173,6 +188,9 @@ func pluginsSay(st station.Station, asJSON bool, stdout, stderr io.Writer) int {
 		}
 		if p.Differs && !p.Levels && plugins.ID.MatchString(p.ID) {
 			differ = append(differ, p.ID)
+		}
+		if slices.ContainsFunc(p.Uses, func(u station.PluginUse) bool { return u.Missing != nil && waitsForTheOwner(*u.Missing) }) {
+			missing = append(missing, p.ID) // plain: what is not is never counted as missing
 		}
 	}
 	if len(r.Markets) > 0 {
@@ -197,6 +215,9 @@ func pluginsSay(st station.Station, asJSON bool, stdout, stderr io.Writer) int {
 				fmt.Fprintf(stdout, "    in %s it waits: %s\n", id, m.Waits[id])
 			}
 		}
+	}
+	for _, id := range missing {
+		fmt.Fprintf(stdout, "To install it now where it is missing, at the owner's word:\n  ruki-station config plugins --install %s\n", id)
 	}
 	for _, id := range differ {
 		fmt.Fprintf(stdout, "To bring every profile to what its author has now, at the owner's word:\n  ruki-station config plugins --update %s\n", id)
@@ -253,9 +274,19 @@ func usesSaid(p station.PluginStand) []string {
 		}
 		switch {
 		case u.User != nil:
-			parts = append(parts, versionSaid(*u.User))
-		case p.Market != "" && u.File == "on":
+			said := versionSaid(*u.User)
+			if u.NoFiles {
+				said += " by its record, and its files are not here"
+			}
+			parts = append(parts, said)
+		case p.Market != "" && u.File == "on" && u.Missing == nil: // not looked at, or not the group's
 			parts = append(parts, "not installed yet: a session of it does that")
+		}
+		if u.Missing != nil {
+			parts = append(parts, "not installed: "+absenceSaid(*u.Missing))
+		}
+		if len(u.Needs) > 0 {
+			parts = append(parts, "not loaded: "+needsSaid(u.Needs))
 		}
 		if u.Elsewhere > 0 {
 			parts = append(parts, fmt.Sprintf("%d more for one folder each", u.Elsewhere))
@@ -274,6 +305,67 @@ func usesSaid(p station.PluginStand) []string {
 		out = append(out, strings.Join(by[line], ", ")+": "+line)
 	}
 	return out
+}
+
+// needsSaid is why a plugin that is installed is not loaded.
+func needsSaid(needs []string) string {
+	var out []string
+	for _, id := range needs {
+		out = append(out, pluginSaid(id))
+	}
+	return "it needs what is not on here: " + strings.Join(out, ", ")
+}
+
+// absenceSaid is what is to come of a plugin that is missing in a profile, and
+// what came of it.
+func absenceSaid(a station.Absence) string {
+	next := "a session of it does that"
+	switch {
+	case a.Hurdle == station.OfItsMarket:
+		return "its marketplace waits for a word"
+	case a.Hurdle == station.Undeclared:
+		return "no marketplace of that name is declared, so no session loads it"
+	case a.Code == station.NotOffered && (a.Hurdle == station.OfItsCopy || a.Stale):
+		next = "its marketplace does not have it, as last fetched, so it may be turned off, or taken out of all"
+	case a.Hurdle == station.OfItsName:
+		return "only a session of it may, as its name is not plain"
+	case a.Hurdle == station.OfASession:
+		next = "a session of it fetches its marketplace first"
+	case a.Hurdle == station.OfItsCopy:
+		next = "its copy of the marketplace does not have it, and is fetched again at the owner's word"
+	case a.Cycle:
+		next = "the scheduled cycle does that"
+	case a.Applied:
+		next = "a session of it may, and the owner's word does"
+	}
+	if a.Tries == 0 {
+		return next
+	}
+	return next + "; " + triedSaid(a.Try)
+}
+
+// triedSaid is how many times something was tried, and what came of the last.
+func triedSaid(t station.Try) string {
+	code := t.Code
+	switch {
+	case code == "":
+		code = "not waited for to its end"
+	case !codePlain.MatchString(code):
+		code = "for a reason that is not plain"
+	}
+	times := "once"
+	if t.Tries > 1 {
+		times = fmt.Sprintf("%d times", t.Tries)
+	}
+	return fmt.Sprintf("tried %s, the last at %s: %s", times, t.At.Local().Format(time.DateTime), code)
+}
+
+var codePlain = regexp.MustCompile(`^[a-z_]{1,40}$`)
+
+// waitsForTheOwner tells whether the owner's word is what installs it, or may
+// where the scheduled cycle could not.
+func waitsForTheOwner(a station.Absence) bool {
+	return a.Applied && a.Hurdle.ByWord() && (a.Hurdle == station.OfItsCopy || a.Tries > 0 || !a.Cycle)
 }
 
 func pluginsShare(ctx context.Context, st station.Station, preview bool, stdout, stderr io.Writer) int {
@@ -372,16 +464,12 @@ func pluginsUpdate(ctx context.Context, st station.Station, id, exe string, prev
 	if exe == "" {
 		exe = st.ClaudeCode()
 	}
-	if err := (apply.Claude{Exe: exe}).Native(); err != nil {
+	if err := pluginProgram(exe); err != nil {
 		return fail(stderr, err)
-	}
-	if v := claudeVersion(exe); !plugins.Enough(v) {
-		fmt.Fprintf(stderr, "ruki-station: the Claude Code at %s is %q: plugins are updated with %s or later\n", exe, v, plugins.Least)
-		return 1
 	}
 	code := 0
 	ended := map[string]bool{}
-	err = st.LevelPlugin(ctx, plugins.Claude{Exe: exe, Dir: st.PluginCalls(), Env: updateEnv()}, id, func(l station.Leveled) {
+	err = st.LevelPlugin(ctx, plugins.Claude{Exe: exe, Dir: st.PluginCalls(), Env: pluginEnv()}, id, func(l station.Leveled) {
 		switch {
 		case l.Err != nil:
 			code = 1
@@ -420,6 +508,77 @@ func pluginsUpdate(ctx context.Context, st station.Station, id, exe string, prev
 	return code
 }
 
-// updateEnv is what a plugin update runs with beside the rest; a test sets
+// pluginProgram tells whether the Claude Code at exe can be asked to do
+// something with a plugin.
+func pluginProgram(exe string) error {
+	if err := (apply.Claude{Exe: exe}).Native(); err != nil {
+		return err
+	}
+	if v := claudeVersion(exe); !plugins.Enough(v) {
+		return fmt.Errorf("the Claude Code at %s is %q: plugins are installed and updated with %s or later", exe, v, plugins.Least)
+	}
+	return nil
+}
+
+func pluginsInstall(ctx context.Context, st station.Station, id, exe string, preview bool, stdout, stderr io.Writer) int {
+	if !plugins.ID.MatchString(id) {
+		fmt.Fprint(stderr, pluginsUsage)
+		return 2
+	}
+	said := func(l station.Left) string {
+		return absenceSaid(station.Absence{Hurdle: l.Hurdle, Stale: l.Stale, Applied: true, Try: l.Try})
+	}
+	if preview {
+		lefts, runs, err := st.MissingIn(id)
+		if err != nil {
+			return workspaceFail(configCmd, stderr, err)
+		}
+		fmt.Fprintf(stdout, "%s is missing in these (nothing is changed now). Where it can be, its marketplace's copy would be fetched again first, and then the plugin, as its author has it now:\n", id)
+		for i, l := range lefts {
+			would := "would be installed"
+			if !l.Hurdle.ByWord() {
+				would = "would not be: " + said(l)
+			}
+			fmt.Fprintf(stdout, "  %s: %s\n", runs[i].ID, would)
+		}
+		return 0
+	}
+	if exe == "" {
+		exe = st.ClaudeCode()
+	}
+	if err := pluginProgram(exe); err != nil {
+		return fail(stderr, err)
+	}
+	code := 0
+	err := st.InstallPlugin(ctx, plugins.Claude{Exe: exe, Dir: st.PluginCalls(), Env: pluginEnv()}, id, func(p station.Placed) {
+		if p.Did.ID != "" {
+			fmt.Fprintf(stdout, "  %s: installed, %s. A session has it at its next start.\n", p.Profile, versionSaid(plugins.Install{Version: p.Did.Version}))
+		}
+		switch {
+		case p.Err != nil:
+			fmt.Fprintf(stdout, "  %s: %s\n", p.Profile, oneLine(p.Err))
+		case p.Did.ID != "":
+			return
+		case p.Already:
+			fmt.Fprintf(stdout, "  %s: it is installed already, meanwhile\n", p.Profile)
+			return
+		case p.Gone:
+			fmt.Fprintf(stdout, "  %s: it is not on there any more\n", p.Profile)
+			return
+		default:
+			fmt.Fprintf(stdout, "  %s: not installed: %s\n", p.Profile, said(p.Left))
+		}
+		code = 1
+	})
+	if err != nil {
+		return workspaceFail(configCmd, stderr, err)
+	}
+	return code
+}
+
+// oneLine is an error in one line, however many there are in it.
+func oneLine(err error) string { return strings.ReplaceAll(err.Error(), "\n", "; ") }
+
+// pluginEnv is what a plugin command runs with beside the rest; a test sets
 // its own.
-var updateEnv = func() []string { return nil }
+var pluginEnv = func() []string { return nil }

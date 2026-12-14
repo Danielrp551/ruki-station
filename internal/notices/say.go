@@ -42,9 +42,10 @@ type Waiting struct {
 	// uninstalled in the one that still had them. Differ are those that this
 	// machine's profiles have at more than one version, and that do not update
 	// themselves; Absent those on in the session's profile and not installed
-	// for longer than they should.
-	Came, Went, Last []Plugins
-	Differ, Absent   []string
+	// for longer than they should, and Behind those that its copy of their
+	// marketplace does not have.
+	Came, Went, Last       []Plugins
+	Differ, Absent, Behind []string
 	// WidenedUnknown is set when what was last said of it does not read: what
 	// is new cannot be told.
 	WidenedUnknown bool
@@ -226,6 +227,9 @@ func Lines(w Waiting) (lines []Line, all bool) {
 	if n := len(w.Absent); n > 0 {
 		add(look, "%s on in this profile and not installed for a day or more: %s", map[bool]string{true: "a plugin is", false: fmt.Sprintf("%d plugins are", n)}[n == 1], plugins(w.Absent))
 	}
+	if n := len(w.Behind); n > 0 {
+		add(look, "%s on in this profile, but not in its copy of the marketplace, which is fetched again at your word: %s", map[bool]string{true: "a plugin is", false: fmt.Sprintf("%d plugins are", n)}[n == 1], plugins(w.Behind))
+	}
 	if len(others) > 0 {
 		add("ruki-station config status", "changes wait for a word in other profiles: %s", strings.Join(others, ", "))
 	}
@@ -243,7 +247,7 @@ func Lines(w Waiting) (lines []Line, all bool) {
 	}
 	once := len(out)
 	for _, c := range w.Came {
-		add(look, "%s came to %s, for a session to install as it starts: %s", pluginCount(len(c.IDs)), those(c.Profiles), plugins(c.IDs))
+		add(look, "%s came to %s: %s", pluginCount(len(c.IDs)), those(c.Profiles), plugins(c.IDs))
 	}
 	for _, c := range w.Went {
 		add(look, "%s uninstalled in %s, and stays in the others: %s", wasOrWere(len(c.IDs)), those(c.Profiles), plugins(c.IDs))
@@ -252,7 +256,7 @@ func Lines(w Waiting) (lines []Line, all bool) {
 		add(look, "%s uninstalled in %s, and no other profile here has it: %s", wasOrWere(len(c.IDs)), those(c.Profiles), plugins(c.IDs))
 	}
 	if n := len(w.Differ); n > 0 {
-		add(look, "%s not at one version in this machine's profiles, and waits for a word to be leveled: %s", map[bool]string{true: "a plugin is", false: fmt.Sprintf("%d plugins are", n)}[n == 1], plugins(w.Differ))
+		add(look, "%s not at one version in this machine's profiles, and %s for a word to be leveled: %s", map[bool]string{true: "a plugin is", false: fmt.Sprintf("%d plugins are", n)}[n == 1], wait(n), plugins(w.Differ))
 	}
 	for _, v := range w.Widened {
 		add("ruki-station config versions profiles/"+v.Profile+"/settings.json", "what %s may do grew since this was last said: %s", the(v.Profile), counted(v.Kinds))
@@ -305,10 +309,14 @@ func text(lines []Line) string {
 // Text is lines as a person reads them, "" for none.
 func Text(lines []Line) string { return text(lines) }
 
-// context is what Claude is told: the same, and what to do with it.
-func context(lines []Line) string {
+// context is what Claude is told: the same, what to do with it, and where the
+// program is, which the PATH may not say.
+func context(lines []Line, program string) string {
 	var b strings.Builder
 	b.WriteString("Ruki Station, for the owner of this machine. Tell them, in their language, at the first chance, and ask in the chat before running anything that changes something; run it only on a yes.")
+	if program != "" {
+		b.WriteString(" ruki-station may not be on the PATH: it is " + program + ".")
+	}
 	for _, l := range lines {
 		b.WriteString("\n- " + l.What + ". To look, changing nothing: " + l.Command)
 	}
@@ -316,14 +324,15 @@ func context(lines []Line) string {
 }
 
 // Hook is what a SessionStart hook prints for lines: the same on the owner's
-// screen and for Claude. "" for none: a session is not told that all is well.
-func Hook(lines []Line) (string, error) {
+// screen and for Claude, who is told that this program is at program. "" for
+// no lines: a session is not told that all is well.
+func Hook(lines []Line, program string) (string, error) {
 	if len(lines) == 0 {
 		return "", nil
 	}
 	data, err := json.Marshal(map[string]any{
 		"systemMessage":      text(lines),
-		"hookSpecificOutput": map[string]string{"hookEventName": "SessionStart", "additionalContext": context(lines)},
+		"hookSpecificOutput": map[string]string{"hookEventName": "SessionStart", "additionalContext": context(lines, program)},
 	})
 	if err != nil {
 		return "", fmt.Errorf("notices: %w", err)

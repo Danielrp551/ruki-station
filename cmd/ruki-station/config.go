@@ -35,7 +35,8 @@ The AI tools' configuration (milestone 4):
   ruki-station config apply --profile <id> --show <name> | --log | --undo <capture> | --repair
   ruki-station config apply --enable <id> | --disable <id>
   ruki-station config plugins [--json] | --share [--preview] | --trust <marketplace> [--off]
-  ruki-station config plugins --update <plugin>@<marketplace> [--preview] | --remove <plugin>@<marketplace>
+  ruki-station config plugins --update <plugin>@<marketplace> [--preview] | --install <plugin>@<marketplace> [--preview]
+  ruki-station config plugins --remove <plugin>@<marketplace>
 
 The config group keeps the declarations of that configuration the same on
 every machine, in a group of its own beside memory's and the workspace's,
@@ -178,8 +179,10 @@ The plugins and the marketplaces of a profile go with its settings, beside
 what Claude Code's own records say was done: one installed in a profile is
 every Claude profile's, on every machine; one turned off, or uninstalled, is
 so in that profile alone; and one that an old copy of the file brings back, or
-writes away, is nobody's word, and is put back or waits. Ruki installs
-nothing: a session installs what its settings turn on, as it starts.
+writes away, is nobody's word, and is put back or waits. A session installs
+what comes from a marketplace it has not met, as it starts; the scheduled cycle
+installs the rest of what is on and not there, by Claude Code's own command
+with settings made for that call, so that nothing else is turned on.
 
 config plugins says how each plugin stands in this machine's Claude profiles,
 and what waits, reaching no network. --share says once, for every Claude
@@ -188,8 +191,10 @@ the plugins of a marketplace up to date by itself, in each profile that is
 used, as it does those of Anthropic's own; --off takes it back, and a
 marketplace that comes is not trusted. --update brings one, in every profile
 here that has it, to what its author has now, by Claude Code's own commands,
-which are not shown a login; --remove takes one out of every profile on every
-machine, and leaves its files. The last four are the owner's to ask.
+which are not shown a login; --install installs one now in every profile here
+where it is on and missing, its marketplace fetched again first; --remove takes
+one out of every profile on every machine, and leaves its files. The last five
+are the owner's to ask.
 `
 
 // configLaunchers are the folders whose scripts may start Claude Code

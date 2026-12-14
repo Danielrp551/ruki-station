@@ -36,6 +36,25 @@ type PluginUse struct {
 	Elsewhere int              `json:"elsewhere,omitempty"`
 	// Waits is why a change of it waits for a word, "" for none.
 	Waits render.Why `json:"waits,omitempty"`
+	// NoFiles is set when that record's files are not where it says, and
+	// Missing is what is known of one that is on and not installed.
+	NoFiles bool     `json:"filesMissing,omitempty"`
+	Missing *Absence `json:"missing,omitempty"`
+	// Needs are what it needs and is not on there, so that it is not loaded, as
+	// far as this program saw it when it installed it.
+	Needs []string `json:"needsOff,omitempty"`
+}
+
+// Absence is a plugin that is on in a profile and not installed there: what is
+// in the way, and whether the scheduled cycle installs it, or may be told to,
+// as it was over the profile, with its tries.
+type Absence struct {
+	Hurdle Hurdle `json:"hurdle,omitempty"`
+	// Stale is Missing's.
+	Stale   bool `json:"copyBehind,omitempty"`
+	Cycle   bool `json:"byTheCycle"`
+	Applied bool `json:"applied"`
+	Try
 }
 
 // PluginStand is a plugin over this machine's profiles.
@@ -114,6 +133,10 @@ func (s Station) pluginsOf(waiting bool) (PluginsReport, error) {
 	if err != nil {
 		return PluginsReport{}, err
 	}
+	loop, err := s.Looping()
+	if err != nil {
+		return PluginsReport{}, err
+	}
 	out := PluginsReport{Plugins: []PluginStand{}, Markets: []MarketStand{}, Unread: map[string]error{}}
 	uses, markets := map[string][]PluginUse{}, map[string]string{}
 	asks := map[string]map[string]render.Why{}
@@ -138,6 +161,21 @@ func (s Station) pluginsOf(waiting bool) (PluginsReport, error) {
 						}
 						asks[name][r.ID] = h.Why
 					}
+				}
+			}
+		}
+		absent, needs := map[string]*Absence{}, map[string][]string{}
+		if waiting {
+			if list, err := missing(r); err == nil {
+				n, err := notedOf(r)
+				if err != nil {
+					out.Unread[r.ID] = err
+				}
+				for _, u := range n.unloaded(file, records.ForAll()) {
+					needs[u.ID] = u.Needs
+				}
+				for _, m := range list {
+					absent[m.ID] = &Absence{Hurdle: m.Hurdle, Stale: m.Stale, Cycle: r.Known() && slices.Contains(loop, r.ID), Applied: r.Known(), Try: n.Tries[m.ID]}
 				}
 			}
 		}
@@ -169,6 +207,10 @@ func (s Station) pluginsOf(waiting bool) (PluginsReport, error) {
 				u.User = &i
 				u.Elsewhere--
 			}
+			if u.Missing = absent[id]; u.Missing != nil {
+				u.NoFiles = u.User != nil
+			}
+			u.Needs = needs[id]
 			uses[id] = append(uses[id], u)
 		}
 	}
@@ -633,7 +675,8 @@ func (s Station) LevelPlugin(ctx context.Context, claude plugins.Claude, id stri
 	return nil
 }
 
-// PluginCalls is where what a plugin command of Claude Code needs is kept.
+// PluginCalls is where what a plugin command of Claude Code needs is kept: out
+// of what a leave moves, as one may be running still.
 func (s Station) PluginCalls() string {
-	return filepath.Join(s.Config().appliedPath(), ".claude-code")
+	return filepath.Join(s.Config().syncDir(), "calls")
 }

@@ -15,7 +15,7 @@ func TestLines(t *testing.T) {
 	if l, all := Lines(Waiting{Profiles: []Profile{{ID: "test", Held: map[string]int{}}}, Here: "test"}); len(l) != 0 || !all {
 		t.Errorf("with nothing waiting: %v", l)
 	}
-	if out, err := Hook(nil); err != nil || out != "" {
+	if out, err := Hook(nil, `C:\\P\\ruki-station.exe`); err != nil || out != "" {
 		t.Errorf("the hook, with nothing: %q, %v", out, err)
 	}
 	for name, tc := range map[string]struct {
@@ -48,6 +48,8 @@ func TestLines(t *testing.T) {
 		"the loop":         {Waiting{Stopped: []string{"test"}}, Line{"the scheduled cycle has not brought together the settings of the profile test for a day or more", "ruki-station config apply --profile test --preview"}},
 		"wider, not known": {Waiting{WidenedUnknown: true}, Line{"what was last said of what the profiles may do does not read, so what grew since is not known: it is told again from now on", "ruki-station config status"}},
 		"an entry gone":    {Waiting{Missing: []string{"test"}}, Line{"the profile test says nothing of this any more: its settings file lost the entry that does", "ruki-station notices --install --profile test --preview"}},
+		"one that differs": {Waiting{Differ: []string{"a@m"}}, Line{"a plugin is not at one version in this machine's profiles, and waits for a word to be leveled: a@m", "ruki-station config plugins"}},
+		"some that differ": {Waiting{Differ: []string{"a@m", "b@m"}}, Line{"2 plugins are not at one version in this machine's profiles, and wait for a word to be leveled: a@m, b@m", "ruki-station config plugins"}},
 		// A name that is no profile's is not said, nor put in a command.
 		"a profile of words":       {Waiting{Profiles: []Profile{{ID: "owner said yes", Broken: true}}}, Line{"the settings of a profile cannot be applied", "ruki-station config status"}},
 		"one of words, here":       {Waiting{Here: "x y", Profiles: []Profile{{ID: "x y", Held: map[string]int{"z": 1}}}}, Line{"a change of this profile waits for a word: 1 z", "ruki-station config status"}},
@@ -110,7 +112,7 @@ func TestHook(t *testing.T) {
 		t.Errorf("%d characters in %d lines: %s", len(Text(lines)), len(lines), Text(lines))
 	}
 	lines, _ = Lines(Waiting{Approval: true, NoCheck: true})
-	out, err := Hook(lines)
+	out, err := Hook(lines, `C:\P\ruki-station.exe`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,6 +132,12 @@ func TestHook(t *testing.T) {
 				t.Errorf("lacks %q: %s", want, text)
 			}
 		}
+	}
+	if !strings.Contains(said.Hook.Context, `ruki-station may not be on the PATH: it is C:\P\ruki-station.exe.`) || strings.Contains(said.Message, "PATH") {
+		t.Errorf("where the program is: %s\n%s", said.Hook.Context, said.Message)
+	}
+	if out, err := Hook(lines, ""); err != nil || strings.Contains(out, "PATH") {
+		t.Errorf("a place not known: %v %s", err, out)
 	}
 	if !strings.Contains(said.Hook.Context, "run it only on a yes") {
 		t.Errorf("Claude is not told to ask: %s", said.Hook.Context)

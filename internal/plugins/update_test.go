@@ -26,8 +26,10 @@ type ran struct {
 	Args []string
 	Env  map[string]string
 	Dir  string
-	// Login is what the folder it is told to look for a login in holds.
-	Login []string
+	// Login is what the folder it is told to look for a login in holds, and
+	// Settings those of the folder that it is told is the profile's.
+	Login    []string
+	Settings string
 }
 
 func fake(args []string) int {
@@ -41,6 +43,8 @@ func fake(args []string) int {
 	for _, f := range files {
 		r.Login = append(r.Login, f.Name())
 	}
+	settings, _ := os.ReadFile(filepath.Join(r.Env["CLAUDE_CONFIG_DIR"], "settings.json"))
+	r.Settings = string(settings)
 	dir := os.Getenv("FAKE_DIR")
 	n, _ := os.ReadDir(dir)
 	data, _ := json.Marshal(r)
@@ -104,7 +108,8 @@ func TestUpdate(t *testing.T) {
 	}
 	for _, r := range got {
 		for name, value := range map[string]string{"CLAUDE_CONFIG_DIR": `C:\p`, "CLAUDECODE": "", "ANTHROPIC_API_KEY": "", "DISABLE_AUTOUPDATER": "1",
-			"CLAUDE_CODE_PLUGIN_PREFER_HTTPS": "1", "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"} {
+			"CLAUDE_CODE_PLUGIN_PREFER_HTTPS": "1", "CLAUDE_CODE_PLUGIN_KEEP_MARKETPLACE_ON_FAILURE": "1", "CLAUDE_CODE_PLUGIN_CACHE_DIR": "", "CLAUDE_CODE_PLUGIN_GIT_TIMEOUT_MS": "",
+			"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"} {
 			if r.Env[name] != value {
 				t.Errorf("%v with %s=%q", r.Args, name, r.Env[name])
 			}
@@ -133,10 +138,10 @@ func TestUpdate(t *testing.T) {
 func TestUpdateThatFails(t *testing.T) {
 	for _, tc := range [][2]string{
 		{`{"outcome":"failed","failureCode":"error_in_use","message":"https://u:secret@h"}`, "error_in_use"},
-		{`{"outcome":"failed","message":"https://u:secret@h"}`, "it gave no reason"},
-		{`{"outcome":"failed","failureCode":"Please run: rm -rf","message":"x"}`, "it gave no reason"},
-		{`fatal: https://u:secret@h`, "it gave no answer"},
-		{`{"outcome":"maybe"}`, "it gave no reason"},
+		{`{"outcome":"failed","message":"https://u:secret@h"}`, NoReason},
+		{`{"outcome":"failed","failureCode":"Please run: rm -rf","message":"x"}`, NoReason},
+		{`fatal: https://u:secret@h`, NoAnswer},
+		{`{"outcome":"maybe"}`, NoReason},
 	} {
 		said, want := tc[0], tc[1]
 		c, dir := claude(t, "FAKE_SAYS_MARKETPLACE="+said)
@@ -157,8 +162,18 @@ func TestUpdateThatFails(t *testing.T) {
 	}
 	c, _ := claude(t)
 	c.Exe = filepath.Join(t.TempDir(), "none.exe")
-	if err := c.Update(t.Context(), `C:\p`, "a@m"); err == nil {
-		t.Error("a program that is not there")
+	if err := c.Update(t.Context(), `C:\p`, "a@m"); !errors.Is(err, ErrNotBegun) {
+		t.Errorf("a program that is not there: %v", err)
+	}
+	if left, _ := os.ReadDir(c.Dir); len(left) > 0 {
+		t.Errorf("left %v", left)
+	}
+	c, _ = claude(t)
+	if err := os.WriteFile(c.Dir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Update(t.Context(), `C:\p`, "a@m"); !errors.Is(err, ErrNotBegun) {
+		t.Errorf("with nowhere to run it: %v", err)
 	}
 }
 

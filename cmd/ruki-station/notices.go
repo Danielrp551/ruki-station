@@ -48,7 +48,8 @@ takes the entry out of any other here at once.
 
 With --hook it is what a Claude Code session start runs (--home names this
 program's folder): the same lines on the owner's screen and for Claude, in the
-form such a hook prints. It always ends well, within two seconds.
+form such a hook prints. It always ends well, within two seconds, and says
+nothing in a session that nobody attends, as that of claude -p.
 `
 
 const (
@@ -252,6 +253,12 @@ func noticesHook(args []string, stdin io.Reader, stdout io.Writer) int {
 			logNotices(*home, fmt.Sprintf("stopped: %v", r))
 		}
 	}()
+	// A session with nobody there, as a script's claude -p, would use up what
+	// is said once. Claude Code says so by this, in no document: with none, or
+	// another value, somebody is.
+	if os.Getenv("CLAUDE_CODE_SESSION_ATTENDED") == "0" {
+		return 0
+	}
 	user, err := os.UserHomeDir()
 	if err != nil {
 		logNotices(*home, err.Error())
@@ -270,7 +277,7 @@ func noticesHook(args []string, stdin io.Reader, stdout io.Writer) int {
 		logNotices(*home, fmt.Sprintf("not read: %v", w.Unread))
 	}
 	lines, all := notices.Lines(w.Waiting)
-	out, err := notices.Hook(lines)
+	out, err := notices.Hook(lines, programSaid(os.Executable()))
 	if err != nil {
 		logNotices(*home, err.Error())
 		return 0
@@ -289,6 +296,21 @@ func noticesHook(args []string, stdin io.Reader, stdout io.Writer) int {
 		}
 	}
 	return 0
+}
+
+// programSaid is where this program is, as both shells that Claude Code runs
+// commands with take it: Git Bash drops the backslashes, and PowerShell runs
+// nothing that is quoted, so only a path with a space is. "" when that is not
+// known.
+func programSaid(path string, err error) string {
+	path = filepath.ToSlash(path)
+	switch {
+	case err != nil:
+		return ""
+	case strings.Contains(path, " "):
+		return `"` + path + `"`
+	}
+	return path
 }
 
 // within runs do, and waits for it no longer than most: what it does after

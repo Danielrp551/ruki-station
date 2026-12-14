@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Danielrp551/ruki-station/internal/apply"
+	"github.com/Danielrp551/ruki-station/internal/plugins"
 	"github.com/Danielrp551/ruki-station/internal/reconcile"
 	core "github.com/Danielrp551/ruki-station/internal/render"
 	"github.com/Danielrp551/ruki-station/internal/station"
@@ -22,14 +23,15 @@ import (
 // ended well and whole: one that failed brought nothing, one never approved
 // waits for a person, whose preview is to stay what it was, and one cut was
 // asked to make room. Each is said and logged as it ends, the cycle itself
-// before them: this may be stopped in the middle.
-func settingsLoop(ctx context.Context, g rootedCmd, st station.Station, o station.WorkspaceOptions, r reconcile.WorkspaceReport, cycleErr error, logPath string, stdout, stderr io.Writer) {
+// before them: this may be stopped in the middle. Then it installs the plugins
+// that are missing in them (design 43); the cycle began at began.
+func settingsLoop(ctx context.Context, g rootedCmd, st station.Station, o station.WorkspaceOptions, began time.Time, r reconcile.WorkspaceReport, cycleErr error, logPath string, stdout, stderr io.Writer) {
 	if g.name != configCmd.name || !o.Unattended || cycleErr != nil || r.Cut || ctx.Err() != nil {
 		return
 	}
 	say := func(of string, done, notes []string) {
 		for _, line := range slices.Concat(done, notes) {
-			fmt.Fprintf(stdout, "S%s: %s\n", of[1:], line)
+			fmt.Fprintf(stdout, "%s%s: %s\n", strings.ToUpper(of[:1]), of[1:], line)
 		}
 		if logPath == "" {
 			return
@@ -38,6 +40,10 @@ func settingsLoop(ctx context.Context, g rootedCmd, st station.Station, o statio
 			fmt.Fprintln(stderr, "ruki-station: the log could not be kept:", err)
 		}
 	}
+	exe := st.ClaudeCode()
+	claude := plugins.Claude{Exe: exe, Dir: st.PluginCalls(), Env: pluginEnv()}
+	ready := func(context.Context) error { return pluginProgram(exe) }
+	_ = st.TakeOutLoop(ctx, claude, ready) // what it could not do is said below
 	err := st.ApplyLoop(ctx, func(l station.Looped) {
 		done, notes := saidLooped(l)
 		say("settings of "+l.ID, done, notes)
@@ -47,6 +53,44 @@ func settingsLoop(ctx context.Context, g rootedCmd, st station.Station, o statio
 		notes = []string{fmt.Sprintf("which to bring together is not known: %v", err)}
 	}
 	say("settings of the profiles", nil, notes)
+	if err != nil {
+		return
+	}
+	err = st.InstallLoop(ctx, began, claude, ready, func(i station.Installs) {
+		done, notes := saidInstalls(i)
+		say("plugins of "+i.Profile, done, notes)
+	})
+	if notes = nil; err != nil {
+		notes = []string{fmt.Sprintf("of which to install them is not known: %v", err)}
+	}
+	say("plugins of the profiles", nil, notes)
+}
+
+// saidInstalls is what was installed in one profile, a line each, and apart
+// what is missing still, which is the same at each cycle until it is tried
+// again: the names are others', and so are said as they may be.
+func saidInstalls(i station.Installs) (done, notes []string) {
+	for _, d := range i.Done {
+		done = append(done, fmt.Sprintf("installed %s, %s", pluginSaid(d.ID), versionSaid(plugins.Install{Version: d.Version})))
+	}
+	for _, id := range i.Undone {
+		done = append(done, fmt.Sprintf("uninstalled while it came, and so it is: %s", pluginSaid(id)))
+	}
+	for _, l := range i.Left {
+		notes = append(notes, fmt.Sprintf("not installed, %s: %s", pluginSaid(l.ID), absenceSaid(station.Absence{Hurdle: l.Hurdle, Stale: l.Stale, Cycle: true, Applied: true, Try: l.Try})))
+	}
+	for _, id := range slices.Sorted(maps.Keys(i.Leftovers)) {
+		if l := i.Leftovers[id]; l.Tries > 0 {
+			notes = append(notes, fmt.Sprintf("came with another that needs it, or after its uninstall, and its record could not be taken out yet, %s: %s", pluginSaid(id), triedSaid(l.Try)))
+		}
+	}
+	for _, u := range i.Unloaded {
+		notes = append(notes, fmt.Sprintf("installed and not loaded, %s: %s", pluginSaid(u.ID), needsSaid(u.Needs)))
+	}
+	if i.Err != nil {
+		notes = append(notes, "nothing more is installed now: "+oneLine(i.Err))
+	}
+	return done, notes
 }
 
 // saidLooped is what was done of one profile, a line each, and apart what

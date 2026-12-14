@@ -340,6 +340,9 @@ func TestPluginsFromAFolder(t *testing.T) {
 
 // TestMain lets the test program be Claude Code, updating a plugin.
 func TestMain(m *testing.M) {
+	if world := os.Getenv("FAKE_INSTALLS"); world != "" && len(os.Args) > 1 && os.Args[1] == "plugin" {
+		os.Exit(fakeInstalls(world, os.Args[2:]))
+	}
 	if version := os.Getenv("FAKE_UPDATES_TO"); version != "" && len(os.Args) > 1 && os.Args[1] == "plugin" {
 		os.Exit(fakeUpdate(version, os.Args[2:]))
 	}

@@ -34,6 +34,14 @@ func quick(t *testing.T) (patient func()) {
 // does, its input said.
 func (p profileAt) hook(dir, input string) (said, context string) {
 	p.t.Helper()
+	return p.hookOf("1", dir, input)
+}
+
+// hookOf is hook in a session of which Claude Code says, by attended, whether
+// somebody is there.
+func (p profileAt) hookOf(attended, dir, input string) (said, context string) {
+	p.t.Helper()
+	p.t.Setenv("CLAUDE_CODE_SESSION_ATTENDED", attended)
 	p.t.Setenv("CLAUDE_CONFIG_DIR", dir)
 	defer p.t.Setenv("CLAUDE_CONFIG_DIR", "")
 	// What a settings file's env says is not followed.
@@ -94,6 +102,9 @@ func TestNotices(t *testing.T) {
 	said, context := p.hook(test, startup)
 	if want := "a change of this profile waits for a word: 1 that may be a secret"; !strings.Contains(said, want) || !strings.Contains(context, want) {
 		t.Errorf("here: %s\n%s", said, context)
+	}
+	if exe := programSaid(os.Executable()); !strings.Contains(context, "ruki-station may not be on the PATH: it is "+exe+".") || strings.Contains(said, exe) {
+		t.Errorf("where the program is: %s", context)
 	}
 	if said, _ = p.hook(work, startup); !strings.Contains(said, "in other profiles: test (1)") {
 		t.Errorf("elsewhere: %s", said)
@@ -313,6 +324,18 @@ func TestTheHookIsNeverInTheWay(t *testing.T) {
 }
 
 // What was said is remembered in its time, or left: a session does not wait.
+func TestWhereTheProgramIsSaidToBe(t *testing.T) {
+	t.Parallel()
+	for path, want := range map[string]string{filepath.Join("P", "ruki-station.exe"): "P/ruki-station.exe", filepath.Join("a b", "x"): `"a b/x"`} {
+		if got := programSaid(path, nil); got != want {
+			t.Errorf("%s: %s", path, got)
+		}
+	}
+	if got := programSaid("x", errors.New("none")); got != "" {
+		t.Error(got)
+	}
+}
+
 func TestWithin(t *testing.T) {
 	t.Parallel()
 	stop := make(chan struct{})

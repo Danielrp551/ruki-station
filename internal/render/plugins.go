@@ -630,6 +630,9 @@ func UpdatesItself(name, member string) bool {
 	return name == official
 }
 
+// SameSource tells whether two marketplaces' members take it from one place.
+func SameSource(a, b string) bool { return sameSource(a, b) }
+
 // MarketFolder is the path of a marketplace that is a folder, or a file, by
 // its member, "" for any other.
 func MarketFolder(member string) string { return readMarket(member).folder }

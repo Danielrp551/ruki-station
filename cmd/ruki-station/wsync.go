@@ -111,12 +111,13 @@ func workspaceSync(g rootedCmd, args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	if *every == 0 {
+		began := time.Now()
 		r, err := g.of(st).WorkspaceSync(ctx, o)
 		if err == nil || worked(r) {
 			renderWorkspaceReport(g, stdout, r, *verbose)
 		}
 		record(r, err)
-		settingsLoop(ctx, g, st, o, r, err, *logPath, stdout, stderr)
+		settingsLoop(ctx, g, st, o, began, r, err, *logPath, stdout, stderr)
 		if err != nil {
 			code := workspaceFail(g, stderr, err)
 			// An approval given stands, though its cycle failed.
@@ -130,11 +131,12 @@ func workspaceSync(g rootedCmd, args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	for {
+		began := time.Now()
 		r, err := g.of(st).WorkspaceSync(ctx, o)
 		fmt.Fprintf(stdout, "%s\n", time.Now().Format(time.DateTime))
 		renderWorkspaceReport(g, stdout, r, *verbose)
 		record(r, err)
-		settingsLoop(ctx, g, st, o, r, err, *logPath, stdout, stderr)
+		settingsLoop(ctx, g, st, o, began, r, err, *logPath, stdout, stderr)
 		switch {
 		case errors.Is(err, reconcile.ErrTampered), errors.Is(err, reconcile.ErrCopied), errors.Is(err, reconcile.ErrLeft),
 			errors.Is(err, station.ErrLeaving), errors.Is(err, reconcile.ErrRoot), errors.Is(err, reconcile.ErrNotApproved):

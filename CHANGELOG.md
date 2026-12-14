@@ -14,18 +14,24 @@ All notable changes to this project are recorded here. The format follows
   machine; one turned off or uninstalled is so in that profile alone. One that
   a session's old copy of the file brings back, or takes away, is put as it
   was or waits for a word, and is never published. A marketplace that comes
-  from another place than before waits too. Claude Code does the installing,
-  as a session starts: Ruki Station declares.
+  from another place than before waits too.
+- The scheduled cycle installs the plugins that are on in a profile it is over
+  and are not there, which a session of Claude Code does only for a marketplace
+  it has not met: by Claude Code's own command, with settings made for that
+  call, so that it writes none of yours and turns on nothing else. One that
+  fails is tried again, later each time, and is said.
 - `ruki-station config plugins` says how each plugin stands in this machine's
   Claude profiles: on or off, its version in each, what differs, what waits.
   `--share` says once, for every profile, what each has alike; `--trust
   <marketplace>` lets Claude Code bring its plugins up to date by itself, in
   every profile, and with `--off` no more; `--update <plugin>@<marketplace>`
   brings one to what its author has now, in every profile here that has it;
+  `--install` installs one now where it is missing, its marketplace's copy
+  fetched again first;
   `--remove` takes one out of all.
 - The notices say, once, what plugins came to a profile and which were
-  uninstalled in one; those at more than one version; and those that no
-  session has installed for a day.
+  uninstalled in one; those at more than one version; and those that could not
+  be installed for a day, or are not in the profile's copy of the marketplace.
 - `ruki-station notices` says what waits for you on this machine, in a line or
   a few, each with the command that looks at it: a preview of the config group
   to approve, settings in conflict between the machines, changes that wait for

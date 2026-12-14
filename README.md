@@ -591,6 +591,7 @@ ruki-station config plugins [--json]
 ruki-station config plugins --share [--preview]
 ruki-station config plugins --trust <marketplace> [--off]
 ruki-station config plugins --update <plugin>@<marketplace> [--preview]
+ruki-station config plugins --install <plugin>@<marketplace> [--preview]
 ruki-station config plugins --remove <plugin>@<marketplace>
 ```
 
@@ -612,9 +613,21 @@ settings say what is on, whoever wrote them; the records say what somebody did.
   marketplace; and one whose marketplace is a folder, for that folder to be on
   the machine.
 
-Ruki Station installs nothing. Claude Code does, as a session of the profile
-starts, with your login and you there: it loads the plugin in that session, and
-has its record at the next.
+Claude Code installs, as a session of the profile starts, what comes from a
+marketplace that it has not met. It does not do so for the rest, nor again for
+what failed once, and may keep a record of a plugin whose files never came. So
+the scheduled cycle has it install what is on in a profile that the cycle is
+over (`config apply --enable`) and is not there, one by one, by its own command
+(2.1.341 or later): with settings made for that call, which have that plugin on
+and nothing more, over the profile's plugins folder. Your settings are never
+its to write, and what a plugin needs and you turned off stays off. Nobody is
+asked: the plugin is one that you installed somewhere, or that you accepted, and
+installing it may fetch what it needs to run, as at the start of a session. One
+that fails is tried again after a quarter of an hour, an hour, four, and then
+each day; the log says each try and its reason, and the notices one that is not
+there after a day. What the profile's copy of a marketplace does not have yet is
+fetched again by itself for those that you trust; for the others it is yours to
+ask.
 
 `config plugins` says how each plugin stands in this machine's Claude profiles:
 on or off, the version and the commit of each, what differs, what waits and
@@ -631,6 +644,10 @@ no network. The rest is yours to ask:
   author has now, by Claude Code's own commands (2.1.341 or later). They are
   not shown your login, which a short command may spoil as it renews it, and
   Ruki Station stops none in the middle, nor does Ctrl-C.
+- `--install` installs one now in every profile here that `config apply` was
+  run over, has it on and has it not, whatever its tries, with its
+  marketplace's copy fetched again first. Not where the marketplace waits for a
+  word, or where no session of the profile has met it yet: it says so.
 - `--remove` takes one out of every profile on every machine. Its files and its
   data stay on the disk, not loaded.
 
@@ -648,31 +665,32 @@ preview of the config group to approve, settings in conflict between the
 machines, changes that wait for a word, a settings file that does not read or
 lost most of what it held, a group that has not synchronized well for a day, a
 profile the scheduled cycle could not bring together for as long, what the
-group published since it was last said that widens what a profile may
-do, and, of plugins, those that came to a profile or were uninstalled in one,
-those at more than one version, and those a session should have installed and
-did not. At most six lines, each with the command that looks at it, never a value,
-and nothing when nothing waits. A name is said only when it is one a profile or
-a setting can have: whoever writes a declaration chooses it, and Claude reads
-this.
+group published since it was last said that widens what a profile may do, and,
+of plugins, those that came to a profile or were uninstalled in one, those at
+more than one version, and those on in the session's profile that could not be
+installed. At most six lines, each with the command that looks at it, never a
+value, and nothing when nothing waits. A name is said only when it is one a
+profile or a setting can have: whoever writes a declaration chooses it, and
+Claude reads this.
 
 A Claude Code session is told the same as it starts, on your screen and for
 Claude, who is told to ask you before running anything. One hook of
 `SessionStart` in the profile's `settings.json` runs the installed program for
-it: it reads this machine's own files alone, ends within two seconds and never
-fails. `config apply` puts it in each profile it is run over. `--install` puts
-it in any other, and changes no other byte of the file: it waits for the file
-to be still, has Claude Code check the result over a copy, keeps what the file
-held, and refuses a file that does not read or is not of a settings file's shape,
-that lost what it held, that Claude Code would not take with the hook, or whose
-profile has a hook of its own for a change of its settings. What else Claude Code
-finds wrong in the file already is said, and is no reason against it. A Claude
-Code that runs the hooks of a file it is asked about is not asked about this one,
-which is said too. `--uninstall` takes it out, and gives back the very file there was when
-nobody wrote it since; `--all` does it in every profile of this machine that has
-it, declared or not, and with no config group too. `--off` turns a profile's
-notices off on every machine. The notices are for Windows so far, where a release
-is installed.
+it: it reads this machine's own files alone, ends within two seconds, never
+fails, and says nothing in a session that nobody attends, as that of `claude
+-p`. `config apply` puts it in each profile it is run over. `--install` puts it
+in any other, and changes no other byte of the file: it waits for the file to
+be still, has Claude Code check the result over a copy, keeps what the file
+held, and refuses a file that does not read or is not of a settings file's
+shape, that lost what it held, that Claude Code would not take with the hook,
+or whose profile has a hook of its own for a change of its settings. What else
+Claude Code finds wrong in the file already is said, and is no reason against
+it. A Claude Code that runs the hooks of a file it is asked about is not asked
+about this one, which is said too. `--uninstall` takes it out, and gives back
+the very file there was when nobody wrote it since; `--all` does it in every
+profile of this machine that has it, declared or not, and with no config group
+too. `--off` turns a profile's notices off on every machine. The notices are
+for Windows so far, where a release is installed.
 
 ## Install
 

@@ -52,6 +52,10 @@ type Records struct {
 	// Known are the marketplaces fetched, by name, each with its source as
 	// written.
 	Known map[string]json.RawMessage
+	// Copies are the folders, or files, of the copies of those, as written,
+	// and copies the folder that Claude Code keeps them in.
+	Copies map[string]string
+	copies string
 	// Aside names the records that Claude Code put aside, as it could not read
 	// them, and made again: what was in them is gone.
 	Aside []string
@@ -88,25 +92,19 @@ const (
 // Read reads the records of the profile whose folder is dir. A file that is
 // not there is one with nothing in it.
 func Read(dir string) (Records, error) {
-	out := Records{Installed: map[string][]Install{}, Known: map[string]json.RawMessage{}}
+	out := Records{Installed: map[string][]Install{}, Known: map[string]json.RawMessage{}, Copies: map[string]string{}}
 	dir = filepath.Join(dir, "plugins")
-	var installed struct {
-		Version int                  `json:"version"`
-		Plugins map[string][]Install `json:"plugins"`
-	}
-	switch data, err := read(dir, "installed_plugins.json"); {
-	case err != nil:
+	out.copies = filepath.Join(dir, "marketplaces")
+	installed, err := installedIn(dir)
+	if err != nil {
 		return Records{}, err
-	case data == nil:
-	case json.Unmarshal(data, &installed) != nil:
-		return Records{}, fmt.Errorf("%w: installed_plugins.json is not of the shape this knows", ErrRecords)
-	case installed.Version != format:
-		return Records{}, fmt.Errorf("%w: installed_plugins.json is of format %d, not %d", ErrRecords, installed.Version, format)
-	case installed.Plugins != nil:
-		out.Installed = installed.Plugins
+	}
+	if installed != nil {
+		out.Installed = installed
 	}
 	var known map[string]struct {
 		Source json.RawMessage `json:"source"`
+		Copy   string          `json:"installLocation"`
 	}
 	switch data, err := read(dir, "known_marketplaces.json"); {
 	case err != nil:
@@ -116,7 +114,7 @@ func Read(dir string) (Records, error) {
 		return Records{}, fmt.Errorf("%w: known_marketplaces.json is not of the shape this knows", ErrRecords)
 	}
 	for name, m := range known {
-		out.Known[name] = m.Source
+		out.Known[name], out.Copies[name] = m.Source, m.Copy
 	}
 	files, err := os.ReadDir(dir)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -129,6 +127,50 @@ func Read(dir string) (Records, error) {
 	}
 	out.Left = out.left(filepath.Join(dir, "cache"))
 	return out, nil
+}
+
+// installedIn reads the records of a plugins folder, nil when it has no file of
+// them.
+func installedIn(dir string) (map[string][]Install, error) {
+	var installed struct {
+		Version int                  `json:"version"`
+		Plugins map[string][]Install `json:"plugins"`
+	}
+	switch data, err := read(dir, "installed_plugins.json"); {
+	case err != nil:
+		return nil, err
+	case data == nil:
+		return nil, nil //nolint:nilnil // none, which is not the same as an empty one
+	case json.Unmarshal(data, &installed) != nil:
+		return nil, fmt.Errorf("%w: installed_plugins.json is not of the shape this knows", ErrRecords)
+	case installed.Version != format:
+		return nil, fmt.Errorf("%w: installed_plugins.json is of format %d, not %d", ErrRecords, installed.Version, format)
+	case installed.Plugins != nil:
+		return installed.Plugins, nil
+	}
+	return map[string][]Install{}, nil
+}
+
+// Recorded are the records for every project of the profile whose folder is
+// dir, by the plugin's id, and nothing else of what Read does: it is read many
+// times while a call runs. It is nil when there is no file of them.
+func Recorded(dir string) (map[string]Install, error) {
+	installed, err := installedIn(filepath.Join(dir, "plugins"))
+	if err != nil || installed == nil {
+		return nil, err
+	}
+	return Records{Installed: installed}.ForAll(), nil
+}
+
+// ForAll are the records for every project, by the plugin's id.
+func (r Records) ForAll() map[string]Install {
+	out := map[string]Install{}
+	for id := range r.Installed {
+		if i, ok := r.User(id); ok {
+			out[id] = i
+		}
+	}
+	return out
 }
 
 // left reads when the files of each plugin with no record were marked, from

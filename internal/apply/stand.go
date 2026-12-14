@@ -6,10 +6,8 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"time"
 
-	"github.com/Danielrp551/ruki-station/internal/plugins"
 	"github.com/Danielrp551/ruki-station/internal/render"
 )
 
@@ -173,16 +171,18 @@ func (r Run) Members() (file, says render.Values, conflict map[string]bool, err 
 	return file, says, conflict, nil
 }
 
-// Installed are the plugins the profile has a record of, for every project or
-// for one.
-func (r Run) Installed() (map[string]bool, error) {
-	records, err := plugins.Read(filepath.Dir(r.File))
+// Recorded are the plugins that had a record for every project when the
+// profile was last looked at.
+func (r Run) Recorded() (map[string]bool, error) {
+	f, err := r.store().load()
 	if err != nil {
 		return nil, err
 	}
 	out := map[string]bool{}
-	for id, each := range records.Installed {
-		out[id] = len(each) > 0
+	if f.State.Plugins != nil {
+		for id := range f.State.Plugins.Installed {
+			out[id] = true
+		}
 	}
 	return out, nil
 }
