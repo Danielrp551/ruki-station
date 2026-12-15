@@ -184,6 +184,23 @@ func TestTheSkillsThroughTheCommandLine(t *testing.T) {
 	if err := json.Unmarshal([]byte(told.ok(t, nil, nil, "config", "skills", "--json")), &said); err != nil || !said.On || len(said.Skills) != 2 || said.Skills[0].Name != "x" {
 		t.Errorf("%+v, %v", said, err)
 	}
+	// The updates: off until a machine says that it brings them, and one only.
+	told.ok(t, []string{"No machine brings the skills' updates"}, nil, "config", "skills")
+	told.ok(t, []string{"This machine brings the skills' updates"}, nil, "config", "skills", "--updates", "on")
+	told.ok(t, []string{"come by themselves from now on"}, nil, "config", "skills", "--trust", "acme/skills")
+	if _, errs, code := told.cli(t, "config", "skills", "--trust", "../x"); code != 1 || !strings.Contains(errs, "no GitHub repository") {
+		t.Errorf("a repository of dots: %d %s", code, errs)
+	}
+	told.ok(t, nil, nil, "config", "sync")
+	other.ok(t, nil, nil, "config", "sync")
+	if _, errs, code := other.cli(t, "config", "skills", "--updates", "on"); code != 1 || !strings.Contains(errs, "another machine brings") {
+		t.Errorf("a second: %d %s", code, errs)
+	}
+	told.ok(t, []string{"come at the owner's word"}, nil, "config", "skills", "--trust", "acme/skills", "--off")
+	if b, _ := os.ReadFile(filepath.Join(told.ruki, "config", "root", "skills", "updates.json")); strings.Contains(string(b), "acme/skills") {
+		t.Errorf("trusted still: %s", b)
+	}
+	told.ok(t, []string{"No machine brings"}, nil, "config", "skills", "--updates", "off")
 	told.ok(t, []string{"its own from now on"}, nil, "config", "skills", "--off")
 	told.ok(t, []string{"not on here"}, nil, "config", "skills")
 	if told.skillFile(t, "x/SKILL.md") != mine {
@@ -213,7 +230,8 @@ func TestTheSkillsThroughTheCommandLine(t *testing.T) {
 
 func TestTheSkillsArguments(t *testing.T) {
 	m := newMachine(t)
-	for _, args := range []string{"--on --off", "--preview", "--off --preview", "--keep x", "--keep x --here --group", "--here", "--keep --here", "--restore", "--let-go --on", "--json --on", "x", "--on=false", "--restore x --json"} {
+	for _, args := range []string{"--on --off", "--preview", "--off --preview", "--keep x", "--keep x --here --group", "--here", "--keep --here", "--restore", "--let-go --on", "--json --on", "x", "--on=false", "--restore x --json",
+		"--updates", "--updates maybe", "--updates on --check", "--trust", "--update", "--update x --update-all", "--check --json", "--off --check", "--trust a/b --here", "--check=false", "--update-all=false"} {
 		if _, errs, code := m.cli(t, append([]string{"config", "skills"}, strings.Fields(args)...)...); code != 2 || !strings.Contains(errs, "usage: ruki-station config skills") {
 			t.Errorf("%s: %d %s", args, code, errs)
 		}

@@ -277,6 +277,7 @@ func TestKindOf(t *testing.T) {
 		"profiles/work/profile.json": profileFile, "profiles/work/mcp.json": plain, "skills/locked.json": plain,
 		"machines/0a1b/profiles.json": plain, "settings.json": plain, "profiles/settings.json": plain,
 		"machines/0a1b/apply.json": applyFile, "profiles/work/apply.json": plain, "machines/0a1b/work/apply.json": plain,
+		"skills/updates.json": updatesFile, "skills/versions.json": plain, "profiles/skills/updates.json": plain,
 	} {
 		if got := kindOf(p); got != want {
 			t.Errorf("%s: %d, want %d", p, got, want)
@@ -291,7 +292,7 @@ func TestDeclaration(t *testing.T) {
 	for _, p := range []string{"shared/settings.json", "profiles/work/settings.json", "profiles/work/local.json",
 		"profiles/work/profile.json", "profiles/work/mcp.json", "profiles/work/launch-env.json",
 		"machines/0a1b/work/settings.json", "machines/0a1b/work/local.json", "machines/0a1b/profiles.json",
-		"machines/0a1b/apply.json", "skills/locked.json", "skills/clones.json"} {
+		"machines/0a1b/apply.json", "skills/locked.json", "skills/clones.json", "skills/versions.json", "skills/updates.json"} {
 		if !Declaration(p) {
 			t.Errorf("%s is a declaration", p)
 		}
@@ -754,5 +755,26 @@ func TestAGenerationAtItsEndIsRefused(t *testing.T) {
 	}
 	if _, err := Edited(layer, data, []byte(`{"model":1}`)); err == nil {
 		t.Error("edited past the last generation")
+	}
+}
+
+// In skills/updates.json the trusted authors merge one by one, and the machine
+// that brings is a unit (design 50).
+func TestTheUpdatesSetting(t *testing.T) {
+	t.Parallel()
+	const p = "skills/updates.json"
+	base := []byte(`{"machine":"a","trusted":["x/one"]}`)
+	ours := []byte(`{"machine":"a","trusted":["x/one","x/two"]}`)
+	theirs := []byte(`{"machine":"b","trusted":["x/one","y/three"]}`)
+	got, err := Merge(p, base, ours, theirs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var merged struct {
+		Machine string
+		Trusted []string
+	}
+	if err := json.Unmarshal(got, &merged); err != nil || merged.Machine != "b" || strings.Join(merged.Trusted, " ") != "x/one x/two y/three" {
+		t.Errorf("%s, %v", got, err)
 	}
 }

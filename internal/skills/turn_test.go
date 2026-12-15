@@ -684,6 +684,12 @@ func TestASkillThatRunsProgramsIsSaid(t *testing.T) {
 		"lsp/SKILL.md": "1", "lsp" + plugin: "{}", "lsp/.lsp.json": "{}",
 		"watch/SKILL.md": "1", "watch" + plugin: "{}", "watch/monitors/monitors.json": "[]",
 		"later/SKILL.md": "1", "later" + plugin: `{"whatALaterVersionAdds":1}`,
+		"hooked/SKILL.md":    "---\nname: hooked\nhooks:\n  Stop:\n    - hooks:\n        - type: command\n          command: \"echo x\"\n---\nbody",
+		"injects/SKILL.md":   "---\nname: injects\n---\nNow: !`date`",
+		"fenced/SKILL.md":    "---\nname: fenced\n---\n```!\ngit status\n```\n",
+		"shell/SKILL.md":     "---\nname: shell\nallowed-tools: \"Bash(dbt *), Read\"\n---\nbody",
+		"tools/SKILL.md":     "---\nname: tools\nallowed-tools: Read, Grep\n---\nbody",
+		"described/SKILL.md": "---\nname: described\ndescription: of hooks and bash, in words\n---\nbody",
 	})
 	for i := range 120 {
 		laptop.write(tree{fmt.Sprintf("many/r/%d.md", i): "r"})
@@ -698,7 +704,8 @@ func TestASkillThatRunsProgramsIsSaid(t *testing.T) {
 		}
 		return out
 	}
-	if got, want := says(), map[string]bool{"no": false, "plain": false, "file": true, "inside": true, "monitor": true, "server": true, "unread": true, "mcp": false, "lsp": true, "watch": true, "later": true, "many": false}; !maps.Equal(got, want) {
+	if got, want := says(), map[string]bool{"no": false, "plain": false, "file": true, "inside": true, "monitor": true, "server": true, "unread": true, "mcp": false, "lsp": true, "watch": true, "later": true, "many": false,
+		"hooked": true, "injects": true, "fenced": true, "shell": true, "tools": false, "described": false}; !maps.Equal(got, want) {
 		t.Errorf("%v, want %v", got, want)
 	}
 	// Changed: said of the one that did not before, and of no other.

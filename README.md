@@ -688,6 +688,25 @@ programs with nobody asked. The notices say which came that may; with
 `--on --preview` says what would go, come, stay and be deleted, and changes
 nothing. `config skills` alone says how each stands, and what waits and why.
 
+```
+ruki-station config skills --updates on | here | off
+ruki-station config skills --trust <owner/repo> [--off]
+ruki-station config skills --check | --update <skill> | --update-all
+```
+
+Skills installed from GitHub (the skills CLI's lock says from where) are
+brought up to date from their authors by one machine of the group, the one
+that `--updates on` names, once a day. Each file comes from GitHub and is
+checked against its author's tree before any is written, and only a skill
+that is as its version came is written over: one changed here waits for
+`--update`. The versions of the repositories that `--trust` names come by
+themselves, once the author has had them two days; the others are said, and
+come at `--update`. An update that adds or changes what would run with no
+question (hooks, commands that a skill runs as it loads, a shell that it
+allows, a script) waits for a word whoever the author is. Where the skills
+CLI keeps its own copy of a skill, and its lock, they are brought too. GitHub
+is asked with no credentials, within what it allows an address in an hour.
+
 ### Notices
 
 ```

@@ -38,10 +38,21 @@ func hasFile(l List, path string) bool {
 	return ok
 }
 
-// runs tells whether a skill with the files l is a plugin that may run programs
-// by itself, whatever its SKILL.md says. A manifest that does not read is taken
-// for one that does. open opens a file of the list.
+// runs tells whether a skill with the files l may run programs with no
+// question: by what its SKILL.md says (features), or as a plugin. A file that
+// does not read is taken for one that does. open opens a file of the list.
 func runs(l List, open func(File) (io.ReadCloser, error)) bool {
+	if m, ok := l.byFold()[workspace.Fold(Main)]; ok {
+		r, err := open(m)
+		if err != nil {
+			return true
+		}
+		data, err := io.ReadAll(io.LimitReader(r, maxManifest))
+		_ = r.Close()
+		if err != nil || featuresOf(data).runs() {
+			return true
+		}
+	}
 	f, ok := l.byFold()[workspace.Fold(pluginFile)]
 	if !ok {
 		return false

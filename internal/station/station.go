@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Danielrp551/ruki-station/internal/atomicfile"
+	"github.com/Danielrp551/ruki-station/internal/github"
 	"github.com/Danielrp551/ruki-station/internal/identity"
 	"github.com/Danielrp551/ruki-station/internal/lockfile"
 	"github.com/Danielrp551/ruki-station/internal/memory"
@@ -36,6 +37,8 @@ type Station struct {
 	// clock, when set, is the clock of the skills' turn: a test's way to let a
 	// minute go by.
 	clock func() time.Time
+	// github, when set, is the GitHub that the skills' updates ask: a test's.
+	github *github.Client
 	// group is the group of files this station is for: memory, the zero
 	// value, or the workspace (Workspace).
 	group group

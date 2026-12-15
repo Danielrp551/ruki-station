@@ -22,7 +22,9 @@ import (
 const skillsUsage = "usage: ruki-station config skills [--json]\n" +
 	"       ruki-station config skills --on [--preview] | --off\n" +
 	"       ruki-station config skills --keep <skill> --here | --group\n" +
-	"       ruki-station config skills --restore <skill> | --let-go\n"
+	"       ruki-station config skills --restore <skill> | --let-go\n" +
+	"       ruki-station config skills --check | --update <skill> | --update-all\n" +
+	"       ruki-station config skills --updates on | here | off | --trust <owner/repo> [--off]\n"
 
 // skillsRun says how this machine's skills stand with the group's, and does what
 // the owner asks of them (design 46).
@@ -38,15 +40,24 @@ func skillsRun(args []string, stdout, stderr io.Writer) int {
 	group := fs.Bool("group", false, "with --keep, what the group has comes here")
 	restore := fs.String("restore", "", "bring back a skill that was deleted, on every machine")
 	letGo := fs.Bool("let-go", false, "delete, or send, what waits as too many at once")
+	check := fs.Bool("check", false, "look now for newer versions of the skills' authors")
+	update := fs.String("update", "", "bring now the newer version of a skill from its author")
+	updateAll := fs.Bool("update-all", false, "bring now every newer version from the skills' authors")
+	updates := fs.String("updates", "", "on, here or off: whether this machine brings the skills' updates")
+	trust := fs.String("trust", "", "let the versions of a GitHub repository, owner/repo, come by themselves")
 	usage := func() int { fmt.Fprint(stderr, skillsUsage); return 2 }
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		return usage()
 	}
 	given := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
-	allowed := map[string][]string{"on": {"preview"}, "off": nil, "keep": {"here", "group"}, "restore": nil, "let-go": nil, "": {"json"}}
+	allowed := map[string][]string{"on": {"preview"}, "off": nil, "keep": {"here", "group"}, "restore": nil, "let-go": nil, "": {"json"},
+		"check": nil, "update": nil, "update-all": nil, "updates": nil, "trust": {"off"}}
 	doing := ""
-	for _, name := range []string{"on", "off", "keep", "restore", "let-go"} {
+	for _, name := range []string{"on", "keep", "restore", "let-go", "check", "update", "update-all", "updates", "trust", "off"} {
+		if name == "off" && doing == "trust" {
+			continue
+		}
 		if given[name] {
 			if doing != "" {
 				return usage()
@@ -59,7 +70,9 @@ func skillsRun(args []string, stdout, stderr io.Writer) int {
 			return usage()
 		}
 	}
-	if doing == "keep" && (*here == *group || *keep == "") || doing == "restore" && *restore == "" ||
+	if doing == "update" && *update == "" || doing == "trust" && *trust == "" || doing == "updates" && !slices.Contains([]string{"on", "here", "off"}, *updates) ||
+		doing == "check" && !*check || doing == "update-all" && !*updateAll ||
+		doing == "keep" && (*here == *group || *keep == "") || doing == "restore" && *restore == "" ||
 		doing == "on" && !*on || doing == "off" && !*off || doing == "let-go" && !*letGo {
 		return usage()
 	}
@@ -98,6 +111,38 @@ func skillsRun(args []string, stdout, stderr io.Writer) int {
 		return skillsCycle(ctx, st, false, stdout, stderr)
 	case "let-go":
 		return skillsCycle(ctx, st, true, stdout, stderr)
+	case "check", "update", "update-all":
+		names := map[string][]string{"update": {*update}, "update-all": {"*"}}[doing]
+		did, err := st.UpdateSkills(ctx, names, doing == "check")
+		if err != nil {
+			return fail(stderr, err)
+		}
+		done, notes := saidSkilled(did)
+		for _, l := range slices.Concat(done, notes) {
+			fmt.Fprintf(stdout, "%s\n", l)
+		}
+		sayUpdates(stdout, did.Updates)
+		return 0
+	case "updates":
+		if err := st.SetUpdates(ctx, *updates); err != nil {
+			return fail(stderr, err)
+		}
+		fmt.Fprintln(stdout, map[string]string{
+			"on":   "This machine brings the skills' updates from now on, once a day: those of trusted authors by themselves, the others at the owner's word.",
+			"here": "This machine brings the skills' updates from now on, and no other does.",
+			"off":  "No machine brings the skills' updates from now on: config skills --update still brings one at the owner's word.",
+		}[*updates])
+		return 0
+	case "trust":
+		if err := st.TrustSkills(ctx, *trust, !*off); err != nil {
+			return fail(stderr, err)
+		}
+		if *off {
+			fmt.Fprintf(stdout, "The versions of %s come at the owner's word from now on.\n", *trust)
+		} else {
+			fmt.Fprintf(stdout, "The versions of %s come by themselves from now on, two days after its author has them, unless they would run programs with no question.\n", *trust)
+		}
+		return 0
 	}
 	return skillsSay(ctx, st, *asJSON, stdout, stderr)
 }
@@ -298,7 +343,35 @@ func saidSkilled(d station.Skilled) (done, notes []string) {
 	if d.Err != nil {
 		notes = append(notes, "nothing more is done of the skills now: "+reasonSaid(oneLine(d.Err)))
 	}
+	for _, name := range d.Updates.Brought {
+		done = append(done, "brought up to date from its author: "+skills.SaidName(name))
+	}
+	if d.UpdatesErr != nil {
+		notes = append(notes, "the skills' authors were not looked at: "+reasonSaid(oneLine(d.UpdatesErr)))
+	}
+	if why := d.Updates.Failed; why != "" {
+		notes = append(notes, "the skills' authors were not all looked at: "+reasonSaid(why))
+	}
 	return done, notes
+}
+
+// sayUpdates says what was found of the skills' authors.
+func sayUpdates(w io.Writer, r skills.UpdateReport) {
+	for _, name := range slices.Sorted(maps.Keys(r.Newer)) {
+		n := r.Newer[name]
+		runs := ""
+		if len(n.Held) > 0 {
+			runs = "; " + reasonSaid(strings.Join(n.Held, "; "))
+		}
+		fmt.Fprintf(w, "Newer from its author: %s (%d files come, %d change, %d go%s): %s.%s\n", skills.SaidName(name), n.Come, n.Change, n.Gone, runs,
+			reasonSaid(n.Waits), map[bool]string{true: " At the owner's word: config skills --update " + skills.SaidName(name), false: ""}[n.Waits != "" && !strings.Contains(n.Waits, "two days")])
+	}
+	for _, name := range slices.Sorted(slices.Values(r.Changed)) {
+		fmt.Fprintf(w, "Changed here since its author's version came, so it is not brought up to date by itself: %s. At the owner's word: config skills --update %[1]s, which keeps what is here as a zip first\n", skills.SaidName(name))
+	}
+	for _, name := range slices.Sorted(maps.Keys(r.Gone)) {
+		fmt.Fprintf(w, "Not looked for: %s: %s.\n", skills.SaidName(name), reasonSaid(r.Gone[name]))
+	}
 }
 
 // skillsSay says how every skill stands.
@@ -364,6 +437,18 @@ func skillsSay(ctx context.Context, st station.Station, asJSON bool, stdout, std
 	sayStays(stdout, all)
 	if len(deleted) > 0 {
 		fmt.Fprintf(stdout, "Deleted, and can be brought back (config skills --restore <skill>): %s\n", strings.Join(deleted, ", "))
+	}
+	if set, err := st.Updates(); err == nil {
+		last, at := st.LastUpdates()
+		switch {
+		case set.InConflict:
+			fmt.Fprintln(stdout, "Two machines say that they bring the skills' updates, so none does: config skills --updates here, on the one.")
+		case set.Machine == "":
+			fmt.Fprintln(stdout, "No machine brings the skills' updates (config skills --updates on).")
+		case !at.IsZero():
+			fmt.Fprintf(stdout, "The skills' authors were last looked at %s.\n", at.Format("2006-01-02 15:04"))
+		}
+		sayUpdates(stdout, last)
 	}
 	return 0
 }

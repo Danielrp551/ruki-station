@@ -228,6 +228,10 @@ type Skilled struct {
 	InDone  bool
 	// Err is why a half was not done, or not all of it.
 	Err error
+	// Updates are what was found and brought of the skills' authors; UpdatesErr,
+	// why that was not done (design 50).
+	Updates    skills.UpdateReport
+	UpdatesErr error
 }
 
 // lockSkills takes the lock that a turn and the owner's commands on the skills
@@ -259,10 +263,10 @@ func (s Station) lockSkills(ctx context.Context, unattended bool) (release func(
 // the way of the skills is no reason for the cycle not to run: it is said in
 // Skilled. began is when the command began, which bounds the scheduled one.
 func (s Station) ConfigSync(ctx context.Context, o WorkspaceOptions, began time.Time) (reconcile.WorkspaceReport, Skilled, error) {
-	return s.configSync(ctx, o, began, false)
+	return s.configSync(ctx, o, began, skillsWords{})
 }
 
-func (s Station) configSync(ctx context.Context, o WorkspaceOptions, began time.Time, letGo bool) (r reconcile.WorkspaceReport, did Skilled, err error) {
+func (s Station) configSync(ctx context.Context, o WorkspaceOptions, began time.Time, w skillsWords) (r reconcile.WorkspaceReport, did Skilled, err error) {
 	c := s.Config()
 	cycle := func() (reconcile.WorkspaceReport, error) { return c.WorkspaceSync(ctx, o) }
 	on, err := s.SkillsOn()
@@ -293,11 +297,17 @@ func (s Station) configSync(ctx context.Context, o WorkspaceOptions, began time.
 			s.mend(ctx) // the folder's case is not the root's
 			return skills.Report{}, err
 		}
-		t.LetGo = letGo
+		t.LetGo = w.letGo
 		t.Late = s.skillsLate(ctx, o.Unattended, began, time.Now().Add(most))
 		return do(t)
 	}
+	did.Updates, did.UpdatesErr = s.updates(ctx, w, o.Unattended, began)
 	did.Out, did.Err = half(outTime, func(t *skills.Turn) (skills.Report, error) { return t.Out(ctx) })
+	if root, machine, err := s.ConfigDeclarations(); err == nil {
+		if err := s.note(root, nil, did.Out.Versions); err == nil {
+			_ = s.flush(root, machine) // else it is written the next time
+		}
+	}
 	if r, err = cycle(); err != nil || r.Cut || ctx.Err() != nil {
 		return r, did, err
 	}
@@ -388,7 +398,7 @@ func (s Station) SetSkills(ctx context.Context, on bool) error {
 // LetGoSkills runs a cycle that deletes on the other machines what is gone from
 // here, and sends what changed, however many they are.
 func (s Station) LetGoSkills(ctx context.Context) (reconcile.WorkspaceReport, Skilled, error) {
-	return s.configSync(ctx, WorkspaceOptions{}, time.Now(), true)
+	return s.configSync(ctx, WorkspaceOptions{}, time.Now(), skillsWords{letGo: true})
 }
 
 // KeepSkill ends a skill that differs here and in the group, or that waits to
@@ -473,8 +483,15 @@ func (s Station) skillsWait() (add func(*notices.Waiting), remember func() error
 	var out notices.Skills
 	out.TwoFolders, out.FolderAway = errors.Is(placeErr, ErrTwoFolders), errors.Is(placeErr, ErrFolderAway)
 	last := newsSaid(&out, told.News, said.Until)
+	toldVersions, brought := s.updatesTold(&out, said.Until)
+	if brought.After(last) {
+		last = brought
+	}
 	out.ToKeep, out.ToDelete, out.ToSend, out.ToLetIn = told.Words[skills.ToKeep], told.Words[skills.ToDelete], told.Words[skills.ToSend], told.Words[skills.ToLetIn]
 	remember = func() error {
+		if err := toldVersions(); err != nil {
+			return err
+		}
 		if !last.After(said.Until) {
 			return nil
 		}

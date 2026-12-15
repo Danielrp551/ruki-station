@@ -68,6 +68,10 @@ func TestLines(t *testing.T) {
 		"skills to let in": {Waiting{Skills: Skills{ToLetIn: []string{"x", "y"}}}, Line{"2 skills came from another machine, and wait for a word: x, y", "ruki-station config skills"}},
 		"two folders of skills": {Waiting{Skills: Skills{TwoFolders: true}},
 			Line{"this machine's profiles read their skills in different folders, so none goes to the other machines, nor comes", "ruki-station config skills"}},
+		"skills brought":   {Waiting{Skills: Skills{Updated: []string{"x"}}}, Line{"a skill was brought up to date from its author: x", "ruki-station config skills"}},
+		"skills to update": {Waiting{Skills: Skills{ToUpdate: []string{"x", "y"}}}, Line{"2 skills have a newer version from their authors, which wait for a word: x, y", "ruki-station config skills"}},
+		"skills held":      {Waiting{Skills: Skills{Held: []string{"x"}}}, Line{"a skill has a newer version that would run programs with no question, which waits for a word: x", "ruki-station config skills"}},
+		"two bring":        {Waiting{Skills: Skills{TwoBring: true}}, Line{"two machines say that they bring the skills' updates, so none does until one is chosen", "ruki-station config skills"}},
 		"a folder of skills that is away": {Waiting{Skills: Skills{FolderAway: true}},
 			Line{"the skills folder of a profile is a link that leads nowhere now, so no skill goes to the other machines, nor comes", "ruki-station config skills"}},
 		// A name that is no profile's is not said, nor put in a command.

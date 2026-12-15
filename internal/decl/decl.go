@@ -11,6 +11,7 @@
 //     entry a unit; every other member is a unit;
 //   - in profiles/<id>/profile.json, shared is a set and links a map;
 //   - in machines/<m>/apply.json, loop and keeps are sets;
+//   - in skills/updates.json, trusted is a set;
 //   - in any other file, each member is a unit.
 //
 // A unit is agreed (a value, or none, and a generation) or in conflict (two
@@ -70,6 +71,7 @@ const (
 	settingsLayer
 	profileFile
 	applyFile
+	updatesFile
 )
 
 // settingsSets are the members of a settings layer's objects that are sets.
@@ -98,6 +100,8 @@ func kindOf(p string) kind {
 		return profileFile
 	case len(parts) == 3 && parts[0] == "machines" && parts[2] == "apply.json":
 		return applyFile
+	case len(parts) == 2 && parts[0] == "skills" && parts[1] == "updates.json":
+		return updatesFile
 	}
 	return plain
 }
@@ -115,6 +119,8 @@ func (k kind) isSet(parts []string) bool {
 		return len(parts) == 1 && parts[0] == "shared"
 	case applyFile:
 		return len(parts) == 1 && (parts[0] == "loop" || parts[0] == "keeps")
+	case updatesFile:
+		return len(parts) == 1 && parts[0] == "trusted"
 	}
 	return false
 }
@@ -544,7 +550,8 @@ func union[V any](ms ...map[string]V) map[string]bool {
 // Declaration tells whether p, a path in the config root with forward
 // slashes, is a declaration of the root's layout (design 28): a settings
 // layer, a profile's profile.json, mcp.json or launch-env.json, a machine's
-// profiles.json or apply.json, or the skills' locked.json and clones.json. Every other
+// profiles.json or apply.json, or the skills' locked.json, clones.json,
+// versions.json and updates.json (design 50). Every other
 // file, as one carried as a file under files/, is no declaration: it merges
 // as any file does, and travels as it is (found by the independent review
 // of step 14c3: a carried keybindings.json was rewritten, and a carried
@@ -561,7 +568,7 @@ func Declaration(p string) bool {
 		return true
 	case len(parts) == 3 && parts[0] == "machines" && parts[2] == "profiles.json":
 		return true
-	case len(parts) == 2 && parts[0] == "skills" && (parts[1] == "locked.json" || parts[1] == "clones.json"):
+	case len(parts) == 2 && parts[0] == "skills" && (parts[1] == "locked.json" || parts[1] == "clones.json" || parts[1] == "versions.json"):
 		return true
 	}
 	return false

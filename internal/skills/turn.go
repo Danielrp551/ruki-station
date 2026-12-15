@@ -89,11 +89,16 @@ type Report struct {
 	Both []string
 	// Again says why all was met again, "" when it was not.
 	Again string
+	// Versions are the versions brought from their authors whose zips went to
+	// the root: the tree, and the sum of the zip's list (design 50).
+	Versions map[string]Version
 	// Late tells that the time ended before the last skill.
 	Late bool
 }
 
-func newReport() Report { return Report{Sent: map[string]int{}, Waits: map[string]string{}} }
+func newReport() Report {
+	return Report{Sent: map[string]int{}, Waits: map[string]string{}, Versions: map[string]Version{}}
+}
 
 // ErrNoFolder reports a skills folder that is not there or cannot be listed:
 // nothing is taken for gone.
@@ -310,6 +315,15 @@ func (t *Turn) judgeOne(ctx context.Context, j *judged, out bool) {
 		}
 	}
 	j.here, j.group = hereSide(agreed, j.h, j.there), groupSide(agreed, j.list)
+	if up := s.Updating; up != nil {
+		if j.group == same {
+			j.waits = updatingNow // the updater's to end, and nobody else's
+			return
+		}
+		// The group changed it meanwhile: the update is dropped, and what it
+		// wrote may be written over by what comes, as what was coming.
+		s.Coming, s.Updating = append(s.Coming, up.list()), nil
+	}
 	if j.group == same && stand.Settled {
 		agreed.Zip = hash // the same list, which another machine packed
 	}
@@ -569,7 +583,7 @@ func (t *Turn) many(all []*judged, r *Report) {
 		case j.waits != "" || j.s.LetGo:
 		case j.here == gone:
 			goneNow = append(goneNow, j)
-		case j.do == send:
+		case j.do == send && (j.s.Brought == nil || j.s.Brought.Sum != ""): // an update from its author is none of somebody's
 			changedNow = append(changedNow, j)
 		}
 	}
@@ -591,6 +605,11 @@ func (t *Turn) many(all []*judged, r *Report) {
 // out does of one skill what the first half does.
 func (t *Turn) out(j *judged, r *Report) error {
 	s := j.s
+	defer func() {
+		if s.Brought != nil && s.Brought.Sum != "" {
+			r.Versions[j.name] = *s.Brought
+		}
+	}()
 	if now := t.Reader.Now(); j.here != gone {
 		s.Gone = time.Time{}
 	} else if s.Gone.IsZero() || s.Gone.After(now) {
@@ -630,6 +649,7 @@ func (t *Turn) agree(j *judged) error {
 	}
 	s := j.s
 	s.Agreed, s.Coming, s.Removing, s.Asked = &Agreed{Here: here, Group: j.list.Sum(), Zip: t.zips[j.path]}, nil, false, ""
+	s.Brought = nil // what is agreed now is not what was brought, or is the group's already
 	return nil
 }
 
@@ -661,6 +681,9 @@ func (t *Turn) send(j *judged, r *Report, word bool) error {
 			s.Sending = next
 		} else {
 			s.Agreed = next
+		}
+		if s.Brought != nil && s.Brought.Sum == "" { // another machine brought the same version first
+			s.Brought.Sum = next.Group
 		}
 		return nil
 	}
@@ -722,6 +745,9 @@ func (t *Turn) send(j *judged, r *Report, word bool) error {
 		s.Over = t.zips[j.path]
 	}
 	s.Sending, s.File, s.Deleting, s.LetGo = next, next.Zip, nil, false
+	if s.Brought != nil && s.Brought.Sum == "" {
+		s.Brought.Sum = next.Group // said until the group's record has it (Recorded)
+	}
 	if err := t.save(); err != nil {
 		p.Abort()
 		return err
@@ -1017,6 +1043,7 @@ func (t *Turn) bring(j *judged, r *Report, may licence) error {
 		return err
 	}
 	s.Agreed, s.Coming, s.Removing, s.Asked = &Agreed{Here: here, Group: z.List.Sum(), Zip: t.zips[j.path]}, nil, false, ""
+	s.Brought = nil // the group's came over what was brought
 	if !asked {
 		t.told(n, r)
 	}

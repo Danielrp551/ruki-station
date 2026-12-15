@@ -94,6 +94,13 @@ type Skills struct {
 	// FolderAway is set when the skills folder of one is a link that leads
 	// nowhere now: nothing is done of any either.
 	FolderAway bool
+	// Updated were brought up to date from their authors since it was last
+	// said; ToUpdate have a newer version that waits for a word, and Held one
+	// that would run programs with no question (design 50), each said once for
+	// each version. TwoBring is set when two machines say that they bring the
+	// updates, so none does.
+	Updated, ToUpdate, Held []string
+	TwoBring                bool
 }
 
 // Group is a group of files that does not synchronize, for how long, and
@@ -284,6 +291,9 @@ func Lines(w Waiting) (lines []Line, all bool) {
 	if w.Skills.TwoFolders {
 		add(lookSkills, "this machine's profiles read their skills in different folders, so none goes to the other machines, nor comes")
 	}
+	if w.Skills.TwoBring {
+		add(lookSkills, "two machines say that they bring the skills' updates, so none does until one is chosen")
+	}
 	if w.Skills.FolderAway {
 		add(lookSkills, "the skills folder of a profile is a link that leads nowhere now, so no skill goes to the other machines, nor comes")
 	}
@@ -326,6 +336,15 @@ func Lines(w Waiting) (lines []Line, all bool) {
 	}
 	if n := len(w.Differ); n > 0 {
 		add(look, "%s not at one version in this machine's profiles, and %s for a word to be leveled: %s", map[bool]string{true: "a plugin is", false: fmt.Sprintf("%d plugins are", n)}[n == 1], wait(n), plugins(w.Differ))
+	}
+	if n := len(w.Skills.Updated); n > 0 {
+		add(lookSkills, "%s brought up to date from %s: %s", skillCount(n, "was", "were"), map[bool]string{true: "its author", false: "their authors"}[n == 1], skillNames(w.Skills.Updated))
+	}
+	if n := len(w.Skills.ToUpdate); n > 0 {
+		add(lookSkills, "%s a newer version from %s, which %s for a word: %s", skillCount(n, "has", "have"), map[bool]string{true: "its author", false: "their authors"}[n == 1], wait(n), skillNames(w.Skills.ToUpdate))
+	}
+	if n := len(w.Skills.Held); n > 0 {
+		add(lookSkills, "%s a newer version that would run programs with no question, which %s for a word: %s", skillCount(n, "has", "have"), wait(n), skillNames(w.Skills.Held))
 	}
 	if n := len(w.Skills.Runs); n > 0 {
 		add(lookSkills, "%s from another machine with programs that may run by themselves in every session: %s", skillCount(n, "came", "came"), skillNames(w.Skills.Runs))

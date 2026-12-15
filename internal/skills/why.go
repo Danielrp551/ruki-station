@@ -7,6 +7,7 @@ import (
 	"syscall"
 
 	"github.com/Danielrp551/ruki-station/internal/atomicfile"
+	"github.com/Danielrp551/ruki-station/internal/github"
 	"github.com/Danielrp551/ruki-station/internal/workspace"
 )
 
@@ -64,6 +65,10 @@ func kindOf(err error) string {
 		said string
 	}{
 		{ErrEdited, "a file of it was changed here meanwhile"},
+		{github.ErrMoved, "its repository moved"},
+		{github.ErrGone, "it is not in its repository any more"},
+		{github.ErrLimited, "GitHub's requests of this hour are kept for other uses"},
+		{github.ErrAnswer, "GitHub's answer did not read"},
 		{ErrChanged, "a file of it changed while it was read"},
 		{ErrReadOnly, "a file of it is read-only here"},
 		{ErrPack, "its zip does not read as a skill's"},

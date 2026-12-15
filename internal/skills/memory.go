@@ -72,6 +72,11 @@ type skill struct {
 	Removing bool   `json:"removing,omitempty"`
 	// Ran tells that it ran programs by itself before what is coming.
 	Ran bool `json:"ran,omitempty"`
+	// Updating is the update from its author that is being written here, nil
+	// for none (design 50); Brought, the record of the version last brought,
+	// until the turn has sent it: so the record is never lost.
+	Updating *Updating `json:"updating,omitempty"`
+	Brought  *Version  `json:"brought,omitempty"`
 	// Asked is the hash of the zip that the owner asked for here, "" for none:
 	// when that one comes it is not held, nor told as news. Another is.
 	Asked string `json:"asked,omitempty"`
@@ -213,6 +218,51 @@ type Told struct {
 	News []News
 	// Words are the skills that wait for each word, by name.
 	Words map[Word][]string
+}
+
+// Recorded forgets, of the versions brought that the memory at path holds,
+// those that the group's records now say (design 50, 52, 7): until then the
+// first half says them in every cycle. It is to be called with the skills' lock.
+func Recorded(path string, recs map[string]Version) error {
+	data, err := atomicfile.ReadFile(path)
+	if err != nil {
+		return nil //nolint:nilerr // nothing remembered: nothing to forget
+	}
+	var m memory
+	if err := json.Unmarshal(data, &m); err != nil || m.Format != memoryFormat {
+		return nil //nolint:nilerr // what does not read is the next turn's to begin again
+	}
+	changed := false
+	for name, s := range m.Skills {
+		if rec, ok := recs[name]; ok && s != nil && s.Brought != nil && *s.Brought == rec {
+			s.Brought, changed = nil, true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	m.path = path
+	return m.save()
+}
+
+// AgreedSums are, by skill, the sum of the group's list that this machine
+// was last alike with, as remembered at path.
+func AgreedSums(path string) map[string]string {
+	out := map[string]string{}
+	data, err := atomicfile.ReadFile(path)
+	if err != nil {
+		return out
+	}
+	var m memory
+	if json.Unmarshal(data, &m) != nil {
+		return out
+	}
+	for name, s := range m.Skills {
+		if s != nil && s.Agreed != nil {
+			out[name] = s.Agreed.Group
+		}
+	}
+	return out
 }
 
 // ToTell reads what is remembered at path for a notice, with no lock: the file is
