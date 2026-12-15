@@ -105,6 +105,16 @@ type WorkspacePolicy struct {
 	// Release is this program's version, which each change record carries
 	// (design, step 12, R12); "" is "dev".
 	Release string
+	// Deletes, when set, is asked of each path that is gone from the root
+	// before its deletion is published, with what tells whether the version that
+	// would be deleted is the one that hashes to a sum: one that it does not
+	// answer for was lost there, not deleted, and stays as it is for every
+	// machine (design 46). It is Lost in the report.
+	Deletes func(path string, holds func(sum [sha256.Size]byte) bool) bool
+	// Puts, when set, is asked of each file of the root that is new or changed
+	// before it is published: one that it does not answer for was damaged
+	// there, and is Lost too.
+	Puts func(path string) bool
 	// versions, when set, is the most versions a record and a batch hold:
 	// lowered by tests to make many of a few files; batchBytes, the most
 	// bytes of new contents a batch stores.
@@ -179,6 +189,10 @@ type WorkspaceReport struct {
 	// waiting until let go (LetGo); "" is the root, when every file this
 	// machine keeps would go.
 	Vanished []string
+	// Lost are the paths gone from the root that WorkspacePolicy.Deletes did
+	// not answer for, and the files that Puts did not: nothing of them is
+	// published, and they are to be put back.
+	Lost []string
 	// Capped are the other machines' cycles whose removals or overwrites are
 	// held back here, past the caps, as "machine/cycle".
 	Capped []string
@@ -1050,6 +1064,11 @@ func (c *wrun) local(ctx context.Context) error {
 				continue
 			}
 		}
+		if c.p.Puts != nil && !c.p.Puts(path) {
+			c.freeze(path, "does not hold what it should, as a file that was damaged: every machine keeps what the group has")
+			c.r.Lost = append(c.r.Lost, path)
+			continue
+		}
 		v := Version{Path: path, Content: content, Size: f.Size, Zone: f.Zone, Time: f.ModTime}
 		switch {
 		case at != "":
@@ -1089,6 +1108,12 @@ func (c *wrun) local(ctx context.Context) error {
 		// published whose answer was lost, is adopted, not published again.
 		if id := c.adopt(path, at, ""); id != "" {
 			s.state.Local[path] = id
+			continue
+		}
+		holds := func(sum [sha256.Size]byte) bool { return s.contentName(sum) == v.Content }
+		if c.p.Deletes != nil && !c.p.Deletes(path, holds) {
+			c.freeze(path, "is gone from the root, and was not deleted: every machine keeps it")
+			c.r.Lost = append(c.r.Lost, path)
 			continue
 		}
 		deletions = append(deletions, Version{Path: path, Parents: []string{at}})

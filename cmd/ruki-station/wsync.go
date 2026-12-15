@@ -112,11 +112,12 @@ func workspaceSync(g rootedCmd, args []string, stdout, stderr io.Writer) int {
 	defer stop()
 	if *every == 0 {
 		began := time.Now()
-		r, err := g.of(st).WorkspaceSync(ctx, o)
+		r, did, err := runCycle(ctx, g, st, o, began)
 		if err == nil || worked(r) {
 			renderWorkspaceReport(g, stdout, r, *verbose)
 		}
 		record(r, err)
+		skillsLoop(did, *logPath, stdout, stderr)
 		settingsLoop(ctx, g, st, o, began, r, err, *logPath, stdout, stderr)
 		if err != nil {
 			code := workspaceFail(g, stderr, err)
@@ -132,10 +133,11 @@ func workspaceSync(g rootedCmd, args []string, stdout, stderr io.Writer) int {
 	}
 	for {
 		began := time.Now()
-		r, err := g.of(st).WorkspaceSync(ctx, o)
+		r, did, err := runCycle(ctx, g, st, o, began)
 		fmt.Fprintf(stdout, "%s\n", time.Now().Format(time.DateTime))
 		renderWorkspaceReport(g, stdout, r, *verbose)
 		record(r, err)
+		skillsLoop(did, *logPath, stdout, stderr)
 		settingsLoop(ctx, g, st, o, began, r, err, *logPath, stdout, stderr)
 		switch {
 		case errors.Is(err, reconcile.ErrTampered), errors.Is(err, reconcile.ErrCopied), errors.Is(err, reconcile.ErrLeft),

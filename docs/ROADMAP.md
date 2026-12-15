@@ -98,7 +98,8 @@ exports, notes; several gigabytes on a real machine.
 
 - Settings rendered per machine from a template, with the home folder and
   project paths as tokens; merged three ways by key.
-- Skills and plugins as a manifest reinstalled from source, never copied.
+- Plugins as a list that Claude Code installs from their marketplaces; skills
+  carried whole, each as one file.
 - Profiles defined once and enabled per machine; junctions and launchers
   generated.
 

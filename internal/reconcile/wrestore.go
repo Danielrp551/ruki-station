@@ -347,21 +347,26 @@ func Restore(ctx context.Context, m Machine, p RestorePolicy, path, version stri
 	if err != nil {
 		return RestoreReport{}, err
 	}
+	if err := s.putInPlace(ctx, p, rules, name, v, expect); err != nil {
+		return RestoreReport{}, err
+	}
+	return RestoreReport{Wrote: []string{name}}, nil
+}
+
+// putInPlace writes v at name, its path in the root, where expect is.
+func (s *session) putInPlace(ctx context.Context, p RestorePolicy, rules workspace.Rules, name string, v Version, expect string) error {
 	w, err := workspace.NewWriter(p.Root, rules)
 	if err != nil {
-		return RestoreReport{}, err
+		return err
 	}
 	defer func() { _ = w.Close() }()
 	// Admitted before it is written: a stop between leaves an admission a
 	// cycle lets go, never a file the caps hold (found by the independent
 	// review of step 11c).
 	if err := s.restored(map[string]sendEntry{name: {Content: v.Content, Size: v.Size}}); err != nil {
-		return RestoreReport{}, err
+		return err
 	}
-	if err := s.writeVersion(ctx, w, p, name, v, expect); err != nil {
-		return RestoreReport{}, err
-	}
-	return RestoreReport{Wrote: []string{name}}, nil
+	return s.writeVersion(ctx, w, p, name, v, expect)
 }
 
 // openToRestore opens m's workspace state for a restore: its lock held, its

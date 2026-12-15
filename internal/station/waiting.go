@@ -77,6 +77,15 @@ func (s Station) WhatWaits(ctx context.Context, dir string, now time.Time) Told 
 				told.remember = append(told.remember, remember)
 			}, err
 		}},
+		{"the skills", func() (func(*notices.Waiting), error) {
+			add, remember, err := s.skillsWait()
+			return func(w *notices.Waiting) {
+				if add != nil {
+					add(w)
+				}
+				told.remember = append(told.remember, remember)
+			}, err
+		}},
 	})
 	// What is said already is why the cycle could not.
 	said := func(id string) bool {

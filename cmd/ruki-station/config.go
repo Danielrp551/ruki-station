@@ -37,6 +37,8 @@ The AI tools' configuration (milestone 4):
   ruki-station config plugins [--json] | --share [--preview] | --trust <marketplace> [--off]
   ruki-station config plugins --update <plugin>@<marketplace> [--preview] | --install <plugin>@<marketplace> [--preview]
   ruki-station config plugins --remove <plugin>@<marketplace>
+  ruki-station config skills [--json] | --on [--preview] | --off
+  ruki-station config skills --keep <skill> --here|--group | --restore <skill> | --let-go
 
 The config group keeps the declarations of that configuration the same on
 every machine, in a group of its own beside memory's and the workspace's,
@@ -195,6 +197,21 @@ which are not shown a login; --install installs one now in every profile here
 where it is on and missing, its marketplace fetched again first; --remove takes
 one out of every profile on every machine, and leaves its files. The last five
 are the owner's to ask.
+
+config skills says how each skill in the folder that this machine's Claude
+profiles read stands with the group's. With --on, a person's word, each config
+cycle keeps them alike: one made, changed or deleted here is so on every
+machine, whole, and what another machine did of one comes here. What is
+generated (node_modules, .venv), what a file says is a credential, what git
+ignores in a skill that is a clone, and the skills of a claude.ai account stay
+where they are. --preview says what would go and come. A skill changed on two
+machines at once stays as it is on each until --keep says which goes on; what
+it writes over is kept as a zip. One that is deleted can be brought back with
+--restore, on every machine. When many are gone, or changed, at once, as when a
+folder is lost, nothing goes until --let-go. A skill is instructions that
+Claude follows, and may have programs: with config apply --hold-received on,
+what comes waits for --keep <skill> --group. --off keeps what is here, and the
+group's. All but the first are the owner's to ask.
 `
 
 // configLaunchers are the folders whose scripts may start Claude Code
@@ -225,6 +242,8 @@ func configRun(args []string, stdout, stderr io.Writer) int {
 			return profilesRun(args[1:], stdout, stderr)
 		case "plugins":
 			return pluginsRun(args[1:], stdout, stderr)
+		case "skills":
+			return skillsRun(args[1:], stdout, stderr)
 		}
 		if code, ok := rootedRun(configCmd, args, stdout, stderr); ok {
 			return code

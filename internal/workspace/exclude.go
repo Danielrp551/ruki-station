@@ -283,7 +283,7 @@ func (r Rules) File(file string) Reason {
 	original := name
 	for _, n := range []string{name, unbackup(name)} {
 		switch {
-		case secret(n):
+		case secret(n, r.documents):
 			return Secret
 		case Fold(n) == Fold(".mcp.json"), Fold(n) == Fold(RootMarker):
 			return MachineOwn
@@ -404,7 +404,10 @@ var envExamples = names(".env.example", ".env.sample", ".env.template", ".env.di
 var dataExts = names(".json", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".config", ".txt",
 	".xml", ".properties", ".csv", ".tsv", ".xlsx", ".xls", ".pickle", ".pkl", ".db", ".sqlite")
 
-func secret(name string) bool {
+// secret tells whether a file is one by its name. With documents, as below a
+// root of them (Rules.Documents), Markdown is none for the words of its name:
+// there secrets.md is about them.
+func secret(name string, documents bool) bool {
 	key := Fold(name)
 	ext := Fold(path.Ext(name))
 	switch {
@@ -444,7 +447,7 @@ func secret(name string) bool {
 	case dataExts[ext] || ext == "":
 		return true
 	}
-	return !weak && docExts[ext]
+	return !weak && docExts[ext] && (!documents || ext != Fold(".md"))
 }
 
 // docExts are documents a person writes, where a list of passwords is kept as
@@ -518,6 +521,19 @@ func Sniff(head []byte) bool {
 	return false
 }
 
+// exampleKey is the key that AWS gives in its own documentation, which texts on
+// how to keep keys quote: no account has it.
+var exampleKey = regexp.MustCompile(`\bAKIA[0-9A-Z]{9}EXAMPLE\b`)
+
+// sniff is Sniff by these rules: in a root of documents an example of a key
+// that its maker publishes as one is none.
+func (r Rules) sniff(head []byte) bool {
+	if r.documents {
+		head = exampleKey.ReplaceAllLiteral(head, nil)
+	}
+	return Sniff(head)
+}
+
 func names(list ...string) map[string]bool {
 	m := make(map[string]bool, len(list))
 	for _, n := range list {
@@ -529,13 +545,24 @@ func names(list ...string) map[string]bool {
 // Rules are the rules of an ignore file. The zero value has none.
 type Rules struct {
 	patterns []pattern
+	// documents is set by Documents.
+	documents bool
+}
+
+// Documents returns r for a root whose text is about programs, as a skill's
+// (design 46): Markdown there is not taken for a secret by the words of its
+// name. What it holds is looked at as ever, and any other file is judged as
+// ever: a document whose text is packed, as a PDF's, shows nothing to Sniff.
+func (r Rules) Documents() Rules {
+	r.documents = true
+	return r
 }
 
 // Union returns rules that leave out what either leaves out: a machine that
 // knows several versions of the ignore file holds by all of them (design,
 // step 9), so a rule not yet everywhere uploads nothing.
 func (r Rules) Union(o Rules) Rules {
-	return Rules{patterns: append(slices.Clip(r.patterns), o.patterns...)}
+	return Rules{patterns: append(slices.Clip(r.patterns), o.patterns...), documents: r.documents || o.documents}
 }
 
 type pattern struct {

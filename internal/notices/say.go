@@ -46,6 +46,8 @@ type Waiting struct {
 	// marketplace does not have.
 	Came, Went, Last       []Plugins
 	Differ, Absent, Behind []string
+	// Skills are the skills of which something is to be said.
+	Skills Skills
 	// WidenedUnknown is set when what was last said of it does not read: what
 	// is new cannot be told.
 	WidenedUnknown bool
@@ -73,6 +75,26 @@ type Profile struct {
 // Plugins are some plugins, by id, and the profiles something is said of them
 // in.
 type Plugins struct{ IDs, Profiles []string }
+
+// Skills are some skills, by name, and what is said of them.
+type Skills struct {
+	// Came are those that came from another machine since it was last said, and
+	// Runs those that came, or changed, so that they may run programs by
+	// themselves; Deleted, those deleted here as they were on another; Back,
+	// those deleted here that another machine had changed, so they are here
+	// again.
+	Came, Runs, Deleted, Back []string
+	// ToKeep wait for the owner to say which of two is kept; ToDelete and
+	// ToSend are gone, or changed, here with too many others at once; ToLetIn
+	// came from another machine to one that lets nothing in by itself.
+	ToKeep, ToDelete, ToSend, ToLetIn []string
+	// TwoFolders is set when the profiles read their skills in different
+	// folders: nothing is done of any.
+	TwoFolders bool
+	// FolderAway is set when the skills folder of one is a link that leads
+	// nowhere now: nothing is done of any either.
+	FolderAway bool
+}
 
 // Group is a group of files that does not synchronize, for how long, and
 // why, when that is known (remote.Cause).
@@ -106,6 +128,8 @@ var (
 	id    = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,39}$`)
 	// plugin is a plugin's, which its author and its marketplace's chose.
 	plugin = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}@[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$`)
+	// skill is a skill's, which is its folder's.
+	skill = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$`)
 )
 
 // plugins says the first of ids, those that may be said by name.
@@ -133,6 +157,32 @@ func pluginCount(n int) string {
 		return "a plugin"
 	}
 	return fmt.Sprintf("%d plugins", n)
+}
+
+// skillCount is how many skills, with the verb that goes with it.
+func skillCount(n int, one, many string) string {
+	if n == 1 {
+		return "a skill " + one
+	}
+	return fmt.Sprintf("%d skills %s", n, many)
+}
+
+// skillNames are the first names that are plainly a skill's, which its author
+// chose, and how many more there are.
+func skillNames(all []string) string {
+	const most = 5
+	var said []string
+	for _, n := range all {
+		if skill.MatchString(n) && len(said) < most {
+			said = append(said, n)
+		}
+	}
+	if more := len(all) - len(said); more > 0 && len(said) > 0 {
+		return fmt.Sprintf("%s and %d more", strings.Join(said, ", "), more)
+	} else if more > 0 {
+		return "with names that are not plain"
+	}
+	return strings.Join(said, ", ")
 }
 
 // wasOrWere is a count of plugins that something was done to.
@@ -230,6 +280,25 @@ func Lines(w Waiting) (lines []Line, all bool) {
 	if n := len(w.Behind); n > 0 {
 		add(look, "%s on in this profile, but not in its copy of the marketplace, which is fetched again at your word: %s", map[bool]string{true: "a plugin is", false: fmt.Sprintf("%d plugins are", n)}[n == 1], plugins(w.Behind))
 	}
+	const lookSkills = "ruki-station config skills"
+	if w.Skills.TwoFolders {
+		add(lookSkills, "this machine's profiles read their skills in different folders, so none goes to the other machines, nor comes")
+	}
+	if w.Skills.FolderAway {
+		add(lookSkills, "the skills folder of a profile is a link that leads nowhere now, so no skill goes to the other machines, nor comes")
+	}
+	if n := len(w.Skills.ToKeep); n > 0 {
+		add(lookSkills, "%s changed here and on another machine, and what is here stays until one of the two is chosen: %s", skillCount(n, "was", "were"), skillNames(w.Skills.ToKeep))
+	}
+	if n := len(w.Skills.ToDelete); n > 0 {
+		add(lookSkills, "%s gone from here at once, so nothing is deleted on the other machines until you say so: %s", skillCount(n, "is", "are"), skillNames(w.Skills.ToDelete))
+	}
+	if n := len(w.Skills.ToSend); n > 0 {
+		add(lookSkills, "%s changed here at once, so nothing of it goes to the other machines until you say so: %s", skillCount(n, "was", "were"), skillNames(w.Skills.ToSend))
+	}
+	if n := len(w.Skills.ToLetIn); n > 0 {
+		add(lookSkills, "%s from another machine, and %s for a word: %s", skillCount(n, "came", "came"), wait(n), skillNames(w.Skills.ToLetIn))
+	}
 	if len(others) > 0 {
 		add("ruki-station config status", "changes wait for a word in other profiles: %s", strings.Join(others, ", "))
 	}
@@ -257,6 +326,18 @@ func Lines(w Waiting) (lines []Line, all bool) {
 	}
 	if n := len(w.Differ); n > 0 {
 		add(look, "%s not at one version in this machine's profiles, and %s for a word to be leveled: %s", map[bool]string{true: "a plugin is", false: fmt.Sprintf("%d plugins are", n)}[n == 1], wait(n), plugins(w.Differ))
+	}
+	if n := len(w.Skills.Runs); n > 0 {
+		add(lookSkills, "%s from another machine with programs that may run by themselves in every session: %s", skillCount(n, "came", "came"), skillNames(w.Skills.Runs))
+	}
+	if n := len(w.Skills.Came); n > 0 {
+		add(lookSkills, "%s from another machine: %s", skillCount(n, "came", "came"), skillNames(w.Skills.Came))
+	}
+	if n := len(w.Skills.Deleted); n > 0 {
+		add(lookSkills, "%s deleted here, as on another machine, and can be brought back: %s", skillCount(n, "was", "were"), skillNames(w.Skills.Deleted))
+	}
+	if n := len(w.Skills.Back); n > 0 {
+		add(lookSkills, "%s deleted here, but changed on another machine, so here again: %s", skillCount(n, "was", "were"), skillNames(w.Skills.Back))
 	}
 	for _, v := range w.Widened {
 		add("ruki-station config versions profiles/"+v.Profile+"/settings.json", "what %s may do grew since this was last said: %s", the(v.Profile), counted(v.Kinds))

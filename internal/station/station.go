@@ -33,6 +33,9 @@ type Station struct {
 	// Waiting, when set, is called once when a person's command waits for
 	// a workspace cycle it asked to stop (restore, mark, leave, sync).
 	Waiting func()
+	// clock, when set, is the clock of the skills' turn: a test's way to let a
+	// minute go by.
+	clock func() time.Time
 	// group is the group of files this station is for: memory, the zero
 	// value, or the workspace (Workspace).
 	group group

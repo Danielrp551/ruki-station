@@ -79,6 +79,11 @@ type Scanner struct {
 	Root string
 	// Rules are the owner's ignore file's.
 	Rules Rules
+	// Own tells that the caller answers for Root: neither it nor what is
+	// above it is judged, so it may be a repository, be in one, or be in
+	// Claude Code's folder, as a skill's may (design 46). All that is below
+	// it is judged as ever.
+	Own bool
 	// MaxSize is the largest file kept; a larger one is a problem said.
 	MaxSize int64
 	// Deep asks every file its size and time, not trusting its folder's
@@ -128,8 +133,10 @@ func (s Scanner) Scan(ctx context.Context, last Scan) (Scan, error) {
 	}
 	// The root and every folder above it, each scan: a folder above it may
 	// have become a repository since the last (design, step 8, revision 3).
-	if err := CheckRoot(s.Root); err != nil {
-		return Scan{}, err
+	if !s.Own {
+		if err := CheckRoot(s.Root); err != nil {
+			return Scan{}, err
+		}
 	}
 	known := make(map[string]File, len(last.Files))
 	for _, f := range last.Files {
@@ -275,7 +282,10 @@ func (w *walk) folder(dir string) error {
 		}
 		return data, err
 	}
-	why := w.s.Rules.Folder(dir, entries, read)
+	why := Kept
+	if dir != "" || !w.s.Own {
+		why = w.s.Rules.Folder(dir, entries, read)
+	}
 	switch {
 	case dir == "" && why != Kept:
 		return fmt.Errorf("workspace: the root %s is %v: nothing below it would be synchronized", w.s.Root, why)
@@ -500,7 +510,7 @@ func (w *walk) hash(path string, before fs.FileInfo) (read, error) {
 	case int64(n)+copied != before.Size() || after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()):
 		return read{}, errors.New("changed while it was read: the next scan reads it again")
 	}
-	return read{hex.EncodeToString(h.Sum(nil)), Sniff(head), zone}, nil
+	return read{hex.EncodeToString(h.Sum(nil)), w.s.Rules.sniff(head), zone}, nil
 }
 
 // confirmGone tells, of every file last kept that this scan did not account

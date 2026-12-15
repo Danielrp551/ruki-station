@@ -75,6 +75,9 @@ type Put struct {
 type Writer struct {
 	root  *os.Root
 	rules Rules
+	// Own tells that the caller answers for the root, as a Scanner's does:
+	// what it holds is not judged. Set before the first write.
+	Own bool
 	// listed holds the entries of each folder below the root ("" is the
 	// root) by their fold, as the disk names them.
 	listed map[string]map[string][]fs.DirEntry
@@ -524,6 +527,9 @@ func (w *Writer) unmake(made []string) {
 // by the review: 54 ms a write in a folder of 20,000). A marker that cannot
 // be read makes it an error: whether the folder is kept cannot be told.
 func (w *Writer) kept(dir, p string) error {
+	if dir == "" && w.Own {
+		return nil
+	}
 	entries, err := w.entries(dir)
 	if err != nil {
 		return err

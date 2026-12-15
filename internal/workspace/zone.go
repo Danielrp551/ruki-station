@@ -37,13 +37,19 @@ func parseZone(data []byte) int {
 		if !ok || !strings.EqualFold(strings.TrimSpace(key), "ZoneId") {
 			continue
 		}
-		n, err := strconv.Atoi(strings.TrimSpace(value))
-		if err != nil || n < zoneNone || n > zoneRestricted {
-			return zoneInternet
-		}
-		return n
+		return ZoneOf(value)
 	}
 	return zoneInternet
+}
+
+// ZoneOf returns the zone that text, a number, says: the Internet's when it is
+// none that Windows knows, as parseZone has it.
+func ZoneOf(text string) int {
+	n, err := strconv.Atoi(strings.TrimSpace(text))
+	if err != nil || n < zoneNone || n > zoneRestricted {
+		return zoneInternet
+	}
+	return n
 }
 
 // zoneStream returns what a writer puts in the Zone.Identifier stream of a

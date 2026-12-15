@@ -651,6 +651,43 @@ no network. The rest is yours to ask:
 - `--remove` takes one out of every profile on every machine. Its files and its
   data stay on the disk, not loaded.
 
+### Skills
+
+```
+ruki-station config skills [--json]
+ruki-station config skills --on [--preview] | --off
+ruki-station config skills --keep <skill> --here | --group
+ruki-station config skills --restore <skill> | --let-go
+```
+
+With `--on`, a person's word on each machine, the skills in the folder that its
+Claude profiles read are the same on every machine: one made, changed or
+deleted on one is so on the others, with the config group's cycles. Each goes as
+one zip, so a skill is whole or is not there.
+
+- What goes is what its author wrote: not what is generated (`node_modules`,
+  `.venv`, caches), what a file says is a credential, what git ignores in a
+  skill that is a clone, nor a `.mcp.json`. The skills that a claude.ai account
+  has and Claude Code's own stay as they are. One whose files are behind a link
+  is read and changed there, and a deletion takes the link alone.
+- One changed on two machines before either saw the other stays as it is on
+  each, until `--keep` says which is every machine's. What that writes over is
+  kept as a zip first.
+- One that is deleted goes from the others a minute later or more, and
+  `--restore` brings it back, on every machine. When more than five are gone at
+  once, a quarter of them or all, as when a folder is lost, nothing is deleted
+  until `--let-go`; nor is anything sent when more than twenty-five changed.
+- One being written, with a file in use, or with one that is read-only waits for
+  another cycle, and stays whole. A zip that an antivirus, a disk or a hand took
+  from the group's folder is put back, and deletes no skill.
+
+A skill is instructions that Claude follows, and one that is a plugin too runs
+programs with nobody asked. The notices say which came that may; with
+`config apply --hold-received on`, nothing comes until `--keep <skill> --group`.
+
+`--on --preview` says what would go, come, stay and be deleted, and changes
+nothing. `config skills` alone says how each stands, and what waits and why.
+
 ### Notices
 
 ```
@@ -668,7 +705,8 @@ profile the scheduled cycle could not bring together for as long, what the
 group published since it was last said that widens what a profile may do, and,
 of plugins, those that came to a profile or were uninstalled in one, those at
 more than one version, and those on in the session's profile that could not be
-installed. At most six lines, each with the command that looks at it, never a
+installed, and of skills, those that came, were deleted or wait for a word. At
+most six lines, each with the command that looks at it, never a
 value, and nothing when nothing waits. A name is said only when it is one a
 profile or a setting can have: whoever writes a declaration chooses it, and
 Claude reads this.

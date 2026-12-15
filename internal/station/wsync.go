@@ -13,6 +13,7 @@ import (
 	"github.com/Danielrp551/ruki-station/internal/atomicfile"
 	"github.com/Danielrp551/ruki-station/internal/lockfile"
 	"github.com/Danielrp551/ruki-station/internal/reconcile"
+	"github.com/Danielrp551/ruki-station/internal/skills"
 	"github.com/Danielrp551/ruki-station/internal/workspace"
 )
 
@@ -43,12 +44,22 @@ type WorkspaceOptions struct {
 
 // policy returns the workspace policy of root under o.
 func (s Station) policy(root string, o WorkspaceOptions) reconcile.WorkspacePolicy {
-	return reconcile.WorkspacePolicy{Root: root, BlobLimit: WorkspaceBlobLimit, Deadline: WorkspaceDeadline, Deep: o.Deep,
+	p := reconcile.WorkspacePolicy{Root: root, BlobLimit: WorkspaceBlobLimit, Deadline: WorkspaceDeadline, Deep: o.Deep,
 		LetIn: o.LetIn, LetGo: o.LetGo, LetThrough: o.LetThrough, LetSend: o.LetSend, LetCopies: o.LetCopies,
 		MaxRemoved: o.MaxRemoved, MaxOverwritten: o.MaxOverwritten, MaxEdits: o.MaxEdits, MaxRestored: o.MaxRestored,
 		MaxNewFiles: o.MaxNewFiles, MaxDeleted: o.MaxDeleted, DayVersions: o.DayVersions, MaxNewBytes: o.MaxNewBytes,
 		DayNewBytes: o.DayNewBytes, RewriteWait: o.RewriteWait, NoWait: !o.Unattended, MaxNewCopies: o.MaxNewCopies,
 		StopFile: s.rooted().stopPath(), Scheduled: o.Unattended, Release: s.Release}
+	if s.group == configGroup {
+		// On every machine, with the skills' turn on or not: only a turn deletes
+		// a skill's zip, and only a whole one is published (design 46).
+		memory := ""
+		if on, err := s.SkillsOn(); err == nil && on {
+			memory = s.skillsMemory() // where they are off, nobody deletes one
+		}
+		p.Deletes, p.Puts = skills.Deletes(memory), skills.Puts(root)
+	}
+	return p
 }
 
 // previewPolicy is the policy of a preview of root under o: a person reads
