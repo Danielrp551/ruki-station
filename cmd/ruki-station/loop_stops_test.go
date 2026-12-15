@@ -12,12 +12,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Danielrp551/ruki-station/internal/atomicfile"
 	"github.com/Danielrp551/ruki-station/internal/lockfile"
 )
 
 func readFile(t *testing.T, path string) string {
 	t.Helper()
-	data, err := os.ReadFile(path)
+	data, err := atomicfile.ReadFile(path) // as profileAt.live
 	if err != nil {
 		t.Fatal(err)
 	}

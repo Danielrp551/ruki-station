@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Danielrp551/ruki-station/internal/atomicfile"
 )
 
 // fakeDoctor is a Claude Code that says what is wrong with a settings file:
@@ -116,7 +118,9 @@ func (p profileAt) layer() string {
 
 func (p profileAt) live() string {
 	p.t.Helper()
-	data, err := os.ReadFile(p.file)
+	// Read as the program reads it: a plain read meets the program's replace
+	// on Windows, and fails, or makes it fail (seen in CI on 2026-12-15).
+	data, err := atomicfile.ReadFile(p.file)
 	if err != nil {
 		p.t.Fatal(err)
 	}

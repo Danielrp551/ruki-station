@@ -231,14 +231,16 @@ func TestTheHardDeadlineCutsBlobRequests(t *testing.T) {
 	slow := newLatentBlobs(pc.Remote, time.Minute)
 	pc.Remote = slow
 	p := pc.policy()
-	p.Deadline = 3 * time.Second
+	// Long enough for the gets to have begun on a loaded runner: with 3 s the
+	// deadline came first once in CI, and there was nothing to cut.
+	p.Deadline = 8 * time.Second
 	p.hardAfter = time.Millisecond
 	start := time.Now()
 	r, err := WorkspaceCycle(ctx, pc.Machine, p)
 	if err != nil {
 		t.Fatalf("a cycle cut at its hard deadline ended with %v", err)
 	}
-	if took := time.Since(start); took > 20*time.Second {
+	if took := time.Since(start); took > 30*time.Second {
 		t.Errorf("the cycle took %v, its gets of a minute not cut", took)
 	}
 	if !r.Cut || len(r.Written) != 0 {
