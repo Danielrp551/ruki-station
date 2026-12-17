@@ -10,7 +10,7 @@ require (
 	golang.org/x/crypto v0.60.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.48.0
-	golang.org/x/text v0.44.0
+	golang.org/x/text v0.45.0
 )
 
 require filippo.io/hpke v0.4.0 // indirect
