@@ -52,6 +52,9 @@ var ErrReadOnly = errors.New("skills: a file of it is read-only here")
 
 // why says an error as a reason to wait: its kind, and the file that it is of.
 func why(err error) string {
+	if off, ok := errors.AsType[putOffError](err); ok {
+		return off.Why
+	}
 	out := kindOf(err)
 	if f, ok := errors.AsType[inFile](err); ok {
 		out += ": " + SaidPath(f.path)
@@ -68,6 +71,7 @@ func kindOf(err error) string {
 		{github.ErrMoved, "its repository moved"},
 		{github.ErrGone, "it is not in its repository any more"},
 		{github.ErrLimited, "GitHub's requests of this hour are kept for other uses"},
+		{github.ErrUnreachable, "GitHub did not answer"},
 		{github.ErrAnswer, "GitHub's answer did not read"},
 		{ErrChanged, "a file of it changed while it was read"},
 		{ErrReadOnly, "a file of it is read-only here"},

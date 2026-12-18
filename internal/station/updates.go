@@ -445,6 +445,9 @@ func (s Station) sayUpdates(r skills.UpdateReport) error {
 		delete(merged.Newer, name)
 		delete(merged.Gone, name)
 	}
+	for name := range r.Gone {
+		delete(merged.Newer, name) // nothing can come of it
+	}
 	maps.Copy(merged.Newer, r.Newer)
 	maps.Copy(merged.Gone, r.Gone)
 	judged := slices.Concat(r.Judged, r.Brought)

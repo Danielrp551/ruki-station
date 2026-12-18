@@ -34,6 +34,20 @@ type author struct {
 	lies  map[string]string
 	left  int
 	modes map[string]string
+	// asked are the requests of the API answered, or cut; resetIn is how long
+	// the hour of left goes on, as the API says it; down cuts every request.
+	asked   int
+	resetIn time.Duration
+	down    bool
+	// fetched are the files served; rawDown cuts each request of one, and slow
+	// is the path, as the URL has it, that is never answered.
+	fetched int
+	rawDown bool
+	slow    string
+	// tooMany makes the API answer that it was asked too much, for ten minutes;
+	// odd is the tree whose answer never reads.
+	tooMany bool
+	odd     string
 }
 
 const repo = "acme/skills"
@@ -105,9 +119,31 @@ func (a *author) entries(files tree, dir string) []github.Entry {
 
 func (a *author) serve() *github.Client {
 	mux := http.NewServeMux()
+	mute := func(r *http.Request) bool {
+		a.mu.Lock()
+		slow := a.slow != "" && strings.Contains(r.URL.Path, a.slow)
+		if slow {
+			a.asked++
+		}
+		a.mu.Unlock()
+		if slow {
+			<-r.Context().Done()
+		}
+		return slow
+	}
 	answer := func(w http.ResponseWriter) bool {
+		a.asked++
+		if a.down {
+			panic(http.ErrAbortHandler)
+		}
+		if a.tooMany {
+			w.Header().Set("Retry-After", "600")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return false
+		}
 		a.left--
 		w.Header().Set("X-RateLimit-Remaining", fmt.Sprint(a.left))
+		w.Header().Set("X-RateLimit-Reset", fmt.Sprint(time.Now().Add(a.resetIn).Unix()))
 		if a.moved {
 			w.Header().Set("Location", "/repositories/1")
 			w.WriteHeader(http.StatusMovedPermanently)
@@ -115,6 +151,14 @@ func (a *author) serve() *github.Client {
 		}
 		return true
 	}
+	mux.HandleFunc("/repos/moved/one/", func(w http.ResponseWriter, _ *http.Request) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if answer(w) {
+			w.Header().Set("Location", "/repositories/7")
+			w.WriteHeader(http.StatusMovedPermanently)
+		}
+	})
 	mux.HandleFunc("/repos/"+repo+"/commits/HEAD", func(w http.ResponseWriter, _ *http.Request) {
 		a.mu.Lock()
 		defer a.mu.Unlock()
@@ -123,12 +167,19 @@ func (a *author) serve() *github.Client {
 		}
 	})
 	mux.HandleFunc("/repos/"+repo+"/git/trees/", func(w http.ResponseWriter, r *http.Request) {
+		if mute(r) {
+			return
+		}
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		if !answer(w) {
 			return
 		}
 		at := strings.TrimPrefix(r.URL.Path, "/repos/"+repo+"/git/trees/")
+		if a.odd != "" && at == a.odd {
+			_, _ = w.Write([]byte("no tree"))
+			return
+		}
 		commit, dir, _ := strings.Cut(at, ":")
 		var t github.Tree
 		if files, ok := a.versions[commit]; ok {
@@ -154,6 +205,10 @@ func (a *author) serve() *github.Client {
 	mux.HandleFunc("/raw/"+repo+"/", func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
 		defer a.mu.Unlock()
+		a.fetched++
+		if a.rawDown {
+			panic(http.ErrAbortHandler)
+		}
 		commit, p, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/raw/"+repo+"/"), "/")
 		files, ok := a.versions[commit]
 		if !ok {
@@ -171,6 +226,8 @@ func (a *author) serve() *github.Client {
 		_, _ = w.Write([]byte(s))
 	})
 	srv := httptest.NewServer(mux)
+	// One that is cut on a connection used before is asked again by net/http.
+	srv.Config.SetKeepAlivesEnabled(false)
 	a.t.Cleanup(srv.Close)
 	c := github.New()
 	c.API, c.Raw = srv.URL, srv.URL+"/raw"

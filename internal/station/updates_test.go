@@ -263,6 +263,27 @@ func TestWhatIsSaidOfTheUpdates(t *testing.T) {
 	}
 }
 
+// Of a skill whose repository moved or is gone, the newer version found before
+// is no longer said, as nothing can come of it; and a look that failed takes
+// away nothing of what was found.
+func TestWhatIsGoneHasNoNewerVersion(t *testing.T) {
+	t.Parallel()
+	laptop, _ := skillMachines(t)
+	found := map[string]skills.Newer{"g": {Tree: "t1", Waits: "brought at the owner's word"}, "w": {Tree: "t1", Waits: "brought at the owner's word"}}
+	for _, r := range []skills.UpdateReport{
+		{Newer: found, Looked: []string{"g", "w"}},
+		{Gone: map[string]string{"g": "its repository moved"}, Failed: "GitHub did not answer"},
+	} {
+		if err := laptop.sayUpdates(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, _ := laptop.LastUpdates()
+	if _, still := r.Newer["w"]; !still || len(r.Newer) != 1 || len(r.Gone) != 1 || r.Failed == "" {
+		t.Errorf("%+v", r)
+	}
+}
+
 // What the mutations of this code showed no test held, in the station.
 
 // A record waits on this machine while the group's lock is held, is read over

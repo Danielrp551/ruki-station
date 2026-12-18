@@ -44,6 +44,9 @@ const (
 	trustAfter = 48 * time.Hour
 	// sayAfter is how long a failure or a mark goes on before it is said.
 	sayAfter = 7 * 24 * time.Hour
+	// lookAgain is how long what a version was found to change is taken as
+	// found: a later release of this program may judge it otherwise.
+	lookAgain = 7 * 24 * time.Hour
 	// updatingNow is said of a skill that is being brought up to date.
 	updatingNow = "it is being brought up to date from its author"
 )
@@ -108,11 +111,19 @@ type updateState struct {
 	// Lock are the CLI's hashes last read, by skill: a change of one is the
 	// owner's doing.
 	Lock map[string]string `json:"lock,omitempty"`
+	// Pause is until when each host of GitHub's is left alone, for its limit or
+	// its silence, and Off what it had no good answer to, by what was asked:
+	// each cycle is a process of its own, and would ask it all again.
+	Pause map[github.Host]putOff `json:"pause,omitempty"`
+	Off   map[string]putOff      `json:"off,omitempty"`
 }
 
 type repoSeen struct {
 	Commit  string    `json:"commit"`
 	Checked time.Time `json:"checked"`
+	// Began is when the look that did not end yet got the commit, zero for none:
+	// the next goes on with it, and does not ask for another.
+	Began time.Time `json:"began,omitzero"`
 	// Failing is since when it has not been read, zero when it was.
 	Failing time.Time `json:"failing,omitzero"`
 }
@@ -120,6 +131,14 @@ type repoSeen struct {
 type seenTree struct {
 	Tree  string    `json:"tree"`
 	First time.Time `json:"first"`
+	// Found is what it was found to change of the tree From, nil for not looked
+	// at: what waits is not fetched again at each look.
+	From   string    `json:"from,omitempty"`
+	Found  *Newer    `json:"found,omitempty"`
+	Looked time.Time `json:"looked,omitzero"`
+	// Failing is since when the files of its newer versions do not come, zero
+	// when they did: its author may have made several by then.
+	Failing time.Time `json:"failing,omitzero"`
 }
 
 // Updating is a skill that is being brought up to date: from one tree to
@@ -133,7 +152,9 @@ type Updating struct {
 	Ref      string `json:",omitempty"`
 	// Over tells that it was asked for over what is here, which was kept
 	// first: every file of the new version that is not as it has it is written.
-	Over  bool `json:",omitempty"`
+	Over bool `json:",omitempty"`
+	// Word tells that the owner asked for it: it ends, however long it takes.
+	Word  bool `json:",omitempty"`
 	Write []UFile
 	Since time.Time
 }
@@ -172,19 +193,20 @@ func (u *Updater) Run(ctx context.Context, t *Turn) (UpdateReport, error) {
 		return r, err
 	}
 	st := u.loadState()
-	trees := treeCache{dir: filepath.Join(filepath.Dir(u.State), "trees")}
+	u.GitHub.Begin()
+	trees := &treeCache{dir: filepath.Join(filepath.Dir(u.State), "trees"), gh: u.GitHub, st: st, now: t.Reader.Now}
 	u.seed(all, st, &r)
 	byRepo := map[string][]*judged{}
 	forced := map[string]bool{}
 	stop := false
 	fail := func(name string, err error) {
 		switch {
-		case errors.Is(err, github.ErrLimited), ctx.Err() != nil:
+		case ctx.Err() != nil:
 			r.Failed, stop = why(err), true
 		case errors.Is(err, github.ErrMoved), errors.Is(err, github.ErrGone):
 			r.Gone[name] = why(err) // the others go on
 		default:
-			r.Failed = why(err)
+			r.Failed = why(err) // as do they here: nothing more is asked of a host that refused
 		}
 	}
 	for _, j := range all {
@@ -192,12 +214,22 @@ func (u *Updater) Run(ctx context.Context, t *Turn) (UpdateReport, error) {
 		if !ok || !j.there || stop {
 			continue
 		}
-		if up := j.s.Updating; up != nil {
+		trees.let(u.Check || u.asked(j))
+		if up := j.s.Updating; up != nil && !up.Word && due(t.Reader.Now(), up.Since) && !up.began(j.e.dir) {
+			// Something here kept it from writing anything for a day: its author may
+			// have taken it back. The next look begins another, if it is there still.
+			j.s.Updating = nil
+			continue
+		} else if up != nil {
 			// It ends at its own version, whatever the record says now: what it
 			// wrote is half of that version, and nobody's change.
-			if err := u.bring(ctx, t, j, up, nil, up.Over, &r); err != nil {
+			key, since := "update "+j.name, t.Reader.Now().Sub(up.Since)
+			if err := trees.ask(ctx, key, func() error { return u.bring(ctx, t, j, up, nil, up.Over, trees, &r) }); err != nil {
+				if since < soon {
+					delete(st.Off, key)
+				}
 				fail(j.name, err)
-				if t.Reader.Now().Sub(up.Since) >= sayAfter {
+				if since >= sayAfter {
 					r.Gone[j.name] = "its update from its author could not end in a week: " + why(err)
 				}
 			}
@@ -207,10 +239,8 @@ func (u *Updater) Run(ctx context.Context, t *Turn) (UpdateReport, error) {
 			continue
 		}
 		u.follow(ctx, j, v, trees)
-		r.Judged = append(r.Judged, j.name)
 		if v.Sum == "" || v.Sum != j.s.Agreed.Group {
 			if !u.Brings && !u.asked(j) {
-				r.Judged = r.Judged[:len(r.Judged)-1]
 				continue // the machine that brings judges it; here it may be on its way
 			}
 			same, err := u.asBrought(ctx, j.e.dir, v, trees, agreedPaths(j))
@@ -218,6 +248,7 @@ func (u *Updater) Run(ctx context.Context, t *Turn) (UpdateReport, error) {
 				fail(j.name, err)
 				continue
 			}
+			r.Judged = append(r.Judged, j.name)
 			if !same && !u.named(j) {
 				r.Changed = append(r.Changed, j.name)
 				continue
@@ -228,6 +259,8 @@ func (u *Updater) Run(ctx context.Context, t *Turn) (UpdateReport, error) {
 			} else {
 				forced[j.name] = true // the owner said that the author's is right
 			}
+		} else {
+			r.Judged = append(r.Judged, j.name)
 		}
 		key := v.Source + "\n" + v.Ref
 		byRepo[key] = append(byRepo[key], j)
@@ -235,7 +268,9 @@ func (u *Updater) Run(ctx context.Context, t *Turn) (UpdateReport, error) {
 	if !stop {
 		u.check(ctx, t, st, trees, byRepo, forced, &r)
 	}
-	if err := u.saveState(st); err != nil {
+	trees.pause()
+	trees.dropOld()
+	if err := u.saveState(st, t.Reader.Now()); err != nil {
 		return r, err
 	}
 	return r, t.end()
@@ -301,8 +336,8 @@ func (u *Updater) seed(all []*judged, st *updateState, r *UpdateReport) {
 // raw bytes or with CRLF read as LF. A file that no version has is the skill's
 // own output, and no change; one of the version that is not here is a change
 // only where this machine had it (agreed, nil for any).
-func (u *Updater) asBrought(ctx context.Context, dir string, v Version, trees treeCache, agreed map[string]bool) (bool, error) {
-	files, err := trees.files(ctx, u.GitHub, v.Source, v.Tree)
+func (u *Updater) asBrought(ctx context.Context, dir string, v Version, trees *treeCache, agreed map[string]bool) (bool, error) {
+	files, err := trees.files(ctx, v.Source, v.Tree)
 	if err != nil {
 		return false, err
 	}
@@ -339,82 +374,152 @@ func blobOf(data []byte) string {
 }
 
 // check asks each repository that is due what it has now, and brings what is
-// due. forced are the skills changed here that the owner named.
-func (u *Updater) check(ctx context.Context, t *Turn, st *updateState, trees treeCache, byRepo map[string][]*judged, forced map[string]bool, r *UpdateReport) {
+// due. forced are the skills changed here that the owner named. A look that a
+// limit, a silence or the end of the time cuts is not done: the next goes on.
+func (u *Updater) check(ctx context.Context, t *Turn, st *updateState, trees *treeCache, byRepo map[string][]*judged, forced map[string]bool, r *UpdateReport) {
 	now := t.Reader.Now()
 	for _, key := range slices.Sorted(maps.Keys(byRepo)) {
 		repo, ref, _ := strings.Cut(key, "\n")
 		seen := st.Repos[key]
 		asked := slices.ContainsFunc(byRepo[key], u.asked)
-		if !u.Check && !asked && (!u.Brings || now.Sub(seen.Checked) < checkEvery) {
+		if !u.Check && !asked && (!u.Brings || !due(now, seen.Checked)) {
 			continue
 		}
-		commit, err := u.GitHub.Commit(ctx, repo, ref)
+		trees.let(u.Check || asked)
+		var err error
+		fresh := u.Check || asked || seen.Began.IsZero() || due(now, seen.Began)
+		if fresh {
+			var commit string
+			if commit, err = trees.head(ctx, repo, ref); err == nil {
+				if seen.Commit != commit {
+					forgetCommit(st, trees, key, seen.Commit)
+				}
+				seen.Commit, seen.Began = commit, now
+			}
+		}
+		commit := seen.Commit
+		paths := make([]string, 0, len(byRepo[key]))
+		for _, j := range byRepo[key] {
+			v, _ := u.version(j.name, r)
+			paths = append(paths, v.Path)
+		}
 		var folders map[string]string
 		if err == nil {
-			folders, err = trees.commit(ctx, u.GitHub, repo, commit)
+			folders, err = trees.commit(ctx, repo, commit, paths)
 		}
-		if err != nil {
-			if errors.Is(err, github.ErrMoved) || errors.Is(err, github.ErrGone) {
-				for _, j := range byRepo[key] {
-					r.Gone[j.name] = why(err)
-				}
-				st.Repos[key] = repoSeen{Checked: now}
-				continue
+		switch {
+		case err == nil:
+			seen.Failing = time.Time{}
+		case interrupted(ctx, err):
+			r.Failed = why(err)
+			st.Repos[key] = seen
+			continue
+		case errors.Is(err, github.ErrMoved), errors.Is(err, github.ErrGone):
+			for _, j := range byRepo[key] {
+				r.Gone[j.name] = why(err)
 			}
+			if _, kept := errors.AsType[putOffError](err); !kept {
+				st.Repos[key] = repoSeen{Checked: now}
+			}
+			continue
+		default:
 			if seen.Failing.IsZero() {
 				seen.Failing = now
 			}
 			st.Repos[key] = seen
-			if errors.Is(err, github.ErrLimited) || ctx.Err() != nil {
-				r.Failed = why(err)
-				return
-			}
 			if now.Sub(seen.Failing) >= sayAfter {
 				r.Failed = why(err)
 			}
 			continue
 		}
-		if seen.Commit != "" && seen.Commit != commit {
-			trees.forget(seen.Commit)
+		// The look may have begun hours ago: nothing comes by itself unless the
+		// author has that version still, whatever else they pushed meanwhile.
+		has, theirs := "", map[string]string(nil)
+		still := func(p, tree string) (err error) {
+			if fresh {
+				return nil
+			}
+			if has == "" {
+				if has, err = trees.head(ctx, repo, ref); err != nil {
+					return err
+				}
+			}
+			if theirs == nil { // kept already, if it is the same commit
+				if theirs, err = trees.commit(ctx, repo, has, paths); err != nil {
+					theirs = nil
+					return err
+				}
+			}
+			newest, err := trees.folder(ctx, repo, has, p, theirs)
+			if errors.Is(err, github.ErrGone) || err == nil && newest != tree {
+				return errAnother
+			}
+			return err
 		}
-		st.Repos[key] = repoSeen{Commit: commit, Checked: now}
-		for _, j := range byRepo[key] {
-			r.Looked = append(r.Looked, j.name)
-		}
+		whole, another := true, false
 		for _, j := range byRepo[key] {
 			v, _ := u.version(j.name, r)
-			tree, ok := folders[v.Path]
-			if !ok && folders[truncatedMark] != "" {
-				var tr github.Tree
-				tr, err = u.GitHub.TreeOf(ctx, repo, commit, v.Path)
-				tree, ok = tr.SHA, err == nil
-				if err == nil {
-					err = trees.keep(tr)
-				}
-			}
+			tree, err := trees.folder(ctx, repo, commit, v.Path, folders)
 			switch {
-			case errors.Is(err, github.ErrLimited):
-				r.Failed = why(err)
-				return
-			case !ok || errors.Is(err, github.ErrGone):
+			case errors.Is(err, github.ErrGone):
 				r.Gone[j.name] = "its folder is gone from its repository"
-				continue
+				delete(st.Seen, j.name) // if it is there again, its two days begin then
+				err = nil
 			case err != nil:
-				r.Failed = why(err)
-				continue
 			case tree == v.Tree && !forced[j.name]:
 				delete(st.Seen, j.name)
+			default:
+				err = u.consider(ctx, t, j, v, commit, tree, st, trees, forced[j.name], still, r)
+			}
+			if errors.Is(err, errAnother) {
+				whole, another = false, true // the next cycle goes on with the commit that they have now
 				continue
 			}
-			if err := u.consider(ctx, t, j, v, commit, tree, st, trees, forced[j.name], r); err != nil {
-				r.Failed = why(err)
-				if errors.Is(err, github.ErrLimited) {
-					return
-				}
+			if err != nil {
+				r.Failed, whole = why(err), false // it is looked at again for nothing: what was found is kept
+				continue
 			}
+			r.Looked = append(r.Looked, j.name)
+		}
+		if whole {
+			seen.Checked, seen.Began = seen.Began, time.Time{}
+		}
+		if another {
+			forgetCommit(st, trees, key, commit)
+			seen.Commit, seen.Began = has, now
+		} else if has != "" && has != commit {
+			forgetCommit(st, trees, key, has)
+		}
+		st.Repos[key] = seen
+	}
+}
+
+// forgetCommit takes away the folders that are kept of commit, unless the look of
+// another than key is at it.
+func forgetCommit(st *updateState, trees *treeCache, key, commit string) {
+	for k, s := range st.Repos {
+		if k != key && s.Commit == commit {
+			return
 		}
 	}
+	trees.forget(commit)
+}
+
+// due tells whether what was looked at then is to be looked at again: a day
+// later, or when this machine's clock went back.
+func due(now, then time.Time) bool {
+	d := now.Sub(then)
+	return d >= checkEvery || d < 0
+}
+
+// errAnother reports that the author has not the version that a look found any
+// more.
+var errAnother = errors.New("skills: its author has another version by now")
+
+// interrupted tells whether err is of the moment, and not of what was asked:
+// the limit, GitHub out of reach, or the end of the cycle's time.
+func interrupted(ctx context.Context, err error) bool {
+	return ctx.Err() != nil || errors.Is(err, github.ErrLimited) || errors.Is(err, github.ErrUnreachable)
 }
 
 // named tells whether the owner asked for the skill by its name.
@@ -428,33 +533,57 @@ func (u *Updater) asked(j *judged) bool {
 
 // consider looks at the author's version tree of one skill, and brings it if it
 // is due. forced tells that the folder was changed here and the owner named it:
-// what is here is kept first, and written over.
-func (u *Updater) consider(ctx context.Context, t *Turn, j *judged, v Version, commit, tree string, st *updateState, trees treeCache, forced bool, r *UpdateReport) error {
+// what is here is kept first, and written over. still tells whether the author
+// has it still, nil for yes.
+func (u *Updater) consider(ctx context.Context, t *Turn, j *judged, v Version, commit, tree string, st *updateState, trees *treeCache, forced bool, still func(p, tree string) error, r *UpdateReport) error {
 	now := t.Reader.Now()
-	if seen := st.Seen[j.name]; seen.Tree != tree {
-		st.Seen[j.name] = seenTree{Tree: tree, First: now} // what was seen before is no more the author's
+	seen := st.Seen[j.name]
+	if seen.Tree != tree || seen.First.After(now) {
+		seen = seenTree{Tree: tree, First: now, Failing: seen.Failing} // what was seen before is no more the author's
+		st.Seen[j.name] = seen
 	}
-	n := Newer{Tree: tree, Trusted: slices.Contains(u.Trusted, v.Source)}
-	up := &Updating{From: v.Tree, To: tree, Commit: commit, Path: v.Path, Source: v.Source, Ref: v.Ref, Since: now, Over: forced}
+	trusted := slices.Contains(u.Trusted, v.Source)
+	if d := now.Sub(seen.Looked); seen.Found != nil && seen.From == v.Tree && d >= 0 && d < lookAgain {
+		n := *seen.Found
+		n.Trusted = trusted
+		if n.Waits = u.waits(j, n, now.Sub(seen.First)); n.Waits != "" {
+			r.Newer[j.name] = n
+			return nil
+		}
+	}
+	n := Newer{Tree: tree, Trusted: trusted}
+	up := &Updating{From: v.Tree, To: tree, Commit: commit, Path: v.Path, Source: v.Source, Ref: v.Ref, Since: now, Over: forced, Word: u.asked(j)}
 	data, err := u.plan(ctx, j.e.dir, v, up, trees, &n)
 	if err != nil {
+		if seen.Failing.IsZero() || seen.Failing.After(now) {
+			seen.Failing = now
+			st.Seen[j.name] = seen
+		}
+		if seen.Found != nil && seen.From == v.Tree {
+			// They came before, so what it changes is known, and what holds it: that
+			// is said still.
+			n = *seen.Found
+			n.Trusted = trusted
+			n.Waits = u.waits(j, n, now.Sub(seen.First))
+		}
+		if n.Waits == "" && now.Sub(seen.Failing) >= sayAfter {
+			n.Waits = "its files did not come in a week: " + why(err)
+		}
+		if n.Waits != "" {
+			r.Newer[j.name] = n
+		}
 		return err
 	}
-	switch {
-	case n.Waits != "":
-	case len(n.Held) > 0 && !u.named(j):
-		n.Waits = "held: " + strings.Join(n.Held, "; ")
-	case u.asked(j):
-	case u.Check:
-		n.Waits = "looked at alone" // --check brings nothing
-	case !u.Brings || !n.Trusted:
-		n.Waits = "brought at the owner's word"
-	case now.Sub(st.Seen[j.name].First) < trustAfter:
-		n.Waits = "brought by itself once its author has had it two days"
-	}
-	if n.Waits != "" {
+	found := n
+	seen.From, seen.Found, seen.Looked, seen.Failing = v.Tree, &found, now, time.Time{}
+	st.Seen[j.name] = seen
+	if n.Waits = u.waits(j, n, now.Sub(seen.First)); n.Waits != "" {
+		trees.drop(up.Write)
 		r.Newer[j.name] = n
 		return nil
+	}
+	if err := still(v.Path, tree); err != nil {
+		return errors.Join(err, trees.put(up.Write, data))
 	}
 	if forced {
 		if err := t.keep(j); err != nil {
@@ -465,7 +594,36 @@ func (u *Updater) consider(ctx context.Context, t *Turn, j *judged, v Version, c
 	if err := t.save(); err != nil {
 		return err
 	}
-	return u.bring(ctx, t, j, up, data, forced, r)
+	return u.bring(ctx, t, j, up, data, forced, trees, r)
+}
+
+// waits says what the version n of the skill j, first seen so long ago, waits
+// for, "" for nothing.
+func (u *Updater) waits(j *judged, n Newer, since time.Duration) string {
+	switch {
+	case n.Waits != "":
+		return n.Waits // what it is keeps it from being brought at all
+	case len(n.Held) > 0 && !u.named(j):
+		return "held: " + strings.Join(n.Held, "; ")
+	case u.asked(j):
+		return ""
+	case u.Check:
+		return "looked at alone" // --check brings nothing
+	case !u.Brings || !n.Trusted:
+		return "brought at the owner's word"
+	case since < trustAfter:
+		return "brought by itself once its author has had it two days"
+	}
+	return ""
+}
+
+// began tells whether something of the version was written in dir, or may have
+// been.
+func (up *Updating) began(dir string) bool {
+	return len(up.Write) == 0 || slices.ContainsFunc(up.Write, func(f UFile) bool {
+		raw, _, ok := blobsAt(dir, f.Path)
+		return ok && raw == f.Blob
+	})
 }
 
 // cliSkips are the folders and files that the skills CLI never copies.
@@ -487,12 +645,12 @@ func copied(p string) bool {
 
 // plan puts in up what bringing its tree writes, and says in n what it changes
 // and what holds it. It fetches what comes, to judge what would run.
-func (u *Updater) plan(ctx context.Context, dir string, v Version, up *Updating, trees treeCache, n *Newer) (map[string][]byte, error) {
-	newFiles, err := trees.files(ctx, u.GitHub, v.Source, up.To)
+func (u *Updater) plan(ctx context.Context, dir string, v Version, up *Updating, trees *treeCache, n *Newer) (map[string][]byte, error) {
+	newFiles, err := trees.files(ctx, v.Source, up.To)
 	if err != nil {
 		return nil, err
 	}
-	oldFiles, err := trees.files(ctx, u.GitHub, v.Source, up.From)
+	oldFiles, err := trees.files(ctx, v.Source, up.From)
 	if err != nil {
 		return nil, err
 	}
@@ -550,8 +708,11 @@ func (u *Updater) plan(ctx context.Context, dir string, v Version, up *Updating,
 			n.Gone++
 		}
 	}
-	data, err := u.fetch(ctx, up)
-	if err != nil {
+	var data map[string][]byte
+	if err := trees.ask(ctx, "new "+v.Source+"\n"+up.To, func() (err error) {
+		data, err = u.fetch(ctx, up, trees)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	if main := data[Main]; main != nil {
@@ -585,21 +746,33 @@ func frontOf(data []byte) string {
 	return ""
 }
 
+// errPartly reports that some of the files came, and were kept: the next cycle
+// goes on with the others.
+var errPartly = errors.New("skills: the time ended before all of its files came")
+
 // fetch gets each file that up writes from its author, at its commit, checks
-// that its git blob hash is the tree's, and notes its SHA-256 in up.
-func (u *Updater) fetch(ctx context.Context, up *Updating) (map[string][]byte, error) {
-	out := map[string][]byte{}
+// that its git blob hash is the tree's, and notes its SHA-256 in up. What came
+// before a failure is kept for the next time.
+func (u *Updater) fetch(ctx context.Context, up *Updating, trees *treeCache) (map[string][]byte, error) {
+	out, came := map[string][]byte{}, 0
 	for i, f := range up.Write {
-		full := f.Path
-		if up.Path != "" {
-			full = up.Path + "/" + f.Path
-		}
-		data, err := u.GitHub.File(ctx, up.Source, up.Commit, full)
-		if err != nil {
-			return nil, err
-		}
-		if blobOf(data) != f.Blob {
-			return nil, fmt.Errorf("%w: %s is not what its author's tree says", github.ErrAnswer, SaidPath(f.Path))
+		data, had := trees.get(f)
+		if !had {
+			full := f.Path
+			if up.Path != "" {
+				full = up.Path + "/" + f.Path
+			}
+			var err error
+			if data, err = u.GitHub.File(ctx, up.Source, up.Commit, full); err == nil && blobOf(data) != f.Blob {
+				err = fmt.Errorf("%w: %s is not what its author's tree says", github.ErrAnswer, SaidPath(f.Path))
+			}
+			if err != nil {
+				if kerr := trees.put(up.Write, out); kerr == nil && came > 0 && ctx.Err() != nil {
+					err = fmt.Errorf("%w: %w", errPartly, err)
+				}
+				return nil, err
+			}
+			came++
 		}
 		sum := sha256.Sum256(data)
 		up.Write[i].Hash = hex.EncodeToString(sum[:])
@@ -613,19 +786,18 @@ func (u *Updater) fetch(ctx context.Context, up *Updating) (map[string][]byte, e
 // sends the skill. data are its files if they were fetched already. It goes on
 // from what is there: a file that is as the new version has it is left. With
 // force, a file that somebody wrote is written over (it was kept first).
-func (u *Updater) bring(ctx context.Context, t *Turn, j *judged, up *Updating, data map[string][]byte, force bool, r *UpdateReport) error {
+func (u *Updater) bring(ctx context.Context, t *Turn, j *judged, up *Updating, data map[string][]byte, force bool, trees *treeCache, r *UpdateReport) error {
 	var err error
 	if data == nil {
-		if data, err = u.fetch(ctx, up); err != nil {
+		if data, err = u.fetch(ctx, up, trees); err != nil {
 			return err
 		}
 	}
-	trees := treeCache{dir: filepath.Join(filepath.Dir(u.State), "trees")}
-	oldFiles, err := trees.files(ctx, u.GitHub, up.Source, up.From)
+	oldFiles, err := trees.files(ctx, up.Source, up.From)
 	if err != nil {
 		return err
 	}
-	newFiles, err := trees.files(ctx, u.GitHub, up.Source, up.To)
+	newFiles, err := trees.files(ctx, up.Source, up.To)
 	if err != nil {
 		return err
 	}
@@ -640,12 +812,14 @@ func (u *Updater) bring(ctx context.Context, t *Turn, j *judged, up *Updating, d
 	}
 	if err := writeVersion(j.e.dir, oldFiles, newFiles, up, data, force, t.stepping); err != nil {
 		if errors.Is(err, ErrEdited) { // nothing was written
+			trees.drop(up.Write)
 			j.s.Updating = nil
 			r.Changed = append(r.Changed, j.name)
 			return t.save()
 		}
-		return err
+		return errors.Join(err, trees.put(up.Write, data))
 	}
+	trees.drop(up.Write)
 	inStore := u.Store != "" && samePlace(filepath.Join(u.Store, j.name), j.e.dir)
 	if store != "" && writeVersion(store, oldFiles, newFiles, up, data, false, nil) == nil {
 		inStore = true
@@ -663,7 +837,7 @@ func (u *Updater) bring(ctx context.Context, t *Turn, j *judged, up *Updating, d
 // follow brings, on the machine that has the CLI's lock, the CLI's copy and lock
 // to a version that another machine brought, once the turn has it here
 // (D14g-6, 52, 9).
-func (u *Updater) follow(ctx context.Context, j *judged, v Version, trees treeCache) {
+func (u *Updater) follow(ctx context.Context, j *judged, v Version, trees *treeCache) {
 	if u.Lock == "" || v.Sum == "" || v.Sum != j.s.Agreed.Group || cliAtWork() {
 		return
 	}
@@ -682,8 +856,8 @@ func (u *Updater) follow(ctx context.Context, j *judged, v Version, trees treeCa
 			return // the store's copy is somebody's: the CLI's to bring
 		}
 		up := &Updating{From: from.Tree, To: v.Tree, Path: v.Path, Source: v.Source}
-		oldFiles, err1 := trees.files(ctx, u.GitHub, v.Source, from.Tree)
-		newFiles, err2 := trees.files(ctx, u.GitHub, v.Source, v.Tree)
+		oldFiles, err1 := trees.files(ctx, v.Source, from.Tree)
+		newFiles, err2 := trees.files(ctx, v.Source, v.Tree)
 		if err1 != nil || err2 != nil {
 			return
 		}
@@ -863,8 +1037,70 @@ func samePlace(a, b string) bool {
 }
 
 // treeCache keeps the files of each tree of an author's, by its hash, and the
-// folders of each commit, for good: neither ever changes.
-type treeCache struct{ dir string }
+// folders of each commit, for good: neither ever changes. What is not in it is
+// asked of GitHub, when it may be asked. Beside them it keeps the contents that
+// came of a version whose others did not, until they do.
+type treeCache struct {
+	dir  string
+	gh   *github.Client
+	st   *updateState
+	now  func() time.Time
+	word bool
+}
+
+// came is the folder of the contents that are kept, and nothing else is in it.
+func (c *treeCache) came() string { return filepath.Join(filepath.Dir(c.dir), "came") }
+
+// content is the file that keeps what came of f, whose hash is valid.
+func (c *treeCache) content(f UFile) string { return filepath.Join(c.came(), f.Blob) }
+
+// get returns what is kept of f.
+func (c *treeCache) get(f UFile) ([]byte, bool) {
+	if !validHash(f.Blob) {
+		return nil, false
+	}
+	data, err := atomicfile.ReadFileLimit(c.content(f), github.MaxFile)
+	return data, err == nil && blobOf(data) == f.Blob
+}
+
+// put keeps the contents data of files, by their paths.
+func (c *treeCache) put(files []UFile, data map[string][]byte) error {
+	for _, f := range files {
+		b, came := data[f.Path]
+		if _, had := c.get(f); !came || had || !validHash(f.Blob) {
+			continue
+		}
+		if err := os.MkdirAll(c.came(), 0o700); err != nil {
+			return fmt.Errorf("skills: %w", err)
+		}
+		if err := atomicfile.Replace(c.content(f), b); err != nil {
+			return fmt.Errorf("skills: %w", err)
+		}
+	}
+	return nil
+}
+
+// drop takes away what is kept of files.
+func (c *treeCache) drop(files []UFile) {
+	for _, f := range files {
+		if validHash(f.Blob) {
+			_ = os.Remove(c.content(f))
+		}
+	}
+}
+
+// dropOld takes away the contents of versions that never came whole.
+func (c *treeCache) dropOld() {
+	entries, err := os.ReadDir(c.came())
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if info, err := e.Info(); err == nil && info.Mode().IsRegular() && time.Since(info.ModTime()) >= lookAgain {
+			_ = os.Remove(filepath.Join(c.came(), e.Name()))
+		}
+	}
+}
 
 // truncatedMark is the key of a commit's folders that says that its tree did
 // not come whole, so a folder not in it is to be asked for alone.
@@ -872,7 +1108,7 @@ const truncatedMark = "\x00truncated"
 
 // files returns the files of the tree hash of repo, below it, that the CLI
 // copies.
-func (c treeCache) files(ctx context.Context, gh *github.Client, repo, hash string) ([]UFile, error) {
+func (c *treeCache) files(ctx context.Context, repo, hash string) ([]UFile, error) {
 	if !validHash(hash) {
 		return nil, fmt.Errorf("%w: %q is no tree", github.ErrAnswer, hash)
 	}
@@ -880,65 +1116,223 @@ func (c treeCache) files(ctx context.Context, gh *github.Client, repo, hash stri
 	if c.read(hash+".files", &out) {
 		return out, nil
 	}
-	t, err := gh.TreeOf(ctx, repo, hash, "")
-	if err != nil {
-		return nil, err
-	}
-	if t.Truncated {
-		return nil, fmt.Errorf("%w: a tree of %s does not come whole", github.ErrAnswer, SaidName(path.Base(repo)))
-	}
-	if err := c.keep(t); err != nil {
-		return nil, err
-	}
-	c.read(hash+".files", &out)
-	return out, nil
+	err := c.ask(ctx, repo+"\n"+hash, func() error {
+		t, err := c.gh.TreeOf(ctx, repo, hash, "")
+		if err != nil {
+			return err
+		}
+		if t.Truncated {
+			return fmt.Errorf("%w: a tree of %s does not come whole", github.ErrAnswer, SaidName(path.Base(repo)))
+		}
+		out = filesBelow(t.Entries, "")
+		return c.write(hash+".files", out)
+	})
+	return out, err
 }
 
-// keep notes the files of the tree t below it.
-func (c treeCache) keep(t github.Tree) error {
-	if t.Truncated {
-		return nil
-	}
+// filesBelow are the files of entries below the folder dir, "" for all, that
+// the CLI copies.
+func filesBelow(entries []github.Entry, dir string) []UFile {
 	out := []UFile{}
-	for _, e := range t.Entries {
-		if e.Type != "tree" && copied(e.Path) {
-			out = append(out, UFile{Path: e.Path, Blob: e.SHA, Mode: e.Mode, Size: e.Size})
+	for _, e := range entries {
+		p := e.Path
+		if dir != "" {
+			var below bool
+			if p, below = strings.CutPrefix(p, dir+"/"); !below {
+				continue
+			}
+		}
+		if e.Type != "tree" && copied(p) {
+			out = append(out, UFile{Path: p, Blob: e.SHA, Mode: e.Mode, Size: e.Size})
 		}
 	}
-	return c.write(t.SHA+".files", out)
+	return out
+}
+
+// head returns the commit that repo has now at ref.
+func (c *treeCache) head(ctx context.Context, repo, ref string) (commit string, err error) {
+	err = c.ask(ctx, repo+"\nref "+ref, func() (err error) {
+		commit, err = c.gh.Commit(ctx, repo, ref)
+		return err
+	})
+	return commit, err
 }
 
 // commit returns the hash of each folder of commit in repo, by its path, ""
-// for the root, and notes the files below each that a skill may be.
-func (c treeCache) commit(ctx context.Context, gh *github.Client, repo, commit string) (map[string]string, error) {
+// for the root, and notes the files below each of paths: one answer has those
+// of all the skills.
+func (c *treeCache) commit(ctx context.Context, repo, commit string, paths []string) (map[string]string, error) {
 	out := map[string]string{}
 	if c.read(commit+".folders", &out) {
 		return out, nil
 	}
-	t, err := gh.TreeOf(ctx, repo, commit, "")
-	if err != nil {
-		return nil, err
-	}
-	out[""] = t.SHA
-	for _, e := range t.Entries {
-		if e.Type == "tree" {
-			out[e.Path] = e.SHA
+	out = map[string]string{}
+	err := c.ask(ctx, repo+"\n"+commit, func() error {
+		t, err := c.gh.TreeOf(ctx, repo, commit, "")
+		if err != nil {
+			return err
 		}
-	}
-	if t.Truncated {
-		out[truncatedMark] = "1"
-	} else if err := c.keep(t); err != nil {
-		return nil, err
-	}
-	return out, c.write(commit+".folders", out)
+		out[""] = t.SHA
+		for _, e := range t.Entries {
+			if e.Type == "tree" {
+				out[e.Path] = e.SHA
+			}
+		}
+		if t.Truncated {
+			out[truncatedMark] = "1"
+			paths = nil
+		}
+		for _, p := range paths {
+			var had []UFile
+			if hash := out[p]; validHash(hash) && !c.read(hash+".files", &had) {
+				if err := c.write(hash+".files", filesBelow(t.Entries, p)); err != nil {
+					return err
+				}
+			}
+		}
+		return c.write(commit+".folders", out)
+	})
+	return out, err
 }
 
-func (c treeCache) read(name string, v any) bool {
+// folder returns the hash of the folder p of commit in repo, of which folders
+// are the ones known; one asked for alone is known from then on.
+func (c *treeCache) folder(ctx context.Context, repo, commit, p string, folders map[string]string) (string, error) {
+	tree, known := folders[p]
+	if !known && folders[truncatedMark] != "" {
+		err := c.ask(ctx, repo+"\n"+commit+":"+p, func() error {
+			t, err := c.gh.TreeOf(ctx, repo, commit, p)
+			if err != nil && !errors.Is(err, github.ErrGone) {
+				return err
+			}
+			if tree = t.SHA; tree != "" && !t.Truncated {
+				if err := c.write(tree+".files", filesBelow(t.Entries, "")); err != nil {
+					return err
+				}
+			}
+			folders[p] = tree // "" for gone
+			return c.write(commit+".folders", folders)
+		})
+		if err != nil {
+			return "", err
+		}
+	}
+	if tree == "" {
+		return "", github.ErrGone
+	}
+	return tree, nil
+}
+
+const (
+	// retryAfter is how long GitHub is left alone once it did not answer, and
+	// what it answered badly is not asked again; twice as long each time.
+	retryAfter = 30 * time.Minute
+	// soon is how long an update that could not end is tried in each cycle.
+	soon = time.Hour
+)
+
+// putOff is something not to be asked of GitHub until a time, and why.
+type putOff struct {
+	Until time.Time     `json:"until"`
+	Wait  time.Duration `json:"wait,omitempty"`
+	Kind  string        `json:"kind,omitempty"`
+	Why   string        `json:"why"`
+}
+
+// on tells whether it is put off now: never for longer than a day, whatever
+// this machine's clock said then.
+func (p putOff) on(now time.Time) bool {
+	d := p.Until.Sub(now)
+	return d > 0 && d <= checkEvery
+}
+
+// putOffError is what was found when it was asked.
+type putOffError struct{ putOff }
+
+func (e putOffError) Error() string { return "skills: put off: " + e.Why }
+func (e putOffError) Unwrap() error { return offKinds[e.Kind] }
+
+var offKinds = map[string]error{"moved": github.ErrMoved, "gone": github.ErrGone, "limited": github.ErrLimited, "silent": github.ErrUnreachable, "answer": github.ErrAnswer}
+
+func newPutOff(now time.Time, wait time.Duration, err error) putOff {
+	p := putOff{Until: now.Add(wait), Wait: wait, Why: why(err)}
+	for kind, is := range offKinds {
+		if errors.Is(err, is) {
+			p.Kind = kind
+		}
+	}
+	return p
+}
+
+// let tells whether what follows is at the owner's word, which neither a pause
+// nor what was put off keeps from being asked.
+func (c *treeCache) let(word bool) {
+	c.word, c.gh.Patience = word, 0
+	if word {
+		c.gh.Patience = 2
+	}
+	for _, h := range []github.Host{github.API, github.Raw} {
+		var held error
+		if p := c.st.Pause[h]; !word && p.on(c.now()) {
+			held = putOffError{p}
+		}
+		c.gh.Hold(h, held)
+	}
+}
+
+// ask does f, which asks GitHub for what key names, unless that is put off; and
+// puts it off if it fails for what was asked, and not for the moment. One that
+// a whole cycle's time did not suffice for is put off too: the others go first.
+func (c *treeCache) ask(ctx context.Context, key string, f func() error) error {
+	off := c.st.Off[key]
+	if !c.word && off.on(c.now()) {
+		return putOffError{off}
+	}
+	if err := ctx.Err(); err != nil {
+		return err // nothing is learnt of it
+	}
+	before := c.gh.Asked()
+	err := f()
+	wait := 2 * off.Wait
+	if c.word {
+		wait = off.Wait // the owner may ask as often as they like
+	}
+	switch {
+	case err == nil:
+		delete(c.st.Off, key)
+	case c.gh.Asked() == before, errors.Is(ctx.Err(), context.Canceled), ctx.Err() != nil && before > 0, errors.Is(err, github.ErrLimited), errors.Is(err, errPartly), github.NoConnection(err):
+	case errors.Is(err, github.ErrMoved), errors.Is(err, github.ErrGone):
+		c.st.Off[key] = newPutOff(c.now(), checkEvery, err)
+	default:
+		// More than the pause that a silence brings: whatever else there is to
+		// ask goes first then.
+		c.st.Off[key] = newPutOff(c.now(), min(max(wait, retryAfter+retryAfter/3), checkEvery), err)
+	}
+	return err
+}
+
+// pause notes until when each host is left alone, as this run found it; one that
+// answered is not.
+func (c *treeCache) pause() {
+	for _, h := range []github.Host{github.API, github.Raw} {
+		wait, err := c.gh.Refused(h)
+		switch {
+		case err != nil && wait < 0:
+			c.st.Pause[h] = newPutOff(c.now(), retryAfter, err)
+		case err != nil:
+			c.st.Pause[h] = newPutOff(c.now(), wait, err)
+		case c.gh.AskedOf(h) > 0 || !c.st.Pause[h].on(c.now()):
+			delete(c.st.Pause, h)
+		}
+	}
+}
+
+func (c *treeCache) read(name string, v any) bool {
 	data, err := atomicfile.ReadFileLimit(filepath.Join(c.dir, name+".json"), 64<<20)
 	return err == nil && json.Unmarshal(data, v) == nil
 }
 
-func (c treeCache) write(name string, v any) error {
+func (c *treeCache) write(name string, v any) error {
 	data, err := json.Marshal(v)
 	if err != nil {
 		return fmt.Errorf("skills: %w", err)
@@ -953,7 +1347,7 @@ func (c treeCache) write(name string, v any) error {
 }
 
 // forget takes away what was kept of a commit that is not the newest.
-func (c treeCache) forget(commit string) {
+func (c *treeCache) forget(commit string) {
 	if validHash(commit) {
 		_ = os.Remove(filepath.Join(c.dir, commit+".folders.json"))
 	}
@@ -986,10 +1380,17 @@ func (u *Updater) loadState() *updateState {
 	if st.Lock == nil {
 		st.Lock = map[string]string{}
 	}
+	if st.Pause == nil {
+		st.Pause = map[github.Host]putOff{}
+	}
+	if st.Off == nil {
+		st.Off = map[string]putOff{}
+	}
 	return st
 }
 
-func (u *Updater) saveState(st *updateState) error {
+func (u *Updater) saveState(st *updateState, now time.Time) error {
+	maps.DeleteFunc(st.Off, func(_ string, p putOff) bool { return !p.on(now) && !p.on(now.Add(-checkEvery)) })
 	data, err := json.Marshal(st)
 	if err != nil {
 		return fmt.Errorf("skills: %w", err)
