@@ -45,7 +45,9 @@ func cycles(laptop *box, a *author, u *Updater, n int) (last UpdateReport, asked
 	for range n {
 		was := a.asked
 		laptop.clock = laptop.clock.Add(4 * time.Minute) // and one that update adds
+		a.turn()
 		last = laptop.update(u)
+		a.turn()
 		for name, v := range last.Records {
 			u.Versions[name] = v
 		}
@@ -271,7 +273,9 @@ func TestOneThatNeverAnswersIsPutOff(t *testing.T) {
 		laptop.clock = laptop.clock.Add(5 * time.Minute)
 		ctx, stop := context.WithTimeout(t.Context(), most)
 		defer stop()
+		a.turn()
 		r, err := u.Run(ctx, laptop.newTurn())
+		a.turn()
 		if err != nil && ctx.Err() == nil {
 			t.Fatal(err)
 		}
@@ -416,9 +420,11 @@ func TestAStopPutsNothingOff(t *testing.T) {
 	a.slow = hashOfFolder(v1, "s0")
 	ctx, stop := context.WithCancel(t.Context())
 	time.AfterFunc(300*time.Millisecond, stop)
+	a.turn()
 	if _, err := u.Run(ctx, laptop.newTurn()); err != nil {
 		t.Fatal(err)
 	}
+	a.turn()
 	if st := u.loadState(); len(st.Off)+len(st.Pause) != 0 {
 		t.Errorf("stopped by the person: %+v", st)
 	}

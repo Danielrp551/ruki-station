@@ -48,9 +48,19 @@ type author struct {
 	// odd is the tree whose answer never reads.
 	tooMany bool
 	odd     string
+	turns   int
 }
 
 const repo = "acme/skills"
+
+// turn puts what the test wrote of a, or is to read, in order with the server's
+// requests: one that was cut says nothing back to the test by itself. It goes
+// before and after what asks.
+func (a *author) turn() {
+	a.mu.Lock()
+	a.turns++
+	a.mu.Unlock()
+}
 
 func newAuthor(t *testing.T) *author {
 	return &author{t: t, versions: map[string]tree{}, left: 5000, modes: map[string]string{}}

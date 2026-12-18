@@ -225,6 +225,8 @@ func (h *hub) cycle(b *box, u *Updater) UpdateReport {
 	h.served, h.time = 0, ctx
 	h.mu.Unlock()
 	r, err := u.Run(ctx, b.newTurn())
+	h.mu.Lock() // in order with the requests that were cut, which say nothing back
+	defer h.mu.Unlock()
 	if err != nil && ctx.Err() == nil {
 		b.t.Fatal(err)
 	}
