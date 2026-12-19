@@ -651,6 +651,55 @@ no network. The rest is yours to ask:
 - `--remove` takes one out of every profile on every machine. Its files and its
   data stay on the disk, not loaded.
 
+### MCP servers
+
+```
+ruki-station config mcp [--json]
+ruki-station config mcp --preview <profile> | --apply <profile>
+ruki-station config mcp --check <server>
+ruki-station config mcp --take <code>=live|declared|here | --allow <code> | --everywhere <code>
+ruki-station config mcp --key <server> [--profile <profile>]
+ruki-station config mcp --forget <key id> | --give-back <profile>
+```
+
+The user-scope MCP servers of a profile are kept the same on every machine, and
+their keys out of the files that held them. `--preview` says what that would do of
+a profile, and `--apply`, a person's word on each machine, begins it: from then on
+the scheduled cycle does it, for the profiles that it is over.
+
+- A server added with `claude mcp add` goes to the same profile on the other
+  machines; one changed or taken out, too. Claude Code's own commands do every
+  writing, so a sign-in outlives a change of anything but the address or the
+  headers. A session that is open has the servers that it began with.
+- **A key** (a header with a value, or a variable that is one by its name or its
+  look) leaves the profile's `.claude.json`. It is kept on the machine, sealed by
+  Windows for its user (elsewhere, in a file that only its owner reads), and goes to
+  the other machines sealed with the group's key. In its place the entry names
+  `ruki-mcp`, a small program installed beside this one, which gives the key at the
+  moment of the connection, to that server alone: as the `headersHelper` of a remote
+  one, or by starting a program with the key in that program's environment. No
+  variable of a session has it, so no `env` run there shows it.
+- A key is bound to where it goes: the address's host and port, or the whole
+  command. Changed, the server waits until you say that the key is for the new one
+  (`--allow`). `--key` takes a new one, typed in your own terminal and nowhere else.
+- What cannot be decided waits, with a code: two machines that changed one server,
+  several gone at once, one that went back to what it was, a file that Claude Code
+  began again. `--take <code>=here` makes a server this machine's own.
+- A server whose program is not on a machine is not written there, and is said.
+- Left as they are, and said: a key in an address or in an argument, a server with
+  a `headersHelper` of its own and a key beside it, or an OAuth client given
+  beforehand. Sign-ins are each machine's. Servers of a project, of a plugin and of
+  a claude.ai account are not touched.
+- `--give-back` puts the keys back in the profile's file, as they were before, and
+  ends it on that machine. Do it before removing this program: without `ruki-mcp`
+  a server that needs it has no key.
+
+What this is not: a program that runs as you can ask for a key as Claude Code does.
+It keeps keys out of files, environments and conversations by accident. A key that
+was in a file for months is best made anew at its service, as Claude Code keeps
+copies of that file (`config mcp` counts those that have one). What is sealed in the
+bucket stays there, and a machine that leaves the group keeps the keys it had.
+
 ### Skills
 
 ```

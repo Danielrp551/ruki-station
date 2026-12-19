@@ -150,17 +150,27 @@ type adopter struct {
 	// one, which some files spell instead.
 	home, short string
 	d           *Declarations
+	plain       PlainServer
 }
+
+// PlainServer gives what the entry of an MCP server stands for, as it is
+// declared, when this program wrote it in a form of its own; false for any
+// other.
+type PlainServer func(name string, entry json.RawMessage) (json.RawMessage, bool)
 
 // Adopt proposes declarations from the profiles under home. It reads, and
 // writes nothing.
-func Adopt(home string) (Declarations, error) {
+func Adopt(home string) (Declarations, error) { return AdoptWith(home, nil) }
+
+// AdoptWith is Adopt, with each server that plain knows declared as what it
+// stands for.
+func AdoptWith(home string, plain PlainServer) (Declarations, error) {
 	d := Declarations{Shared: map[string]json.RawMessage{}}
 	found, err := claudestate.Profiles(home)
 	if err != nil {
 		return d, err
 	}
-	a := adopter{home: home, short: shortName(home), d: &d}
+	a := adopter{home: home, short: shortName(home), d: &d, plain: plain}
 	for _, p := range found {
 		pd, err := a.profile(p)
 		if err != nil {
@@ -267,6 +277,12 @@ func (a *adopter) profile(p claudestate.Profile) (ProfileDecl, error) {
 		var servers map[string]json.RawMessage
 		if v, ok := state["mcpServers"]; ok && json.Unmarshal(v, &servers) == nil {
 			for _, name := range slices.Sorted(maps.Keys(servers)) {
+				if a.plain != nil {
+					if declared, ok := a.plain(name, servers[name]); ok {
+						pd.MCP[name] = declared
+						continue
+					}
+				}
 				if raw, ok := pd.server(warn, name, servers[name]); ok {
 					pd.MCP[name] = a.tokenize(&pd, warn, "the MCP server "+name, raw)
 				}

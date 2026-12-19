@@ -56,6 +56,25 @@ func settingsLoop(ctx context.Context, g rootedCmd, st station.Station, o statio
 	if err != nil {
 		return
 	}
+	// The servers' keys come and go with the lists, so before and after them.
+	moved, err := st.ServersLoop(ctx, began, ready, func(s station.Servers) {
+		done, notes := saidServers(s)
+		say("MCP servers of "+s.ID, done, notes)
+	})
+	done := []string{}
+	if n := len(moved.Came); n > 0 {
+		done = append(done, fmt.Sprintf("keys that came from another machine: %d", n))
+	}
+	if n := len(moved.Sealed); n > 0 {
+		done = append(done, fmt.Sprintf("keys sealed for the group: %d", n))
+	}
+	if notes = nil; len(moved.Shut) > 0 {
+		notes = append(notes, fmt.Sprintf("keys that came and do not open: %d", len(moved.Shut)))
+	}
+	if err != nil {
+		notes = append(notes, "nothing more is done of them now: "+oneLine(err))
+	}
+	say("MCP servers of the profiles", done, notes)
 	err = st.InstallLoop(ctx, began, claude, ready, func(i station.Installs) {
 		done, notes := saidInstalls(i)
 		say("plugins of "+i.Profile, done, notes)

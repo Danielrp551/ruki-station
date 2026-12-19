@@ -81,7 +81,7 @@ func (s Station) AdoptConfig(ctx context.Context, o AdoptOptions) (AdoptReport, 
 	if _, err := c.checkRoot(root, c.recordedFolders()...); err != nil {
 		return AdoptReport{}, err
 	}
-	d, err := aiconfig.Adopt(s.UserHome)
+	d, err := s.Proposed()
 	if err != nil {
 		return AdoptReport{}, err
 	}

@@ -35,9 +35,25 @@ builds:
       - -s -w -X main.version={{ .Version }}
     mod_timestamp: "{{ .CommitTimestamp }}"
 
+  # What gives the MCP servers their keys. Where no release is installed yet
+  # nothing names it.
+  - id: ruki-mcp
+    main: ./cmd/ruki-mcp
+    binary: ruki-mcp
+    env:
+      - CGO_ENABLED=0
+    goos: [windows, linux, darwin]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
 archives:
   - formats: [tar.gz]
-    # Windows archives hold the launcher too; the others, ruki-station alone.
+    # Windows archives hold the launcher too; the others, ruki-station and
+    # ruki-mcp.
     allow_different_binary_count: true
     format_overrides:
       - goos: windows

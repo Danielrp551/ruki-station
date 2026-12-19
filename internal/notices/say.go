@@ -48,6 +48,8 @@ type Waiting struct {
 	Differ, Absent, Behind []string
 	// Skills are the skills of which something is to be said.
 	Skills Skills
+	// Servers are the MCP servers that something is said of.
+	Servers Servers
 	// WidenedUnknown is set when what was last said of it does not read: what
 	// is new cannot be told.
 	WidenedUnknown bool
@@ -288,6 +290,7 @@ func Lines(w Waiting) (lines []Line, all bool) {
 		add(look, "%s on in this profile, but not in its copy of the marketplace, which is fetched again at your word: %s", map[bool]string{true: "a plugin is", false: fmt.Sprintf("%d plugins are", n)}[n == 1], plugins(w.Behind))
 	}
 	const lookSkills = "ruki-station config skills"
+	const lookServers = "ruki-station config mcp"
 	if w.Skills.TwoFolders {
 		add(lookSkills, "this machine's profiles read their skills in different folders, so none goes to the other machines, nor comes")
 	}
@@ -324,6 +327,9 @@ func Lines(w Waiting) (lines []Line, all bool) {
 	for _, p := range w.Missing {
 		add(of("ruki-station notices --install", p, " --preview"), "%s says nothing of this any more: its settings file lost the entry that does", the(p))
 	}
+	for _, l := range w.Servers.waiting() {
+		add(lookServers, "%s", l)
+	}
 	once := len(out)
 	for _, c := range w.Came {
 		add(look, "%s came to %s: %s", pluginCount(len(c.IDs)), those(c.Profiles), plugins(c.IDs))
@@ -357,6 +363,9 @@ func Lines(w Waiting) (lines []Line, all bool) {
 	}
 	if n := len(w.Skills.Back); n > 0 {
 		add(lookSkills, "%s deleted here, but changed on another machine, so here again: %s", skillCount(n, "was", "were"), skillNames(w.Skills.Back))
+	}
+	for _, l := range w.Servers.told() {
+		add(lookServers, "%s", l)
 	}
 	for _, v := range w.Widened {
 		add("ruki-station config versions profiles/"+v.Profile+"/settings.json", "what %s may do grew since this was last said: %s", the(v.Profile), counted(v.Kinds))

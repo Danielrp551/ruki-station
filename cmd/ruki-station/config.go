@@ -39,6 +39,9 @@ The AI tools' configuration (milestone 4):
   ruki-station config plugins --remove <plugin>@<marketplace>
   ruki-station config skills [--json] | --on [--preview] | --off
   ruki-station config skills --keep <skill> --here|--group | --restore <skill> | --let-go
+  ruki-station config mcp [--json] | --preview <id> | --apply <id> | --check <server>
+  ruki-station config mcp --take <code>=live|declared|here | --allow <code> | --everywhere <code>
+  ruki-station config mcp --key <server> [--profile <id>] | --forget <key id> | --give-back <id>
 
 The config group keeps the declarations of that configuration the same on
 every machine, in a group of its own beside memory's and the workspace's,
@@ -244,6 +247,8 @@ func configRun(args []string, stdout, stderr io.Writer) int {
 			return pluginsRun(args[1:], stdout, stderr)
 		case "skills":
 			return skillsRun(args[1:], stdout, stderr)
+		case "mcp":
+			return serversRun(args[1:], stdout, stderr)
 		}
 		if code, ok := rootedRun(configCmd, args, stdout, stderr); ok {
 			return code
@@ -296,7 +301,7 @@ func configAdopt(args []string, stdout, stderr io.Writer) int {
 		}
 		*out = abs
 	}
-	d, err := aiconfig.Adopt(home)
+	d, err := st.Proposed()
 	if err != nil {
 		return fail(stderr, err)
 	}

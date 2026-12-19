@@ -23,6 +23,7 @@ import (
 
 	"github.com/Danielrp551/ruki-station/internal/claudestate"
 	"github.com/Danielrp551/ruki-station/internal/link"
+	"github.com/Danielrp551/ruki-station/internal/mcpkey"
 	"github.com/Danielrp551/ruki-station/internal/pathspell"
 )
 
@@ -461,7 +462,11 @@ func mcpOf(state map[string]json.RawMessage) ([]string, int, []string) {
 		for _, field := range []string{"env", "headers"} {
 			var m map[string]json.RawMessage
 			if v, ok := s[field]; ok && json.Unmarshal(v, &m) == nil {
-				for k := range m {
+				for k, v := range m {
+					var text string
+					if json.Unmarshal(v, &text) == nil && mcpkey.StandsForAKey(text) {
+						continue // kept apart, and given when Claude Code connects
+					}
 					if field == "headers" || secretKey(k) {
 						secrets++
 					}

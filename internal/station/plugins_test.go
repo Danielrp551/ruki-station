@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Danielrp551/ruki-station/internal/mcp/mcptest"
 	"github.com/Danielrp551/ruki-station/internal/plugins"
 	"github.com/Danielrp551/ruki-station/internal/render"
 )
@@ -345,6 +346,9 @@ func TestMain(m *testing.M) {
 	}
 	if version := os.Getenv("FAKE_UPDATES_TO"); version != "" && len(os.Args) > 1 && os.Args[1] == "plugin" {
 		os.Exit(fakeUpdate(version, os.Args[2:]))
+	}
+	if os.Getenv("FAKE_MCP") != "" && len(os.Args) > 1 && os.Args[1] == "mcp" {
+		os.Exit(mcptest.Claude(os.Args[2:], os.Stdin, serverKey))
 	}
 	os.Exit(m.Run())
 }

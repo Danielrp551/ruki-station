@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Danielrp551/ruki-station/internal/decl"
+	"github.com/Danielrp551/ruki-station/internal/mcp/mcptest"
 	"github.com/Danielrp551/ruki-station/internal/station"
 )
 
@@ -27,6 +28,9 @@ func TestMain(m *testing.M) {
 	}
 	if len(os.Args) > 1 && os.Args[1] == "plugin" {
 		os.Exit(fakePlugin(os.Args[2:]))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "mcp" {
+		os.Exit(mcptest.Claude(os.Args[2:], os.Stdin, ""))
 	}
 	// Given a command line it is the program, in a process a test may stop;
 	// taken away first, so that nothing it starts is the program again.

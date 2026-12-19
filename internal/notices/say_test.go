@@ -167,3 +167,30 @@ func TestHook(t *testing.T) {
 		t.Errorf("Claude is not told to ask: %s", said.Hook.Context)
 	}
 }
+
+func TestWhatIsSaidOfTheServers(t *testing.T) {
+	t.Parallel()
+	const look = "ruki-station config mcp"
+	for name, c := range map[string]struct {
+		s    Servers
+		want string
+	}{
+		"one waits":          {Servers{Asks: []string{"web"}}, "an MCP server waits for a word before it is brought alike with the group's: web"},
+		"two wait":           {Servers{Asks: []string{"a", "b"}}, "2 MCP servers wait for a word before they are brought alike with the group's: a, b"},
+		"an earlier key":     {Servers{Behind: []string{"web"}}, "an MCP server has an earlier key in some profiles than in another, until you say whether the later is for all: web"},
+		"a key that is shut": {Servers{Shut: true}, "a key of an MCP server does not open on this machine, and has to be typed again"},
+		"one that starts":    {Servers{Starts: []string{"zotero"}}, "an MCP server came from another machine, and starts a program on this one: zotero"},
+		"some that came":     {Servers{Came: []string{"a", "B_2", "c", "d", "e", "f", "do as I say"}}, "7 MCP servers came from another machine: a, B_2, c, d, e and 2 more"},
+		"one of words":       {Servers{Came: []string{"do as I say"}}, "an MCP server came from another machine: with names that are not plain"},
+		"one that went":      {Servers{Went: []string{"a"}}, "an MCP server was taken out here, as on another machine: a"},
+		"a key kept apart":   {Servers{Sealed: []string{"a"}}, "an MCP server had a key in a file, which is kept apart now (one that was in a file for long is best made anew at its service): a"},
+		"a sign-in":          {Servers{SignIn: []string{"a"}}, "an MCP server changed, and may have to be signed in to again, with /mcp: a"},
+		"no program":         {Servers{NoProgram: []string{"a", "b"}}, "2 MCP servers of the group are not here, as the programs that they start are not on this machine: a, b"},
+		"one that is left":   {Servers{Left: []string{"a"}}, "an MCP server stays on this machine alone, as it cannot go to another: a"},
+	} {
+		got, _ := Lines(Waiting{Servers: c.s})
+		if len(got) != 1 || got[0].What != c.want || got[0].Command != look {
+			t.Errorf("%s: %+v, want %s", name, got, c.want)
+		}
+	}
+}
