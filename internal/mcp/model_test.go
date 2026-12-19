@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -71,12 +72,25 @@ var cuts = []string{"keep", "publish", "remember", "remove", "add", "read again"
 
 func (w *world) turn(i int) {
 	p := w.m[i]
-	if w.r.IntN(3) == 0 {
+	ctx, stop := context.WithCancel(w.t.Context())
+	defer stop()
+	how := "whole"
+	switch w.r.IntN(6) {
+	case 0, 1:
 		p.stop = cuts[w.r.IntN(len(cuts))]
+		how = "to be cut at " + p.stop
+	case 2:
+		how, p.turn.Claude = "with nothing to be added", noAdd{p}
+	case 3:
+		failed := false
+		p.gave = true // what was there goes back as it was, its key with it
+		how, p.turn.Claude = "with one not taken", refuses{p, func() bool { was := failed; failed = true; return !was }}
+	case 4:
+		how, p.turn.Claude = "to end once one is out", ends{p, stop}
 	}
-	_, err := p.run(nil)
-	w.say("machine %d: a turn, to stop at %q: %v", i, p.stop, err)
-	p.stop = ""
+	_, err := p.turn.Run(ctx, Options{Yes: true})
+	w.say("machine %d: a turn, %s: %v", i, how, err)
+	p.stop, p.turn.Claude, p.gave = "", p, false
 	if err != nil && !errors.Is(err, errStopped) {
 		w.fail("a turn: %v", err)
 	}
@@ -111,7 +125,10 @@ func (w *world) settle() (asked bool) {
 					if now.What != Wait || !now.Why.Asks() && now.Why != InConflict {
 						continue // the answer before settled it too
 					}
-					w.say("machine %d: %s waits: %q; its side is taken", i, d.Name, now.Why)
+					if now.Why == Refused {
+						a = TakeDeclared // what is here is not what its owner last said
+					}
+					w.say("machine %d: %s waits: %q; answered %v", i, d.Name, now.Why, a)
 					if _, err := p.run(map[string]Answer{now.Code("work"): a}); err != nil {
 						w.fail("machine %d, the answer: %v", i, err)
 					}
@@ -237,10 +254,10 @@ func TestTwoMachinesAndAnOwner(t *testing.T) {
 				}
 				asked := w.settle()
 				if asked && !apart {
-					// Two or more taken out between two turns, or the key of one put
-					// back, is asked: nothing else is.
+					// Two or more taken out between two turns, the key of one put back, or
+					// one that was not taken, is asked: nothing else is.
 					if !slices.ContainsFunc(w.log, func(s string) bool {
-						return strings.Contains(s, string(Several)) || strings.Contains(s, string(WentBack))
+						return strings.Contains(s, string(Several)) || strings.Contains(s, string(WentBack)) || strings.Contains(s, string(Refused))
 					}) {
 						w.fail("it asked for what one machine did alone")
 					}

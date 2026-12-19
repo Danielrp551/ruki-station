@@ -593,15 +593,15 @@ func (t Turn) write(ctx context.Context, st *state, v *view, d *Done, want Form)
 
 // refused takes the server want, which Claude Code did not take, as one to leave
 // until it changes, and puts back was, which was taken out for it, if anything.
+// While the file has none of it the mark stays: that is this program's doing, or
+// nobody's, and no turn is to take it for its owner's removal.
 func (t Turn) refused(ctx context.Context, st *state, d *Done, want Form, was json.RawMessage, why error) error {
 	if was != nil {
 		if err := t.Claude.Add(ctx, d.Name, was); err != nil {
-			// The file has none of it, by this program's doing: the mark says so
-			// to the next turn, which writes it.
-			return errors.Join(fmt.Errorf("mcp: %s", Refused), why, err)
+			return errors.Join(fmt.Errorf("mcp: %s", Refused), why, err) // the next turn tries again
 		}
+		delete(st.Began, d.Name)
 	}
-	delete(st.Began, d.Name)
 	st.Refused[d.Name] = digest(want.Shape)
 	d.What, d.Why = Wait, Refused
 	return errors.Join(fmt.Errorf("mcp: %s", Refused), why, t.save(*st))

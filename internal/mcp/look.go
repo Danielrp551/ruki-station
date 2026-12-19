@@ -165,6 +165,9 @@ func (t Turn) look(ctx context.Context, st state) (*view, error) {
 	for name := range st.Base {
 		names[name] = true
 	}
+	for name := range st.Began {
+		names[name] = true
+	}
 	var looks []Look
 	var own []Step
 	for _, name := range slices.Sorted(maps.Keys(names)) {

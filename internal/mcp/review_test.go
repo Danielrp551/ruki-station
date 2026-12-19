@@ -471,3 +471,84 @@ func TestATurnThatEndsBeforeAServerIsAdded(t *testing.T) {
 		t.Errorf("%+v", d)
 	}
 }
+
+// 1: nor does it when nothing can be added for turns on end: it waits, here and
+// alone, and is written once it can be.
+func TestAServerThatCannotGoBack(t *testing.T) {
+	t.Parallel()
+	for _, gone := range []bool{false, true} { // once it is out, the group's goes too
+		for _, own := range []bool{false, true} {
+			cannotGoBack(t, own, gone)
+		}
+	}
+}
+
+func cannotGoBack(t *testing.T, own, gone bool) {
+	const ownOne = `{"type":"http","url":"https://own.example/mcp"}`
+	g, m := newGroup(t, 2)
+	m[0].set("rest", plain)
+	m[0].set("web", remote)
+	g.settle()
+	p := m[0]
+	if own {
+		p.set("web", ownOne)
+		m[1].set("web", strings.Replace(remote, "/mcp", "/v3", 1))
+		m[1].turns(1)
+		g.sync()
+		p.wants("web", BothChanged)
+		p.take("web", TakeHere)
+		p.set("web", strings.Replace(ownOne, `"}`, `","headers":{"x-api-key":"`+value+`"}}`, 1))
+	} else {
+		p.set("web", keyed)
+	}
+	p.turn.Claude = noAdd{p}
+	for i := range 5 {
+		if _, err := p.run(nil); err != nil {
+			t.Fatal(err)
+		}
+		if gone && i == 2 {
+			g.sync()
+			m[1].unset("web")
+		}
+		g.sync()
+		m[1].turns(1)
+		g.sync()
+	}
+	if (m[1].servers()["web"] == nil) != gone || p.servers()["web"] != nil {
+		t.Errorf("own %v, gone %v: %v, and on the other %v", own, gone, p.servers(), m[1].servers())
+	}
+	p.turn.Claude = p
+	if gone && !own {
+		g.settle() // nobody has it, by its owner's doing
+		if st, err := p.turn.load(); err != nil || len(st.Began) != 0 || len(p.servers()) != 1 {
+			t.Errorf("%+v, %v, %v", st.Began, err, p.servers())
+		}
+		return
+	}
+	d := p.wants("web", Refused)
+	if d.Own != own {
+		t.Errorf("own %v: %+v", own, d)
+	}
+	ids, err := p.turn.Kept.IDs()
+	if err != nil || len(ids) != 1 {
+		t.Fatalf("%v, %v", ids, err)
+	}
+	if named, err := p.turn.Remembers(ids[0]); err != nil || !named {
+		t.Errorf("own %v: its key may be forgotten: %v", own, err)
+	}
+	if own {
+		p.gave = true
+		b, err := p.turn.GiveBack(context.Background())
+		if err != nil || !slices.Contains(b.Given, "web") || !strings.Contains(fmt.Sprint(p.servers()["web"]), "own.example") {
+			t.Errorf("given back: %+v, %v, %v", b, err, p.servers()["web"])
+		}
+		return
+	}
+	p.take("web", TakeDeclared)
+	g.settle()
+	for i, p := range m {
+		if got := p.gives("web"); got["header x-api-key"] != value {
+			t.Errorf("machine %d: %v", i, got)
+		}
+	}
+}
