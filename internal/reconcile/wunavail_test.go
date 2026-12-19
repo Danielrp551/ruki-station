@@ -75,10 +75,13 @@ type unansweredPuts struct {
 	puts  int
 	fail  func(k int) error // the k-th blob put (from 1)
 	delay time.Duration     // before each blob put, or until the put is cut
+	// waited counts the blob puts that began that wait.
+	waited atomic.Int32
 }
 
 func (f *unansweredPuts) Put(ctx context.Context, name string, data []byte) error {
 	if strings.HasPrefix(name, "blobs/") && f.delay > 0 {
+		f.waited.Add(1)
 		select {
 		case <-time.After(f.delay):
 		case <-ctx.Done():
@@ -222,6 +225,31 @@ func TestARequestTheHardDeadlineCutIsUntried(t *testing.T) {
 	}
 }
 
+// cutAtTheHardDeadline runs a cycle whose hard deadline comes while a request of
+// a minute is under way, which began tells. On a loaded machine the deadline may
+// come before any request does, and there is nothing to cut (twice in CI, on
+// Windows): the cycle runs again then, with longer.
+func cutAtTheHardDeadline(t *testing.T, m Machine, p WorkspacePolicy, began func() bool) WorkspaceReport {
+	t.Helper()
+	p.hardAfter = time.Millisecond
+	for _, p.Deadline = range []time.Duration{3 * time.Second, 10 * time.Second, 30 * time.Second} {
+		start := time.Now()
+		r, err := WorkspaceCycle(ctx, m, p)
+		if err != nil {
+			t.Fatalf("a cycle cut at its hard deadline ended with %v", err)
+		}
+		if !began() {
+			continue
+		}
+		if took := time.Since(start); took > p.Deadline+17*time.Second {
+			t.Errorf("the cycle took %v with a deadline of %v, its request of a minute not cut", took, p.Deadline)
+		}
+		return r
+	}
+	t.Fatal("no request began in a cycle of 30 s")
+	return WorkspaceReport{}
+}
+
 // Blob requests under way at the cycle's hard deadline are cut there: the
 // cycle ends as cut, its files untried, and the next writes them.
 func TestTheHardDeadlineCutsBlobRequests(t *testing.T) {
@@ -230,19 +258,7 @@ func TestTheHardDeadlineCutsBlobRequests(t *testing.T) {
 	sent(t, laptop, 10, 1, false)
 	slow := newLatentBlobs(pc.Remote, time.Minute)
 	pc.Remote = slow
-	p := pc.policy()
-	// Long enough for the gets to have begun on a loaded runner: with 3 s the
-	// deadline came first once in CI, and there was nothing to cut.
-	p.Deadline = 8 * time.Second
-	p.hardAfter = time.Millisecond
-	start := time.Now()
-	r, err := WorkspaceCycle(ctx, pc.Machine, p)
-	if err != nil {
-		t.Fatalf("a cycle cut at its hard deadline ended with %v", err)
-	}
-	if took := time.Since(start); took > 30*time.Second {
-		t.Errorf("the cycle took %v, its gets of a minute not cut", took)
-	}
+	r := cutAtTheHardDeadline(t, pc.Machine, pc.policy(), func() bool { return slow.gets.Load() > 0 })
 	if !r.Cut || len(r.Written) != 0 {
 		t.Errorf("cut %v, wrote %d", r.Cut, len(r.Written))
 	}
@@ -265,17 +281,7 @@ func TestPutsAreCutAtTheHardDeadline(t *testing.T) {
 	}
 	puts := &unansweredPuts{Remote: laptop.Remote, delay: time.Minute}
 	laptop.Remote = puts
-	p := laptop.policy()
-	p.Deadline = 3 * time.Second
-	p.hardAfter = time.Millisecond
-	start := time.Now()
-	r, err := WorkspaceCycle(ctx, laptop.Machine, p)
-	if err != nil {
-		t.Fatalf("a cycle whose puts the hard deadline cut ended with %v", err)
-	}
-	if took := time.Since(start); took > 20*time.Second {
-		t.Errorf("the cycle took %v, its puts of a minute not cut", took)
-	}
+	r := cutAtTheHardDeadline(t, laptop.Machine, laptop.policy(), func() bool { return puts.waited.Load() > 0 })
 	if r.Published != 0 || noteHaving(r.CycleNotes, "not taken or given now") == "" {
 		t.Errorf("published %d, notes %v", r.Published, r.Notes)
 	}
@@ -298,12 +304,7 @@ func TestAFetchWaitingItsTurnAtTheHardDeadlineIsUntried(t *testing.T) {
 	pc.Remote = slow
 	p := pc.policy()
 	p.fetchGets = 1
-	p.Deadline = 3 * time.Second
-	p.hardAfter = time.Millisecond
-	r, err := WorkspaceCycle(ctx, pc.Machine, p)
-	if err != nil {
-		t.Fatalf("fetches waiting at the hard deadline ended the cycle with %v", err)
-	}
+	r := cutAtTheHardDeadline(t, pc.Machine, p, func() bool { return slow.gets.Load() > 0 })
 	if !r.Cut || len(r.Written) != 0 {
 		t.Errorf("cut %v, wrote %d", r.Cut, len(r.Written))
 	}
@@ -393,17 +394,7 @@ func TestAMergeReadIsCutAtTheHardDeadline(t *testing.T) {
 	apart(t, laptop, pc, "a.md", "1\n2\n3\n4\n5\n", "one\n2\n3\n4\n5\n", "1\n2\n3\n4\nfive\n")
 	slow := newLatentBlobs(pc.Remote, time.Minute)
 	pc.Remote = slow
-	policy := pc.policy()
-	policy.Deadline = 3 * time.Second
-	policy.hardAfter = time.Millisecond
-	start := time.Now()
-	r, err := WorkspaceCycle(ctx, pc.Machine, policy)
-	if err != nil {
-		t.Fatalf("a merge read cut at the hard deadline ended the cycle with %v", err)
-	}
-	if took := time.Since(start); took > 20*time.Second {
-		t.Errorf("the cycle took %v, its merge's read of a minute not cut", took)
-	}
+	r := cutAtTheHardDeadline(t, pc.Machine, pc.policy(), func() bool { return slow.gets.Load() > 0 })
 	if len(r.Merged) != 0 || !slices.Contains(r.Frozen, "a.md") {
 		t.Errorf("merged %v, frozen %v", r.Merged, r.Frozen)
 	}

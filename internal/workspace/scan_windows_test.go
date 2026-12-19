@@ -179,14 +179,15 @@ func TestScanTakesAFolderWhoseMarkerCannotBeReadAsUnknown(t *testing.T) {
 		}
 		return s, time.Since(began)
 	}
-	// Timed against the twin, each the quickest of three taken in turn: a
-	// scan that waited for the marker took atomicfile's patience, two
-	// seconds, more than the twin's every time. Bounds of one and two
-	// seconds alone failed under a machine's load (a scan of this tree took
-	// 3 s while other tests ran, 0.02 s alone).
+	// Timed against the twin, each the quickest of three taken in turn, or of
+	// up to twelve while they differ: a scan that waited for the marker took
+	// atomicfile's patience, two seconds, more than the twin's every time.
+	// Bounds of one and two seconds alone failed under a machine's load (a scan
+	// of this tree took 3 s while other tests ran, 0.02 s alone), and so did
+	// three scans of each, once.
 	var s Scan
 	held, free := time.Hour, time.Hour
-	for range 3 {
+	for n := 0; n < 3 || held-free >= time.Second && n < 12; n++ {
 		var took time.Duration
 		s, took = scan(root)
 		held = min(held, took)
