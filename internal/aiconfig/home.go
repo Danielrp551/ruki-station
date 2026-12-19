@@ -2,6 +2,8 @@ package aiconfig
 
 import (
 	"strings"
+
+	"github.com/Danielrp551/ruki-station/internal/hometoken"
 )
 
 // Home is a machine's home folder, as settings spell it: its long name and,
@@ -29,6 +31,4 @@ func (h Home) Render(text string) string { return Render(text, h.long) }
 
 // HoldsSentinel tells whether text holds the sentinel's name, which a
 // rendering would read as the home.
-func HoldsSentinel(text string) bool {
-	return strings.Contains(strings.ToUpper(text), sentinelName)
-}
+func HoldsSentinel(text string) bool { return hometoken.Holds(text) }
