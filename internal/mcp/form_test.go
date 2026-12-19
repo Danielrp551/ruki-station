@@ -48,9 +48,9 @@ func (r ring) keep(t *testing.T, f Form) Form {
 		t.Fatal(err)
 	}
 	ids := map[string]string{}
-	for field, k := range keys {
+	for _, field := range slices.Sorted(maps.Keys(keys)) {
 		ids[field] = fmt.Sprintf("%016x", len(r)+1)
-		r[ids[field]] = k
+		r[ids[field]] = keys[field]
 	}
 	out, err := f.With(ids)
 	if err != nil {
@@ -172,13 +172,14 @@ func TestTheEntryOfAServerWithAKey(t *testing.T) {
 			t.Errorf("%s, %v\nwant %s", got, err, c.want)
 		}
 	}
-	// The ids are in the order of the fields: the first is Authorization's.
-	if k := r["0000000000000001"]; k.Field != "header Authorization" {
-		// keep goes over a map: what counts is that the entry names each at its own.
-		f := liveForm(t, samples["and two"].entry, laptop(), r)
-		if r[f.Keys["header Authorization"]].Field != "header Authorization" || r[f.Keys["header x-z"]].Field != "header x-z" {
-			t.Errorf("a key is named at another's field: %v", f.Keys)
-		}
+	// The ids are named in the order of the fields, whichever they are.
+	f := liveForm(t, samples["and two"].entry, laptop(), ring{})
+	f, err := f.With(map[string]string{"header Authorization": "0000000000000009", "header x-z": "0000000000000008"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Entry(f, laptop()); err != nil || !strings.Contains(string(got), ` 0000000000000009 0000000000000008"`) {
+		t.Errorf("%s, %v", got, err)
 	}
 }
 
