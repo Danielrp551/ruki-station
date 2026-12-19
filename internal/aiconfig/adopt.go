@@ -1085,3 +1085,28 @@ func within(path, folder string) bool {
 	return len(path) > len(folder) && strings.EqualFold(path[:len(folder)], folder) &&
 		(path[len(folder)] == filepath.Separator || strings.HasSuffix(folder, string(filepath.Separator)))
 }
+
+// ServerKeys tells which headers and variables of an MCP server's entry hold a
+// key, by the rules that adoption takes them out with. left is why it holds one
+// where none can be given to it from outside its entry, "" when it does not.
+func ServerKeys(entry json.RawMessage) (headers, env []string, left string) {
+	const name = "s"
+	pd := &ProfileDecl{}
+	var said []string
+	if _, ok := pd.server(func(format string, _ ...any) { said = append(said, format) }, name, entry); !ok || len(said) > 0 {
+		return nil, nil, "it has what looks like a key where none can be taken out"
+	}
+	for _, s := range pd.Secrets {
+		where := strings.TrimPrefix(s.Where, "mcp "+name+" ")
+		if h, ok := strings.CutPrefix(where, "header "); ok {
+			headers = append(headers, h)
+		} else if v, ok := strings.CutPrefix(where, "env "); ok {
+			env = append(env, v)
+		} else if strings.HasPrefix(where, "url") {
+			return nil, nil, "it has a key in its address"
+		} else {
+			return nil, nil, "it has a key in its command"
+		}
+	}
+	return headers, env, ""
+}
