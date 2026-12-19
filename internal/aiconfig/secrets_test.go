@@ -155,7 +155,8 @@ func TestSecretsByTheirLook(t *testing.T) {
 
 func TestOnlyReferences(t *testing.T) {
 	t.Parallel()
-	for v, want := range map[string]bool{"${TOKEN}": true, "Bearer ${TOKEN}": true, "${A:-x}": true, "Bearer abc ${T}": false,
+	for v, want := range map[string]bool{"${TOKEN}": true, "Bearer ${TOKEN}": true, "${A:-x}": false, "Bearer ${A:-x}": false,
+		"${A:-}": true, "${S:-Bearer} ${T}": true, "${A:-$B}": true, "Bearer abc ${T}": false,
 		"plain": false, "": false, "${A}${B}": true} {
 		if onlyReferences(v) != want {
 			t.Errorf("%q: %v", v, !want)

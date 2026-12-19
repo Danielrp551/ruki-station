@@ -169,7 +169,13 @@ func literal(v string) bool {
 	if word, rest, ok := strings.Cut(v, " "); ok && schemeWord(word) {
 		v = strings.TrimSpace(rest)
 	}
-	return strings.Trim(v, "*") != "" && !standsFor.MatchString(v) && !schemeWord(v)
+	return hasDefault(v) || strings.Trim(v, "*") != "" && !standsFor.MatchString(v) && !schemeWord(v)
+}
+
+// hasDefault tells whether a reference in v has a default that is a value: it is
+// written there as any other, and given when the variable is not there.
+func hasDefault(v string) bool {
+	return slices.ContainsFunc(reference.FindAllStringSubmatch(v, -1), func(m []string) bool { return m[1] != "" && literal(m[1]) })
 }
 
 func schemeWord(w string) bool {
@@ -393,13 +399,14 @@ func randomLooking(s string) bool {
 	return worded*10 < len(s)*6
 }
 
-// reference matches a ${VAR} reference, which Claude Code expands.
-var reference = regexp.MustCompile(`\$\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\}`)
+// reference matches a ${VAR} reference, which Claude Code expands, with its
+// default.
+var reference = regexp.MustCompile(`\$\{[A-Za-z_][A-Za-z0-9_]*(?::-([^}]*))?\}`)
 
 // onlyReferences tells whether a value carries nothing but references and
 // the word before a credential: "${TOKEN}", "Bearer ${TOKEN}".
 func onlyReferences(v string) bool {
-	if !strings.Contains(v, "${") {
+	if !strings.Contains(v, "${") || hasDefault(v) {
 		return false
 	}
 	rest := strings.TrimSpace(reference.ReplaceAllString(v, ""))
