@@ -100,6 +100,9 @@ type Newer struct {
 	Held               []string
 	Trusted            bool
 	Waits              string
+	// Never tells that what the version is keeps it from being brought at all, at
+	// the owner's word too: Waits says what.
+	Never bool `json:",omitempty"`
 }
 
 // updateState is what a machine saw of the authors.
@@ -546,7 +549,7 @@ func (u *Updater) consider(ctx context.Context, t *Turn, j *judged, v Version, c
 	if d := now.Sub(seen.Looked); seen.Found != nil && seen.From == v.Tree && d >= 0 && d < lookAgain {
 		n := *seen.Found
 		n.Trusted = trusted
-		if n.Waits = u.waits(j, n, now.Sub(seen.First)); n.Waits != "" {
+		if u.hold(j, &n, now.Sub(seen.First)) {
 			r.Newer[j.name] = n
 			return nil
 		}
@@ -564,7 +567,7 @@ func (u *Updater) consider(ctx context.Context, t *Turn, j *judged, v Version, c
 			// is said still.
 			n = *seen.Found
 			n.Trusted = trusted
-			n.Waits = u.waits(j, n, now.Sub(seen.First))
+			u.hold(j, &n, now.Sub(seen.First))
 		}
 		if n.Waits == "" && now.Sub(seen.Failing) >= sayAfter {
 			n.Waits = "its files did not come in a week: " + why(err)
@@ -577,7 +580,7 @@ func (u *Updater) consider(ctx context.Context, t *Turn, j *judged, v Version, c
 	found := n
 	seen.From, seen.Found, seen.Looked, seen.Failing = v.Tree, &found, now, time.Time{}
 	st.Seen[j.name] = seen
-	if n.Waits = u.waits(j, n, now.Sub(seen.First)); n.Waits != "" {
+	if u.hold(j, &n, now.Sub(seen.First)) {
 		trees.drop(up.Write)
 		r.Newer[j.name] = n
 		return nil
@@ -595,6 +598,14 @@ func (u *Updater) consider(ctx context.Context, t *Turn, j *judged, v Version, c
 		return err
 	}
 	return u.bring(ctx, t, j, up, data, forced, trees, r)
+}
+
+// hold says in n, as it was found, what it waits for and whether anything brings
+// it, and tells whether it waits.
+func (u *Updater) hold(j *judged, n *Newer, since time.Duration) bool {
+	n.Never = n.Waits != ""
+	n.Waits = u.waits(j, *n, since)
+	return n.Waits != ""
 }
 
 // waits says what the version n of the skill j, first seen so long ago, waits

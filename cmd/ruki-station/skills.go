@@ -364,7 +364,7 @@ func sayUpdates(w io.Writer, r skills.UpdateReport) {
 			runs = "; " + reasonSaid(strings.Join(n.Held, "; "))
 		}
 		fmt.Fprintf(w, "Newer from its author: %s (%d files come, %d change, %d go%s): %s.%s\n", skills.SaidName(name), n.Come, n.Change, n.Gone, runs,
-			reasonSaid(n.Waits), map[bool]string{true: " At the owner's word: config skills --update " + skills.SaidName(name), false: ""}[n.Waits != "" && !strings.Contains(n.Waits, "two days")])
+			reasonSaid(n.Waits), map[bool]string{true: " At the owner's word: config skills --update " + skills.SaidName(name), false: ""}[n.Waits != "" && !n.Never && !strings.Contains(n.Waits, "two days")])
 	}
 	for _, name := range slices.Sorted(slices.Values(r.Changed)) {
 		fmt.Fprintf(w, "Changed here since its author's version came, so it is not brought up to date by itself: %s. At the owner's word: config skills --update %[1]s, which keeps what is here as a zip first\n", skills.SaidName(name))

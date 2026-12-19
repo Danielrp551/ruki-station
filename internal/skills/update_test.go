@@ -393,10 +393,18 @@ func TestWhatWaitsForAWord(t *testing.T) {
 				t.Fatalf("%+v", r)
 			}
 			laptop.want("as it was", v1)
-			if c.why == "another skill" || c.why == "no SKILL.md" {
-				return
+			never := c.why == "another skill" || c.why == "no SKILL.md"
+			if r.Newer["x"].Never != never {
+				t.Errorf("nothing brings it: %v, want %v", r.Newer["x"].Never, never)
 			}
 			u.Asked = []string{"X"}
+			if never {
+				if r := laptop.update(u); len(r.Brought) != 0 || !r.Newer["x"].Never || !strings.Contains(r.Newer["x"].Waits, c.why) {
+					t.Errorf("asked: %+v", r)
+				}
+				laptop.want("asked", v1)
+				return
+			}
 			if r := laptop.update(u); !slices.Equal(r.Brought, []string{"x"}) {
 				t.Errorf("asked: %+v", r)
 			}

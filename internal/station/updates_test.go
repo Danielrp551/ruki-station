@@ -243,7 +243,8 @@ func TestWhatIsSaidOfTheUpdates(t *testing.T) {
 	laptop, _ := skillMachines(t)
 	r := skills.UpdateReport{Brought: []string{"b"}, Newer: map[string]skills.Newer{
 		"w": {Tree: "t1", Waits: "brought at the owner's word"}, "h": {Tree: "t1", Held: []string{"a script"}, Waits: "held"},
-		"soon": {Tree: "t1", Waits: "brought by itself once its author has had it two days"}}}
+		"soon":  {Tree: "t1", Waits: "brought by itself once its author has had it two days"},
+		"never": {Tree: "t1", Waits: "its new version has no SKILL.md", Never: true}}}
 	if err := laptop.sayUpdates(r); err != nil {
 		t.Fatal(err)
 	}

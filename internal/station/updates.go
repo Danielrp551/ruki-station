@@ -512,8 +512,8 @@ func (s Station) updatesTold(out *notices.Skills, until time.Time) (remember fun
 	now := maps.Clone(told)
 	for _, name := range slices.Sorted(maps.Keys(r.Newer)) {
 		n := r.Newer[name]
-		if told[name] == n.Tree || strings.Contains(n.Waits, "two days") {
-			continue
+		if told[name] == n.Tree || n.Never || strings.Contains(n.Waits, "two days") {
+			continue // nothing that the owner may say changes it now
 		}
 		now[name] = n.Tree
 		if len(n.Held) > 0 {
