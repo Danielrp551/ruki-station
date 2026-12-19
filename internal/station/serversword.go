@@ -30,24 +30,59 @@ import (
 // freely reads the group's root with no lock, for a look that changes nothing.
 func freely(_ context.Context, do func() error) error { return do() }
 
+// serversLook is what a look over the servers of every profile of this machine
+// reads, each thing once: the start of a session waits for it.
+type serversLook struct {
+	// ids are the profiles that may have servers kept alike.
+	ids  []string
+	runs map[string]apply.Run
+	m    mcp.Machine
+	kept mcpkey.Kept
+	told map[string]mcp.Told
+}
+
+func (s Station) serversLook() (*serversLook, error) {
+	of, declared, err := s.profileRuns(s.ClaudeCode())
+	if err != nil {
+		return nil, err
+	}
+	l := &serversLook{runs: map[string]apply.Run{}, told: map[string]mcp.Told{}}
+	for _, p := range declared {
+		if r, err := of(p.ID); err == nil {
+			l.ids, l.runs[p.ID] = append(l.ids, p.ID), r
+		}
+	}
+	if l.m, err = s.serversMachine(); err != nil {
+		return nil, err
+	}
+	l.kept = mcpkey.KeptIn(l.m.Ruki).Once()
+	return l, nil
+}
+
+// turn is what looks at the servers of the profile id, and tells what is
+// remembered of it.
+func (s Station) lookAt(l *serversLook, id string) (t mcp.Turn, told mcp.Told, err error) {
+	if t, err = s.serversTurn(l.runs[id], l.m, l.kept, freely); err != nil {
+		return t, told, err
+	}
+	told, ok := l.told[id]
+	if !ok {
+		if told, err = t.Told(); err != nil {
+			return t, told, err
+		}
+		l.told[id] = told
+	}
+	return t, told, nil
+}
+
 // ServersProfiles are the profiles of this machine that may have servers kept
 // alike, by id.
 func (s Station) ServersProfiles() ([]string, error) {
-	root, machine, err := s.ConfigDeclarations()
+	l, err := s.serversLook()
 	if err != nil {
 		return nil, err
 	}
-	declared, err := profiles.Declared(root, machine)
-	if err != nil {
-		return nil, err
-	}
-	var out []string
-	for _, p := range declared {
-		if _, err := s.ProfileRun(p.ID, s.ClaudeCode()); err == nil {
-			out = append(out, p.ID)
-		}
-	}
-	return out, nil
+	return l.ids, nil
 }
 
 // ServersNow is how a profile's servers stand.
@@ -64,35 +99,37 @@ type ServersNow struct {
 // ServersNow looks at the servers of each profile, and changes nothing. It takes
 // no lock and starts nothing.
 func (s Station) ServersNow(ctx context.Context) ([]ServersNow, error) {
-	return s.serversNow(ctx, false)
+	l, err := s.serversLook()
+	if err != nil {
+		return nil, err
+	}
+	loop, err := s.Looping()
+	if err != nil {
+		return nil, err
+	}
+	out := s.serversNow(ctx, l, false)
+	for i, n := range out {
+		if slices.Contains(loop, n.ID) {
+			at, err := l.runs[n.ID].LastApplied()
+			out[i].Looped = err == nil && !at.IsZero() // as loopRuns takes it
+		}
+	}
+	return out, nil
 }
 
-// serversNow is ServersNow, with said looking no further into a profile than to
-// know that nobody said yes to it.
-func (s Station) serversNow(ctx context.Context, said bool) ([]ServersNow, error) {
-	ids, err := s.ServersProfiles()
-	if err != nil {
-		return nil, err
-	}
-	loop, err := s.loopRuns()
-	if err != nil {
-		return nil, err
-	}
-	out := make([]ServersNow, 0, len(ids))
-	for _, id := range ids {
-		n := ServersNow{ID: id, Looped: slices.ContainsFunc(loop, func(r apply.Run) bool { return r.ID == id })}
-		t, err := s.ServersTurn(id, freely)
-		if err != nil {
-			n.Err = err
-			out = append(out, n)
-			continue
-		}
-		if n.Told, n.Err = t.Told(); n.Err == nil && (!said || !n.Yes.IsZero()) {
+// serversNow looks at the servers of each profile of l. With said, it looks no
+// further into one than to know that nobody said yes to it.
+func (s Station) serversNow(ctx context.Context, l *serversLook, said bool) []ServersNow {
+	out := make([]ServersNow, 0, len(l.ids))
+	for _, id := range l.ids {
+		n := ServersNow{ID: id}
+		t, told, err := s.lookAt(l, id)
+		if n.Told, n.Err = told, err; err == nil && (!said || !n.Yes.IsZero()) {
 			n.Result, n.Err = t.Preview(ctx)
 		}
 		out = append(out, n)
 	}
-	return out, nil
+	return out
 }
 
 // RunServers is a person's turn over the profile id: with yes, the first. The
@@ -203,28 +240,25 @@ func (s Station) KeyedServers() ([]string, error) {
 
 // KeysBehind are the servers that were left with an earlier key.
 func (s Station) KeysBehind(ctx context.Context) ([]Behind, error) {
-	root, _, err := s.ConfigDeclarations()
+	l, err := s.serversLook()
 	if err != nil {
 		return nil, err
 	}
-	ids, err := s.ServersProfiles()
-	if err != nil {
-		return nil, err
-	}
+	return s.keysBehind(ctx, l)
+}
+
+func (s Station) keysBehind(ctx context.Context, l *serversLook) ([]Behind, error) {
+	ids := l.ids
 	apart, err := s.keysApart()
 	if err != nil {
 		return nil, err
 	}
 	lists, later := map[string]map[string]string{}, map[string]string{}
 	for _, id := range ids {
-		if lists[id], err = units(root, id); err != nil {
+		if lists[id], err = units(l.runs[id].Root, id); err != nil {
 			return nil, err
 		}
-		t, err := s.ServersTurn(id, freely)
-		if err != nil {
-			return nil, err
-		}
-		told, err := t.Told()
+		_, told, err := s.lookAt(l, id)
 		if err != nil {
 			return nil, err
 		}
@@ -257,8 +291,8 @@ func (s Station) KeysBehind(ctx context.Context) ([]Behind, error) {
 				}
 				// It is the later key of this very server, to this very place: one
 				// kept for another is another's.
-				was, err1 := s.Kept().Load(key)
-				is, err2 := s.Kept().Load(to)
+				was, err1 := l.kept.Load(key)
+				is, err2 := l.kept.Load(to)
 				if err1 != nil || err2 != nil || was.Place != is.Place || is.Field != field {
 					continue
 				}
@@ -551,7 +585,7 @@ func (s Station) serversWait(ctx context.Context) (add func(*notices.Waiting), r
 	if serversHelper() == "" {
 		return nil, nil, nil
 	}
-	now, err := s.serversNow(ctx, true)
+	look, err := s.serversLook()
 	if errors.Is(err, ErrNotSetUp) || errors.Is(err, profiles.ErrNoProfiles) {
 		return nil, nil, nil
 	}
@@ -575,7 +609,7 @@ func (s Station) serversWait(ctx context.Context) (add func(*notices.Waiting), r
 		}
 	}
 	var errs []error
-	for _, n := range now {
+	for _, n := range s.serversNow(ctx, look, true) {
 		if n.Err != nil {
 			errs = append(errs, fmt.Errorf("the MCP servers of %s: %w", n.ID, n.Err))
 			// What was told of it is remembered, or it would be told again.
@@ -617,7 +651,7 @@ func (s Station) serversWait(ctx context.Context) (add func(*notices.Waiting), r
 		}
 		out.Shut = out.Shut || len(n.Result.Shut) > 0
 	}
-	behind, err := s.KeysBehind(ctx)
+	behind, err := s.keysBehind(ctx, look)
 	if err != nil {
 		errs = append(errs, err)
 	}

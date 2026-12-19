@@ -155,7 +155,23 @@ func Decode(data []byte) (Key, error) {
 }
 
 // Kept is the folder of the keys kept on this machine.
-type Kept struct{ dir string }
+type Kept struct {
+	dir string
+	// seen are those that a look opened already, nil when each is read anew.
+	seen map[string]opened
+}
+
+// Once is s for one look over several profiles: each key is opened one time. It
+// is not for what saves any.
+func (s Kept) Once() Kept {
+	s.seen = map[string]opened{}
+	return s
+}
+
+type opened struct {
+	key Key
+	err error
+}
 
 // KeptIn is the keys' folder of the program whose own folder is home.
 func KeptIn(home string) Kept { return Kept{dir: filepath.Join(home, "config", "kept")} }
@@ -202,6 +218,18 @@ func (s Kept) Mend(id string, k Key) error {
 
 // Load returns the key kept under id.
 func (s Kept) Load(id string) (Key, error) {
+	if s.seen == nil {
+		return s.load(id)
+	}
+	o, ok := s.seen[id]
+	if !ok {
+		o.key, o.err = s.load(id)
+		s.seen[id] = o
+	}
+	return o.key, o.err
+}
+
+func (s Kept) load(id string) (Key, error) {
 	if !ValidID(id) {
 		return Key{}, fmt.Errorf("%w: its id is not one", ErrKey)
 	}

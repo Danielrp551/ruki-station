@@ -33,7 +33,7 @@ import (
 
 // serversTime is how long the scheduled cycle goes on with the servers of all
 // the profiles.
-const serversTime = 30 * time.Second
+var serversTime = 30 * time.Second
 
 // ErrNoHelper reports that ruki-mcp, which gives the servers their keys, is not
 // installed: nothing is done of any server, as none with a key could work.
@@ -80,19 +80,24 @@ func (s Station) ServersTurn(id string, locked func(ctx context.Context, do func
 	if err != nil {
 		return mcp.Turn{}, err
 	}
-	if m.Exe == "" {
-		return mcp.Turn{}, ErrNoHelper
-	}
 	if locked == nil {
 		locked = r.Locked
 	}
+	return s.serversTurn(r, m, mcpkey.KeptIn(m.Ruki), locked)
+}
+
+func (s Station) serversTurn(r apply.Run, m mcp.Machine, kept mcpkey.Kept, locked func(ctx context.Context, do func() error) error) (mcp.Turn, error) {
+	if m.Exe == "" {
+		return mcp.Turn{}, ErrNoHelper
+	}
+	id := r.ID
 	folder, file := filepath.Dir(r.File), filepath.Join(filepath.Dir(r.File), ".claude.json")
 	if id == "default" {
 		folder, file = "", filepath.Join(s.UserHome, ".claude.json")
 	}
 	list := serversList(id)
 	return mcp.Turn{
-		ID: id, File: file, Dir: r.Dir, Machine: m, Kept: mcpkey.KeptIn(m.Ruki),
+		ID: id, File: file, Dir: r.Dir, Machine: m, Kept: kept,
 		Claude: mcp.CLI{Exe: s.ClaudeCode(), Profile: folder, Dir: s.PluginCalls()},
 		Finds:  programIsHere,
 		Declared: func(ctx context.Context) (data []byte, err error) {

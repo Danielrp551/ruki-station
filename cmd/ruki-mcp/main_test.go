@@ -24,6 +24,7 @@ const value = "Zk4Tq9Lw2Xc7Vb1N-made-up"
 const (
 	asSelf   = "as-ruki-mcp"
 	asServer = "as-a-server"
+	asParent = "as-claude-code"
 )
 
 // outVar is where a server says how it was started, and codeVar the code it
@@ -41,6 +42,8 @@ func TestMain(m *testing.M) {
 			os.Exit(do(os.Args[2:], os.Stdout, os.Stderr))
 		case asServer:
 			os.Exit(serve(os.Args[2:]))
+		case asParent:
+			os.Exit(helped(os.Args[2]))
 		}
 	}
 	os.Exit(m.Run())

@@ -1,8 +1,10 @@
 package station
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -131,9 +133,22 @@ func TestNothingIsAskedBeforeAYes(t *testing.T) {
 	if told, err := serversTold(t, laptop); err != nil || len(told.Asks)+len(told.Left) != 0 {
 		t.Errorf("%+v, %v", told, err)
 	}
-	// Nor is anything told of a profile whose servers were given back.
+	// Nor is Claude Code asked of at rest, and it is once there is a server to bring.
 	setServers(t, laptop, "work", webServer)
 	serve(t, laptop, "work")
+	for _, want := range []int{0, 1} {
+		asked = 0
+		if _, ok := laptop.serversOf(ctx, "work", func() error { asked++; return errors.New("cannot be asked") }); !ok || asked != want {
+			t.Errorf("asked %d times, want %d", asked, want)
+		}
+		servers := serversOn(t, laptop, "work")
+		servers["more"] = map[string]any{"type": "http", "url": "https://m.example/mcp"}
+		data, err := json.Marshal(servers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		setServers(t, laptop, "work", string(data))
+	}
 	if _, err := laptop.GiveServersBack(ctx, "work"); err != nil {
 		t.Fatal(err)
 	}
@@ -418,5 +433,58 @@ func TestCopiesWithAKeyAreCounted(t *testing.T) {
 	}
 	if _, err := laptop.Kept().Load(mcpkey.NewID()); !errors.Is(err, mcpkey.ErrNotKept) {
 		t.Errorf("%v", err)
+	}
+}
+
+// 19: the cycle's time for the servers is its own, and no more than what is left
+// of the task's; and a person's command that asks for the group goes before it.
+func TestTheServersOfACycleHaveAnEnd(t *testing.T) {
+	laptop, _ := serverMachines(t)
+	setServers(t, laptop, "work", `{"one":{"type":"http","url":"https://o.example/mcp"}}`)
+	serve(t, laptop, "work")
+	setServers(t, laptop, "work", webServer)
+	writeAt(t, filepath.Join(laptop.Config().appliedPath(), "work", "state.json"), `{"version":1,"state":{},"applied":"2026-12-13T00:00:00Z"}`)
+	if _, err := laptop.SetLoop(ctx, "work", true); err != nil {
+		t.Fatal(err)
+	}
+	cycle := func(began time.Time) (over []string) {
+		t.Helper()
+		if _, err := laptop.ServersLoop(ctx, began, func(context.Context) error { return errors.New("cannot be asked") }, func(s Servers) { over = append(over, s.ID) }); err != nil {
+			t.Fatal(err)
+		}
+		return over
+	}
+	if over := cycle(time.Now()); !slices.Equal(over, []string{"work"}) {
+		t.Fatalf("the cycle goes over %v", over)
+	}
+	if over := cycle(time.Now().Add(-taskTime)); len(over) != 0 {
+		t.Errorf("at the task's end it goes over %v", over)
+	}
+	was := serversTime
+	serversTime = 0
+	over := cycle(time.Now())
+	if serversTime = was; len(over) != 0 {
+		t.Errorf("with its time out it goes over %v", over)
+	}
+	// Its own request is none to a process: this is another's.
+	writeAt(t, laptop.Config().stopPath(), fmt.Sprintf(`{"pid":%d,"at":%d}`, os.Getpid()+1, time.Now().Unix()))
+	if over := cycle(time.Now()); len(over) != 0 {
+		t.Errorf("with a person waiting it goes over %v", over)
+	}
+}
+
+// 19: a server that two machines changed apart is said.
+func TestAConflictIsSaid(t *testing.T) {
+	laptop, _ := serverMachines(t)
+	setServers(t, laptop, "work", `{"web":{"type":"http","url":"https://h.example/mcp"}}`)
+	serve(t, laptop, "work")
+	root, err := laptop.Config().Root()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAt(t, filepath.Join(root, filepath.FromSlash(serversList("work"))),
+		`{"$ruki":{"conflicts":{"/web":{"generation":1,"values":[{"value":{"type":"http","url":"https://a.example/mcp"}},{"value":{"type":"http","url":"https://b.example/mcp"}}]}}}}`)
+	if told, err := serversTold(t, laptop); err != nil || !slices.Equal(told.Asks, []string{"web"}) {
+		t.Errorf("%+v, %v", told, err)
 	}
 }

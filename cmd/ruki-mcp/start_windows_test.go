@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"golang.org/x/sys/windows"
@@ -104,6 +107,42 @@ func TestWhoStartedIt(t *testing.T) {
 		}
 		if got := startedAs(above); got != want {
 			t.Errorf("%s: %v, want %v", names, got, want)
+		}
+	}
+}
+
+// helped runs line as Claude Code runs a helper, through cmd.exe.
+func helped(line string) int {
+	c := exec.CommandContext(context.Background(), "cmd.exe")
+	c.SysProcAttr = &syscall.SysProcAttr{CmdLine: `cmd.exe /d /s /c "` + line + `"`}
+	c.Stdout, c.Stderr = os.Stdout, os.Stderr
+	_ = c.Run()
+	return c.ProcessState.ExitCode()
+}
+
+// A Claude Code that a session started has the session's variable, and connects
+// to its servers all the same (research 56, 19).
+func TestAHelperOfAClaudeCodeUnderASession(t *testing.T) {
+	t.Parallel()
+	b := newBench(t)
+	id := b.keep("header x-api-key", "v1 origin https://h.example:443", value)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, given := range map[string]bool{"claude.exe": true, "another.exe": false} {
+		parent := filepath.Join(b.home, name)
+		if err := os.WriteFile(parent, data, 0o700); err != nil { //nolint:gosec // G306: a program
+			t.Fatal(err)
+		}
+		cmd := b.run([]string{addressVar + "=https://h.example/mcp", "CLAUDECODE=1"})
+		cmd.Path, cmd.Args = parent, []string{parent, asParent, `"` + exe + `" ` + asSelf + ` headers --home "` + b.ruki + `" ` + id}
+		if out, errs, code := said(t, cmd, ""); (code == 0 && strings.Contains(out, value)) != given {
+			t.Errorf("under %s: code %d, %q", name, code, errs)
 		}
 	}
 }

@@ -169,6 +169,17 @@ func TestAnEntryOfAnotherMachine(t *testing.T) {
 	if got := fmt.Sprint(m[1].servers()); strings.Contains(got, `C:\Users\me\`) || string(m[1].list) != list {
 		t.Errorf("%s; %s", got, m[1].list)
 	}
+	// One of the two alone is enough.
+	for _, part := range []string{`ruki-mcp.exe`, `.ruki-station`} {
+		whole, err := json.Marshal(m[1].servers()["web"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		m[1].set("web", strings.Replace(string(whole), `second\\`+part, `other\\`+part, 1))
+		if d := stepOf(t, m[1].turns(1), "web"); d.What != Rewrite || !d.Did {
+			t.Errorf("another %s: %+v", part, d)
+		}
+	}
 	// The same path in another spelling is the same.
 	var file map[string]any
 	data, err := json.Marshal(m[1].read())
@@ -337,5 +348,89 @@ func TestAKeyWrittenOverThePlaceholder(t *testing.T) {
 	m[0].set("web", string(data))
 	if d := m[0].wants("web", LeftAsItIs); !strings.Contains(d.LiveLeft, "by hand") {
 		t.Errorf("%+v", d)
+	}
+}
+
+// 19: a key that only the mark of a write that was cut names is in use.
+func TestAKeyNamedByAWriteThatWasCut(t *testing.T) {
+	t.Parallel()
+	g, m := newGroup(t, 2)
+	m[0].set("web", keyed)
+	m[0].turns(1)
+	g.sync()
+	m[1].stop = "add web"
+	if _, err := m[1].run(nil); !errors.Is(err, errStopped) {
+		t.Fatal(err)
+	}
+	m[1].stop = ""
+	for _, id := range Named(m[1].list) {
+		if named, err := m[1].turn.Remembers(id); err != nil || !named {
+			t.Errorf("%v, %v", named, err)
+		}
+	}
+	if named, err := m[1].turn.Remembers("0123456789abcdef"); err != nil || named {
+		t.Errorf("one of nothing: %v, %v", named, err)
+	}
+}
+
+// 19: a server that has had the key which another took the place of elsewhere, all
+// along, did not go back to it; one that has it anew may be from an old copy.
+func TestAnEarlierKeyThatTheGroupHas(t *testing.T) {
+	t.Parallel()
+	g, m := newGroup(t, 1)
+	m[0].set("web", keyed)
+	m[0].set("other", keyed)
+	g.settle()
+	m[0].set("web", strings.Replace(keyed, value, "another-made-up-key-9Zx", 1))
+	g.settle()
+	m[0].set("third", keyed)
+	m[0].wants("third", WentBack)
+	m[0].unset("third")
+	entry, err := json.Marshal(m[0].servers()["other"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	m[0].set("other", strings.Replace(string(entry), "{", `{"timeout":9000,`, 1))
+	if d := stepOf(t, m[0].turns(1), "other"); d.What != Capture || !d.Did {
+		t.Errorf("%+v", d)
+	}
+}
+
+// 19: a folder with a sign that cmd.exe reads within quotes names no helper.
+func TestAFolderThatNoCommandHolds(t *testing.T) {
+	t.Parallel()
+	_, m := newGroup(t, 1)
+	on := m[0].turn.Machine
+	f := liveForm(t, keyed, on, ring{})
+	f, err := f.With(map[string]string{"header x-api-key": "0123456789abcdef"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for folder, want := range map[string]bool{`C:\Users\a%b\ruki`: false, `C:\Users\a"b\ruki`: false, "C:\\a\nb": false, "": false, `C:\Users\a & b\ruki`: true} {
+		on.Ruki, on.Windows = folder, true
+		if e, err := Entry(f, on); (err == nil) != want {
+			t.Errorf("%q: %s, %v", folder, e, err)
+		}
+	}
+	on.Ruki, on.Windows = "/home/a%b/ruki", false
+	if _, err := Entry(f, on); err != nil {
+		t.Errorf("elsewhere: %v", err)
+	}
+}
+
+// 10: what names ruki-mcp is this program's, though a hand changed it.
+func TestWhatNamesThisProgramsHelper(t *testing.T) {
+	t.Parallel()
+	for entry, want := range map[string]bool{
+		`{"command":"C:\\a\\ruki-mcp.exe","args":["x"]}`:             true,
+		`{"command":"/opt/ruki-mcp"}`:                                true,
+		`{"url":"https://h.example","headersHelper":"RUKI-MCP.exe"}`: true,
+		`{"command":"my-ruki-mcp-tool"}`:                             false,
+		`{"url":"https://h.example","headersHelper":"op read x"}`:    false,
+		`{}`: false, `"ruki-mcp"`: false,
+	} {
+		if got := Ours(json.RawMessage(entry)); got != want {
+			t.Errorf("%s: %v", entry, got)
+		}
 	}
 }

@@ -1,9 +1,11 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -116,5 +118,17 @@ func TestHowClaudeCodeIsCalled(t *testing.T) {
 	}
 	if err := (CLI{Exe: filepath.Join(dir, "none"), Dir: scratch}).Remove(t.Context(), "a"); err == nil || errors.Is(err, ErrUnderWay) {
 		t.Errorf("with no program: %v", err)
+	}
+	// With no time left none is begun.
+	ctx, stop := context.WithCancel(t.Context())
+	stop()
+	if err := os.Remove(out); err != nil {
+		t.Fatal(err)
+	}
+	if err := (CLI{Exe: exe, Dir: scratch, Env: []string{asClaude + "=" + out}}).Remove(ctx, "a"); !errors.Is(err, context.Canceled) {
+		t.Errorf("%v", err)
+	}
+	if _, err := os.Stat(out); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("begun with no time left: %v", err)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/Danielrp551/ruki-station/internal/aiconfig"
@@ -61,14 +62,34 @@ func (s Station) Applied() ([]string, error) {
 // step 14e). claude is the Claude Code that checks the file, by its absolute
 // path.
 func (s Station) ProfileRun(id, claude string) (apply.Run, error) {
+	of, _, err := s.profileRuns(claude)
+	if err != nil {
+		return apply.Run{}, err
+	}
+	return of(id)
+}
+
+// profileRuns is ProfileRun for several profiles, those that the machine's
+// declaration names among them: what is the same for all is read once.
+func (s Station) profileRuns(claude string) (of func(id string) (apply.Run, error), declared []profiles.Profile, err error) {
 	root, machine, err := s.ConfigDeclarations()
 	if err != nil {
-		return apply.Run{}, err
+		return nil, nil, err
 	}
-	declared, err := profiles.Declared(root, machine)
-	if err != nil {
-		return apply.Run{}, err
+	if declared, err = profiles.Declared(root, machine); err != nil {
+		return nil, nil, err
 	}
+	policy := sync.OnceValues(func() (render.Policy, error) {
+		members, err := s.configMembers()
+		if err != nil {
+			return render.Policy{}, err
+		}
+		return applyPolicy(root, machine, members)
+	})
+	return func(id string) (apply.Run, error) { return s.profileRun(id, claude, root, machine, declared, policy) }, declared, nil
+}
+
+func (s Station) profileRun(id, claude, root, machine string, declared []profiles.Profile, policyOf func() (render.Policy, error)) (apply.Run, error) {
 	i := slices.IndexFunc(declared, func(p profiles.Profile) bool { return p.ID == id })
 	switch {
 	case id == "codex":
@@ -82,11 +103,7 @@ func (s Station) ProfileRun(id, claude string) (apply.Run, error) {
 		// write one's settings into the other's file.
 		return apply.Run{}, fmt.Errorf("%w: %s gives %s a folder that is another profile's, or none's", ErrNotApplied, "machines/"+machine+"/profiles.json", id)
 	}
-	members, err := s.configMembers()
-	if err != nil {
-		return apply.Run{}, err
-	}
-	policy, err := applyPolicy(root, machine, members)
+	policy, err := policyOf()
 	if err != nil {
 		return apply.Run{}, err
 	}
