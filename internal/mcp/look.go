@@ -148,6 +148,16 @@ func (t Turn) look(ctx context.Context, st state) (*view, error) {
 	if v.keys, err = t.keys(); err != nil {
 		return nil, err
 	}
+	if t.asks && st.Yes.IsZero() && t.Comes != nil {
+		for _, id := range Named(data) {
+			if _, here := v.keys.byID[id]; here {
+				continue
+			}
+			if k, ok := t.Comes(id); ok {
+				v.keys.add(id, k)
+			}
+		}
+	}
 	names := map[string]bool{}
 	for ptr, unit := range layer.Units {
 		if parts, err := decl.Tokens(ptr); err == nil && len(parts) == 1 {

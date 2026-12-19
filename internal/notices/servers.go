@@ -13,11 +13,11 @@ type Servers struct {
 	Asks, Behind []string
 	// Came are remote ones that came from another machine since it was last
 	// said, Starts those that start a program, Changed those that start another
-	// for a change made there, and Went those taken out here as they were on
-	// another. Sent and Gone are those that went to the others from here, and
-	// that were taken out of them. Sealed had a key that left their file, and
-	// SignIn may have to be signed in to again.
-	Came, Starts, Changed, Went, Sent, Gone, Sealed, SignIn []string
+	// for a change made there, Went those taken out here as they were on another,
+	// and Passed those that came and were taken out since. Sent and Gone are those
+	// that went to the others from here, and that were taken out of them. Sealed
+	// had a key that left their file, and SignIn may have to be signed in to again.
+	Came, Starts, Changed, Went, Passed, Sent, Gone, Sealed, SignIn []string
 	// NoProgram are not here as their program is not, and Left are kept alike
 	// with no other machine's, as they cannot be: each said once.
 	NoProgram, Left []string
@@ -54,6 +54,7 @@ func (s Servers) told() []string {
 	say(s.Came, "came from another machine", "came from another machine")
 	say(s.Changed, "was changed on another machine, and what it starts on this one is another", "were changed on another machine, and what they start on this one is another")
 	say(s.Went, "was taken out here, as on another machine", "were taken out here, as on another machine")
+	say(s.Passed, "came from another machine, and was taken out again, as on that one", "came from another machine, and were taken out again, as on that one")
 	say(s.Sent, "goes to your other machines, as it is here", "go to your other machines, as they are here")
 	say(s.Gone, "goes from your other machines, as it was taken out here", "go from your other machines, as they were taken out here")
 	say(s.Sealed, "had a key in a file, which is kept apart now (one that was in a file for long is best made anew at its service)",

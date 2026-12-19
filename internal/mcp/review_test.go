@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // What the independent review of this step's code found (research 56), each by
@@ -549,6 +550,45 @@ func cannotGoBack(t *testing.T, own, gone bool) {
 	for i, p := range m {
 		if got := p.gives("web"); got["header x-api-key"] != value {
 			t.Errorf("machine %d: %v", i, got)
+		}
+	}
+}
+
+// What a server went through since its owner was last told is told as one thing,
+// that holds together with how it is now.
+func TestWhatIsToldHoldsTogether(t *testing.T) {
+	for name, c := range map[string]struct{ news, want string }{
+		"one that came":                       {"a came", "a came"},
+		"one that starts a program":           {"a starts", "a starts"},
+		"one that came and went":              {"a came, a went", "a passed"},
+		"one that started a program and went": {"a starts, b came, a went", "a passed, b came"},
+		"one told before, that went":          {"a went", "a went"},
+		"one changed, that went":              {"a changed, a went", "a went"},
+		"one that went and came again":        {"a starts, a went, a starts", "a starts"},
+		"one that came and changed":           {"a came, a changed", "a starts"},
+		"one changed twice":                   {"a changed, a changed", "a changed"},
+		"one sent, that was taken out":        {"a sent, b sent, a gone", "a gone, b sent"},
+		"one taken out, that was put back":    {"a gone, a sent", "a sent"},
+		"each side is its own":                {"a starts, a gone, a sealed", "a starts, a gone, a sealed"},
+		"a key that left a file":              {"a sealed, a sent, a gone", "a sealed, a gone"},
+		"one to sign in to":                   {"a sign in, b sign in, a changed", "a sign in, b sign in, a changed"},
+		"one to sign in to, that went":        {"a sign in, a went", "a went"},
+		"one that came, to sign in to":        {"a came, a sign in, a went", "a passed"},
+		"one to sign in to, taken out":        {"a sign in, a gone", "a gone"},
+		"nothing":                             {"", ""},
+	} {
+		var news []News
+		for i, w := range strings.Split(c.news, ", ") {
+			if of, kind, ok := strings.Cut(w, " "); ok {
+				news = append(news, News{At: time.Unix(int64(i), 0), Name: of, Kind: Kind(kind)})
+			}
+		}
+		var got []string
+		for _, n := range Settled(news) {
+			got = append(got, n.Name+" "+string(n.Kind))
+		}
+		if strings.Join(got, ", ") != c.want {
+			t.Errorf("%s: %q is told as %q, want %q", name, c.news, got, c.want)
 		}
 	}
 }

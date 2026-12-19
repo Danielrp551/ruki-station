@@ -31,6 +31,10 @@ type Turn struct {
 	// Edit changes it, with nothing else at it meanwhile.
 	Edit   func(ctx context.Context, edit func(data []byte) ([]byte, error)) error
 	Claude Claude
+	// Comes opens a key that the group has and this machine does not keep: no key
+	// is kept here before somebody says yes to a profile that names it, and a look
+	// before that tells what the yes would do. Nothing of it is kept.
+	Comes func(id string) (mcpkey.Key, bool)
 	// Finds tells whether a server's program is on this machine; nil asks none.
 	Finds func(program string) bool
 	// Now is the clock, nil for the system's.

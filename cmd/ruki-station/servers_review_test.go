@@ -33,7 +33,7 @@ func TestServersOfAProfileOutOfTheCycle(t *testing.T) {
 	has(t, "--preview", out, "config mcp --apply test", enable)
 	out = p.mcp(0, "--apply", "test")
 	never("--apply", out)
-	has(t, "--apply", out, "is not over this profile", enable)
+	has(t, "--apply", out, "does not cover this profile", enable)
 	p.servers(`{` + rest + `,` + web + `}`)
 	if logged := p.scheduled(); strings.Contains(logged, "MCP") {
 		t.Errorf("the cycle: %s", logged)
@@ -41,9 +41,15 @@ func TestServersOfAProfileOutOfTheCycle(t *testing.T) {
 	out = p.mcp(0)
 	never("how they stand", out)
 	has(t, "how they stand", out, "web: goes to the group with config mcp --apply test, its key in the file still", enable)
+	// One whose program is not here says the one thing to do of it.
+	list := filepath.Join(p.ruki, "config", "root", "profiles", "test", "mcp.json")
+	writeFile(t, list, strings.Replace(readAll(t, list), "{", `{"lack":{"type":"stdio","command":"no-such-program-of-ours"},`, 1))
+	const lacks = "lack: its program is not found on the PATH of this machine. Once it is installed"
+	has(t, "a program that is not here", p.mcp(0), lacks+": config mcp --apply test\n")
+	has(t, "its preview", p.mcp(0, "--preview", "test"), "  "+lacks+": config mcp --apply test\n")
 	p.enable()
 	out = p.mcp(0)
-	has(t, "in the cycle", out, "web: goes to the group in the next cycle, its key in the file still")
+	has(t, "in the cycle", out, "web: goes to the group in the next cycle, its key in the file still", lacks+", it comes in the next cycle. When a terminal of yours finds the program and the cycle does not, run it there: config mcp --apply test\n")
 	if strings.Contains(out, "--enable") {
 		t.Errorf("in the cycle: %s", out)
 	}

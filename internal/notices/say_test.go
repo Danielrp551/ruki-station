@@ -186,6 +186,7 @@ func TestWhatIsSaidOfTheServers(t *testing.T) {
 		"one sent":           {Servers{Sent: []string{"a"}}, "an MCP server goes to your other machines, as it is here: a"},
 		"two gone":           {Servers{Gone: []string{"a", "b"}}, "2 MCP servers go from your other machines, as they were taken out here: a, b"},
 		"one that went":      {Servers{Went: []string{"a"}}, "an MCP server was taken out here, as on another machine: a"},
+		"one that passed":    {Servers{Passed: []string{"a"}}, "an MCP server came from another machine, and was taken out again, as on that one: a"},
 		"a key kept apart":   {Servers{Sealed: []string{"a"}}, "an MCP server had a key in a file, which is kept apart now (one that was in a file for long is best made anew at its service): a"},
 		"a sign-in":          {Servers{SignIn: []string{"a"}}, "an MCP server changed, and may have to be signed in to again, with /mcp: a"},
 		"no program":         {Servers{NoProgram: []string{"a", "b"}}, "2 MCP servers of the group are not here, as the programs that they start are not on this machine: a, b"},

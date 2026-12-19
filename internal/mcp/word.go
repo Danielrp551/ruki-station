@@ -44,10 +44,62 @@ const (
 	Sealed Kind = "sealed"
 	// SignIn is one that its owner may have to sign in to again.
 	SignIn Kind = "sign in"
+	// Passed is one that came and was taken out again before its owner was told
+	// either. It is made by Settled, and kept nowhere.
+	Passed Kind = "passed"
 )
 
 // newsMost are the pieces of news kept.
 const newsMost = 100
+
+// Settled is news as its owner is told it. What one server went through since
+// they were last told is one thing, on this machine and apart on the others, as
+// each thing that happened says how it is now: said together, a server that was
+// taken out would be said to be here, too.
+func Settled(news []News) []News {
+	type side struct {
+		name string
+		away bool
+	}
+	last := map[side]News{}
+	for _, n := range news {
+		at := side{n.Name, n.Kind == Sent || n.Kind == Gone}
+		had := last[at].Kind
+		switch n.Kind {
+		case Sealed, SignIn:
+			continue
+		case Went:
+			if had == Came || had == Starts {
+				n.Kind = Passed
+			}
+		case Changed:
+			if had == Came || had == Starts {
+				n.Kind = Starts // it is told as it came, and what it starts is the later
+			}
+		default:
+		}
+		last[at] = n
+	}
+	var out []News
+	said := map[side]bool{}
+	for _, n := range news {
+		switch n.Kind {
+		case Sealed:
+			out = append(out, n)
+		case SignIn:
+			if here := last[side{n.Name, false}].Kind; here != Went && here != Passed && last[side{n.Name, true}].Kind != Gone {
+				out = append(out, n)
+			}
+		default:
+			at := side{n.Name, n.Kind == Sent || n.Kind == Gone}
+			if !said[at] {
+				out = append(out, last[at])
+			}
+			said[at] = true
+		}
+	}
+	return out
+}
 
 // tells keeps what a step that was done is told as.
 func (s *state) tells(d Done, now time.Time) {

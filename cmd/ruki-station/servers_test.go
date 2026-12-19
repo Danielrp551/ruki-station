@@ -94,7 +94,8 @@ func TestTheServersOfAProfile(t *testing.T) {
 	}
 	has(t, "how they stand", p.mcp(0), "test: the group has no list", "--preview test")
 	has(t, "another profile", p.mcp(1, "--preview", "none"), "no Claude profile none")
-	has(t, "--preview", p.mcp(0, "--preview", "test"), "a", "is begun")
+	has(t, "--preview", p.mcp(0, "--preview", "test"), "one would be begun", "  web: goes to the group, with its key sealed, which goes out of the file", "  odd: it is left as it is: it has a key in its address",
+		"A key that goes to the group goes sealed", "from now on and in every cycle: config mcp --apply test")
 	if p.server("web")["headersHelper"] != nil {
 		t.Fatal("a preview did it")
 	}

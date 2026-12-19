@@ -98,7 +98,7 @@ func serversOn(t *testing.T, s Station, id string) map[string]any {
 // serve is a person's turn over a profile, with the keys moved about it.
 func serve(t *testing.T, s Station, id string) mcp.Result {
 	t.Helper()
-	if _, err := s.SealKeys(ctx); err != nil {
+	if _, err := s.SealKeys(ctx, id); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.BeginServers(ctx, id); err != nil {

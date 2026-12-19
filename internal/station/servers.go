@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Danielrp551/ruki-station/internal/aiconfig"
@@ -23,6 +24,7 @@ import (
 	"github.com/Danielrp551/ruki-station/internal/decl"
 	"github.com/Danielrp551/ruki-station/internal/mcp"
 	"github.com/Danielrp551/ruki-station/internal/mcpkey"
+	"github.com/Danielrp551/ruki-station/internal/profiles"
 	"github.com/Danielrp551/ruki-station/internal/reconcile"
 	"github.com/Danielrp551/ruki-station/internal/seal"
 )
@@ -99,6 +101,7 @@ func (s Station) serversTurn(r apply.Run, m mcp.Machine, kept mcpkey.Kept, locke
 	return mcp.Turn{
 		ID: id, File: file, Dir: r.Dir, Machine: m, Kept: kept,
 		Claude: mcp.CLI{Exe: s.ClaudeCode(), Profile: folder, Dir: s.PluginCalls()},
+		Comes:  s.comes(r.Root),
 		Finds:  programIsHere,
 		Declared: func(ctx context.Context) (data []byte, err error) {
 			err = locked(ctx, func() error {
@@ -175,12 +178,14 @@ type KeysMoved struct {
 	Shut []string
 }
 
-// MoveKeys opens and keeps the keys that the lists name and that came with the
-// group, and seals for the group those kept here that it does not have: the copy
-// here is the one that counts, so a root that is new, or one that lost some, has
-// them again. One of the two that is damaged is made again from the other. Both
-// sides of a conflict name theirs. It deletes none.
-func (s Station) MoveKeys(root string) (KeysMoved, error) {
+// MoveKeys opens and keeps the keys that came with the group and that the lists
+// name of the profiles somebody said yes to on this machine, or is about to, in
+// begun: those of another profile stay sealed. It seals for the group those kept
+// here that it does not have, whichever list names them: the copy here is the one
+// that counts, so a root that is new, or one that lost some, has them again. One
+// of the two that is damaged is made again from the other. Both sides of a
+// conflict name theirs. It deletes none.
+func (s Station) MoveKeys(root string, begun ...string) (KeysMoved, error) {
 	var out KeysMoved
 	ids, err := namedKeys(root)
 	if err != nil || len(ids) == 0 {
@@ -189,6 +194,7 @@ func (s Station) MoveKeys(root string) (KeysMoved, error) {
 	kept := s.Kept()
 	var key seal.EpochKey
 	opened := false
+	wanted := sync.OnceValues(func() (map[string]bool, error) { return s.keysWanted(root, begun) })
 	for _, id := range ids {
 		path := filepath.Join(root, filepath.FromSlash(sealedPath(id)))
 		_, notThere := os.Stat(path)
@@ -198,6 +204,13 @@ func (s Station) MoveKeys(root string) (KeysMoved, error) {
 		damaged := !here && !errors.Is(err, mcpkey.ErrNotKept)
 		if !here && notThere != nil {
 			continue // it has still to come
+		}
+		if !here {
+			if want, err := wanted(); err != nil {
+				return out, err
+			} else if !want[id] {
+				continue // nobody here said yes to what it is for
+			}
 		}
 		if !opened {
 			id, err := s.Config().identity(false)
@@ -244,15 +257,76 @@ func namedKeys(root string) ([]string, error) {
 	}
 	ids := map[string]bool{}
 	for _, path := range lists {
-		data, err := atomicfile.ReadFileLimit(path, maxDeclaration)
-		if err != nil {
-			return nil, fmt.Errorf("station: %w", err)
-		}
-		for _, id := range mcp.Named(data) {
-			ids[id] = true
+		if err := addNamed(ids, path); err != nil {
+			return nil, err
 		}
 	}
 	return slices.Sorted(maps.Keys(ids)), nil
+}
+
+// addNamed adds to ids those that the list at path names.
+func addNamed(ids map[string]bool, path string) error {
+	data, err := atomicfile.ReadFileLimit(path, maxDeclaration)
+	if err != nil {
+		return fmt.Errorf("station: %w", err)
+	}
+	for _, id := range mcp.Named(data) {
+		ids[id] = true
+	}
+	return nil
+}
+
+// keysWanted are the ids that the lists name of the profiles that this machine
+// enables and that somebody said yes to here, or is about to, in begun.
+func (s Station) keysWanted(root string, begun []string) (map[string]bool, error) {
+	_, machine, err := s.ConfigDeclarations()
+	if err != nil {
+		return nil, err
+	}
+	declared, err := profiles.Declared(root, machine)
+	if errors.Is(err, profiles.ErrNoProfiles) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("station: %w", err)
+	}
+	out := map[string]bool{}
+	for _, p := range declared {
+		if !slices.Contains(begun, p.ID) {
+			// One whose memory does not read says so at its turn, and takes none.
+			told, err := mcp.Turn{ID: p.ID, Dir: filepath.Join(s.Config().appliedPath(), p.ID)}.Told()
+			if err != nil || told.Yes.IsZero() {
+				continue
+			}
+		}
+		if err := addNamed(out, filepath.Join(root, filepath.FromSlash(serversList(p.ID)))); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// comes opens a key as the group has it, and keeps nothing.
+func (s Station) comes(root string) func(id string) (mcpkey.Key, bool) {
+	group := sync.OnceValues(func() (seal.EpochKey, error) {
+		id, err := s.Config().identity(false)
+		if err != nil {
+			return seal.EpochKey{}, err
+		}
+		return reconcile.GroupKey(id, s.Config().stateDir())
+	})
+	return func(id string) (mcpkey.Key, bool) {
+		path := filepath.Join(root, filepath.FromSlash(sealedPath(id)))
+		if _, err := os.Stat(path); err != nil {
+			return mcpkey.Key{}, false
+		}
+		key, err := group()
+		if err != nil {
+			return mcpkey.Key{}, false
+		}
+		k, err := openSealed(path, key, id)
+		return k, err == nil
+	}
 }
 
 func putSealed(path string, key seal.EpochKey, id string, k mcpkey.Key) error {
@@ -401,11 +475,11 @@ func (s Station) AsPerson(ctx context.Context, do func() error) error {
 	return s.asPersonLocked(ctx, func(string) error { return do() })
 }
 
-// SealKeys opens the keys that came and seals those kept here for the group, as
-// a person's command does after it.
-func (s Station) SealKeys(ctx context.Context) (moved KeysMoved, err error) {
+// SealKeys opens the keys that came, those that a yes to begun brings among them,
+// and seals those kept here for the group, as a person's command does after it.
+func (s Station) SealKeys(ctx context.Context, begun ...string) (moved KeysMoved, err error) {
 	err = s.asPersonLocked(ctx, func(root string) error {
-		moved, err = s.MoveKeys(root)
+		moved, err = s.MoveKeys(root, begun...)
 		return err
 	})
 	return moved, err

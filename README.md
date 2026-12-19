@@ -676,7 +676,8 @@ the scheduled cycle does it, for the profiles that it is over (`config apply
 - **A key** (a header with a value, or a variable that is one by its name or its
   look) leaves the profile's `.claude.json`. It is kept on the machine, sealed by
   Windows for its user (elsewhere, in a file that only its owner reads), and goes to
-  the other machines sealed with the group's key. In its place the entry names
+  the other machines sealed with the group's key. Each opens and keeps those of the
+  profiles somebody said yes to on it, and no other's. In its place the entry names
   `ruki-mcp`, a small program installed beside this one, which gives the key at the
   moment of the connection, to that server alone: as the `headersHelper` of a remote
   one, or by starting a program with the key in that program's environment. No

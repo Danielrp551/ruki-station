@@ -175,7 +175,7 @@ func (c serversCmd) profile(n station.ServersNow) {
 
 // byHand is said of a profile whose servers are alike only when it is asked.
 func byHand(id string) string {
-	return fmt.Sprintf("The scheduled cycle is not over this profile: its servers are brought alike by config mcp --apply %s alone, each time. At the owner's word, in every cycle, its settings too: config apply --enable %[1]s", id)
+	return fmt.Sprintf("The scheduled cycle does not cover this profile: its servers are brought alike only when you run config mcp --apply %s. At the owner's word, in every cycle, its settings too: config apply --enable %[1]s", id)
 }
 
 // when is when what is to be done of the servers of n is.
@@ -225,7 +225,10 @@ func standing(n station.ServersNow, d mcp.Done) string {
 	case mcp.HereOnly:
 		return fmt.Sprintf("%s%s. To keep it alike again: config mcp --take %s=live, or =declared", why, keys, code)
 	case mcp.NoProgram:
-		return fmt.Sprintf("%s. Once it is, it comes %s; one that a terminal of the owner's finds, from there: config mcp --apply %s", why, next, id)
+		if !n.Looped {
+			return fmt.Sprintf("%s. Once it is installed: config mcp --apply %s", why, id)
+		}
+		return fmt.Sprintf("%s. Once it is installed, it comes %s. When a terminal of yours finds the program and the cycle does not, run it there: config mcp --apply %s", why, next, id)
 	case mcp.InConflict:
 		return fmt.Sprintf("waits: %s. At the owner's word: config mcp --take %s=live, for what is here", why, code)
 	}
@@ -290,15 +293,21 @@ func (c serversCmd) preview(ctx context.Context, id string) int {
 		return 1
 	}
 	if n.Result.NoList {
-		c.say("The group has no list of the servers of %s: one is begun, and what the profile has goes to it.", id)
-		return 0
+		c.say("The group has no list of the servers of %s: one would be begun, with those it has.", id)
+		var err error
+		if n.Result, err = c.st.ServersFirst(ctx, id); err != nil {
+			return fail(c.stderr, err)
+		}
 	}
 	c.say("What keeping the MCP servers of %s alike would do now (nothing is changed):", id)
 	for _, d := range n.Result.Steps {
-		c.say("  %s %s", serverName(d.Name), wouldBe(n, d))
+		c.say("  %s: %s", serverName(d.Name), wouldBe(n, d))
 	}
 	if len(n.Result.Steps) == 0 {
 		c.say("  there is none, here or in the group")
+	}
+	if slices.ContainsFunc(n.Result.Steps, func(d mcp.Done) bool { return d.What == mcp.Capture && d.Live != nil && d.Live.Open }) {
+		c.say("A key that goes to the group goes sealed, and each of its machines can open it, for a profile somebody says yes to there. One that is taken away from the group keeps those it has.")
 	}
 	switch {
 	case !n.Looped:

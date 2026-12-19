@@ -132,10 +132,32 @@ func (s Station) serversNow(ctx context.Context, l *serversLook, said bool) []Se
 	return out
 }
 
+// ServersFirst tells what the first yes to the servers of the profile id would do
+// where the group has no list for it: one is begun, with those that it has.
+func (s Station) ServersFirst(ctx context.Context, id string) (mcp.Result, error) {
+	t, err := s.ServersTurn(id, freely)
+	if err != nil {
+		return mcp.Result{}, err
+	}
+	declared := t.Declared
+	t.Declared = func(ctx context.Context) ([]byte, error) {
+		data, err := declared(ctx)
+		if err == nil && data == nil {
+			data = []byte("{}")
+		}
+		return data, err
+	}
+	return t.Preview(ctx)
+}
+
 // RunServers is a person's turn over the profile id: with yes, the first. The
 // keys that came are opened before it, and those it keeps are sealed after.
 func (s Station) RunServers(ctx context.Context, id string, o mcp.Options) (mcp.Result, error) {
-	if _, err := s.SealKeys(ctx); err != nil {
+	var begun []string
+	if o.Yes {
+		begun = []string{id}
+	}
+	if _, err := s.SealKeys(ctx, begun...); err != nil {
 		return mcp.Result{}, err
 	}
 	if o.Yes {
@@ -627,13 +649,15 @@ func (s Station) serversWait(ctx context.Context) (add func(*notices.Waiting), r
 			continue
 		}
 		next.Until[n.ID] = said.Until[n.ID]
+		var news []mcp.News
 		for _, w := range n.News {
-			if !w.At.After(said.Until[n.ID]) {
-				continue
+			if w.At.After(said.Until[n.ID]) {
+				news, next.Until[n.ID] = append(news, w), w.At
 			}
-			next.Until[n.ID] = w.At
+		}
+		for _, w := range mcp.Settled(news) {
 			into := map[mcp.Kind]*[]string{mcp.Came: &out.Came, mcp.Starts: &out.Starts, mcp.Changed: &out.Changed,
-				mcp.Went: &out.Went, mcp.Sent: &out.Sent, mcp.Gone: &out.Gone, mcp.Sealed: &out.Sealed, mcp.SignIn: &out.SignIn}[w.Kind]
+				mcp.Went: &out.Went, mcp.Passed: &out.Passed, mcp.Sent: &out.Sent, mcp.Gone: &out.Gone, mcp.Sealed: &out.Sealed, mcp.SignIn: &out.SignIn}[w.Kind]
 			if into != nil {
 				*into = append(*into, w.Name)
 			}
@@ -658,7 +682,7 @@ func (s Station) serversWait(ctx context.Context) (add func(*notices.Waiting), r
 	for _, b := range behind {
 		out.Behind = append(out.Behind, b.Server)
 	}
-	for _, l := range []*[]string{&out.Came, &out.Starts, &out.Changed, &out.Went, &out.Sent, &out.Gone, &out.Sealed, &out.SignIn, &out.Asks, &out.NoProgram, &out.Left, &out.Behind} {
+	for _, l := range []*[]string{&out.Came, &out.Starts, &out.Changed, &out.Went, &out.Passed, &out.Sent, &out.Gone, &out.Sealed, &out.SignIn, &out.Asks, &out.NoProgram, &out.Left, &out.Behind} {
 		slices.Sort(*l)
 		*l = slices.Compact(*l)
 	}
