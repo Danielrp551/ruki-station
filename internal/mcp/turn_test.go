@@ -368,6 +368,9 @@ func TestAServerGoesToTheOtherMachine(t *testing.T) {
 	// Taken out on the other, it goes from the first.
 	m[1].unset("exa")
 	m[1].turns(1)
+	if st, err := m[1].turn.load(); err != nil || len(st.Base) != 2 {
+		t.Errorf("it remembers %v, %v", slices.Sorted(maps.Keys(st.Base)), err)
+	}
 	g.sync()
 	m[0].turns(1)
 	if _, ok := m[0].servers()["exa"]; ok || len(m[0].servers()) != 2 {
@@ -586,6 +589,8 @@ func TestTheNews(t *testing.T) {
 	m[0].set("web", strings.Replace(keyed, value, "another-made-up-key-9Zx", 1))
 	m[0].set("far", remote)
 	g.settle()
+	m[0].set("far", strings.Replace(remote, "}", `,"timeout":9000}`, 1)) // a sign-in outlives that
+	g.settle()
 	m[0].set("far", strings.Replace(remote, "/mcp\"", "/v2\"", 1))
 	m[0].unset("prog")
 	g.settle()
@@ -718,6 +723,9 @@ func TestTheAnswersToWhatChangedOnBothSides(t *testing.T) {
 		m[0].set("a", other)
 		g.sync() // the group's comes before this machine looked
 		m[0].wants("a", BothChanged)
+		if _, err := m[0].run(map[string]Answer{stepOf(t, m[0].turns(1), "a").Code("work"): TakeAllow}); !errors.Is(err, ErrTake) {
+			t.Errorf("no key of it waits for a place: %v", err)
+		}
 		code := stepOf(t, m[0].turns(1), "a").Code("work")
 		if _, err := m[0].run(map[string]Answer{"00000000": TakeLive}); !errors.Is(err, ErrTake) {
 			t.Errorf("an answer for nothing: %v", err)
@@ -746,6 +754,9 @@ func TestTheAnswersToWhatChangedOnBothSides(t *testing.T) {
 		m[0].take("a", TakeDeclared)
 		if got := fmt.Sprint(m[0].servers()["a"]); !strings.Contains(got, "args:[a]") {
 			t.Errorf("once the group's is taken it is %s", got)
+		}
+		if d := stepOf(t, m[0].turns(1), "a"); d.What != Nothing {
+			t.Errorf("and it is kept alike again: %d %q", d.What, d.Why)
 		}
 	}
 }
@@ -813,6 +824,7 @@ func TestWhatCannotBeWrittenWaits(t *testing.T) {
 	t.Parallel()
 	g, m := newGroup(t, 2)
 	m[1].lacks["zotero-mcp"] = true
+	m[1].lacks[""] = true // a remote server starts nothing: no program is looked for
 	m[1].refuse["odd"] = true
 	m[0].set("zotero", zotero)
 	m[0].set("odd", plain)
@@ -825,6 +837,9 @@ func TestWhatCannotBeWrittenWaits(t *testing.T) {
 	}
 	m[1].wants("zotero", NoProgram)
 	m[1].wants("odd", Refused)
+	if told, err := m[1].turn.Told(); err != nil || len(told.News) != 1 || told.News[0].Name != "exa" {
+		t.Errorf("told of what was not done: %+v, %v", told.News, err)
+	}
 	if len(m[1].calls) != 0 || len(m[1].servers()) != 1 {
 		t.Errorf("tried again: %v, %v", m[1].calls, m[1].servers())
 	}
@@ -912,7 +927,7 @@ func TestWhatIsLeftGoesNowhere(t *testing.T) {
 // no question, no key lost or in the open, and nothing done twice.
 func TestATurnThatIsCut(t *testing.T) {
 	t.Parallel()
-	steps := []string{"keep web", "publish", "remember", "remove web", "add web", "read again web"}
+	steps := []string{"keep web", "publish", "go on", "remove web", "add web", "read again web"}
 	for _, at := range steps {
 		for name, c := range map[string]struct {
 			before, after string
@@ -1222,4 +1237,208 @@ func TestARefusalThatIsOver(t *testing.T) {
 	if got := fmt.Sprint(m[1].servers()["a"]); !strings.Contains(got, "[b]") {
 		t.Errorf("%s", got)
 	}
+}
+
+// A key that does not open here is said, its server waits for it, and nothing is
+// written or sent of it.
+func TestAKeyThatIsShut(t *testing.T) {
+	t.Parallel()
+	g, m := newGroup(t, 2)
+	m[0].set("web", keyed)
+	m[0].set("prog", plain)
+	g.settle()
+	id := Named(m[0].list)[0]
+	if err := os.WriteFile(filepath.Join(m[0].dir, "config", "kept", id+".json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	list := string(m[0].list)
+	r := m[0].turns(1)
+	if d := stepOf(t, r, "web"); !slices.Equal(r.Shut, []string{id}) || d.What != Wait || d.Why != NoKeyYet || len(m[0].calls) != 0 || string(m[0].list) != list {
+		t.Errorf("%v, %+v, %v", r.Shut, d, m[0].calls)
+	}
+}
+
+// One key kept under two ids, as two machines do that seal it apart: the one that
+// the group names is the one it is, and a key put back in the open asks nothing.
+func TestOneKeyUnderTwoIDs(t *testing.T) {
+	t.Parallel()
+	g, m := newGroup(t, 1)
+	m[0].set("web", keyed)
+	m[0].set("prog", plain)
+	g.settle()
+	id := Named(m[0].list)[0]
+	k, err := m[0].turn.Kept.Load(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, other := range []string{"0000000000000000", "ffffffffffffffff"} {
+		if err := m[0].turn.Kept.Save(other, k); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list := string(m[0].list)
+	m[0].set("web", keyed)
+	if d := stepOf(t, m[0].turns(1), "web"); d.What != Rewrite || !d.Did || string(m[0].list) != list {
+		t.Errorf("%+v; %s", d, m[0].list)
+	}
+}
+
+// A write that was cut, of a server that went from the group meanwhile, leaves
+// nothing behind.
+func TestACutWriteOfWhatIsGone(t *testing.T) {
+	t.Parallel()
+	g, m := newGroup(t, 2)
+	m[0].set("rest", plain)
+	m[0].set("web", plain)
+	g.settle()
+	m[0].set("web", other)
+	m[0].turns(1)
+	g.sync()
+	m[1].stop = "add web"
+	if _, err := m[1].run(nil); !errors.Is(err, errStopped) {
+		t.Fatal(err)
+	}
+	m[1].stop = ""
+	m[0].unset("web")
+	m[0].turns(1)
+	g.sync()
+	m[1].turns(1)
+	st, err := m[1].turn.load()
+	if err != nil || len(st.Began) != 0 || len(st.Base) != 1 || len(m[1].servers()) != 1 {
+		t.Errorf("%+v, %v; %v", st, err, m[1].servers())
+	}
+}
+
+// A key allowed to a new command, and then to the one before, is the one that was
+// kept for that: there are two, and not one more each time.
+func TestAKeyThatGoesAndComes(t *testing.T) {
+	t.Parallel()
+	g, m := newGroup(t, 1)
+	m[0].set("zotero", zotero)
+	m[0].set("prog", plain)
+	g.settle()
+	for _, args := range [][2]string{{`"serve"`, `"serve2"`}, {`"serve2"`, `"serve"`}, {`"serve"`, `"serve2"`}} {
+		data, err := json.Marshal(m[0].read())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var file map[string]any
+		if err := json.Unmarshal([]byte(strings.Replace(string(data), args[0], args[1], 1)), &file); err != nil {
+			t.Fatal(err)
+		}
+		m[0].write(file)
+		m[0].wants("zotero", AnotherPlace)
+		m[0].take("zotero", TakeAllow)
+		if got := m[0].gives("zotero"); got["env ZOTERO_API_KEY"] != value {
+			t.Errorf("%v", got)
+		}
+	}
+	if ids, err := m[0].turn.Kept.IDs(); err != nil || len(ids) != 2 {
+		t.Errorf("kept as %v, %v", ids, err)
+	}
+}
+
+// Two servers that take one key to one place have it once.
+func TestOneKeyOfTwoServers(t *testing.T) {
+	t.Parallel()
+	g, m := newGroup(t, 2)
+	m[0].set("web", keyed)
+	m[0].set("web2", strings.Replace(keyed, "/mcp", "/other", 1))
+	g.settle()
+	for i, p := range m {
+		if ids, err := p.turn.Kept.IDs(); err != nil || len(ids) != 1 || p.gives("web")["header x-api-key"] != value || p.gives("web2")["header x-api-key"] != value {
+			t.Errorf("machine %d: %v, %v", i, ids, err)
+		}
+	}
+}
+
+// A key put back in the open on a machine whose Claude Code does not know a field
+// of the server is written out of it again, and the field stays the group's.
+func TestAKeyPutBackWithAnOlderClaudeCode(t *testing.T) {
+	t.Parallel()
+	g, m := newGroup(t, 2)
+	m[1].old = true
+	with := strings.Replace(keyed, `{"type"`, `{"alwaysLoad":true,"type"`, 1)
+	m[0].set("web", with)
+	m[0].set("prog", plain)
+	g.settle()
+	list := string(m[1].list)
+	m[1].set("web", keyed)
+	if d := stepOf(t, m[1].turns(1), "web"); d.What != Rewrite || !d.Did || string(m[1].list) != list {
+		t.Errorf("%+v; %s", d, m[1].list)
+	}
+	g.settle()
+	if got := m[0].servers()["web"].(map[string]any); got["alwaysLoad"] != true || len(m[1].calls) != 0 {
+		t.Errorf("%v; %v", got, m[1].calls)
+	}
+}
+
+// The group comes to be in conflict about a server that is new here, between the
+// look and the edit: it is not settled by what nobody saw.
+func TestAConflictThatComesUnderATurn(t *testing.T) {
+	t.Parallel()
+	_, m := newGroup(t, 1)
+	p := m[0]
+	p.set("a", plain)
+	edit := p.turn.Edit
+	p.turn.Edit = func(ctx context.Context, f func([]byte) ([]byte, error)) error {
+		var err error
+		one, other := []byte(`{"a":{"command":"x"}}`), []byte(`{"a":{"command":"y"}}`)
+		if p.list, err = decl.Merge(rel, p.list, one, other); err != nil {
+			return err
+		}
+		p.turn.Edit = edit
+		return edit(ctx, f)
+	}
+	if d := stepOf(t, p.turns(1), "a"); d.Did || !errors.Is(d.Err, errMoved) || !strings.Contains(string(p.list), "conflicts") {
+		t.Errorf("%+v; %s", d, p.list)
+	}
+	p.wants("a", InConflict)
+}
+
+// A server that is this machine's own names its key in its entry alone: that is
+// enough for it not to be forgotten.
+func TestAKeyOfAServerOfItsOwn(t *testing.T) {
+	t.Parallel()
+	g, m := newGroup(t, 1)
+	m[0].set("zotero", zotero)
+	m[0].set("prog", plain)
+	g.settle()
+	id := Named(m[0].list)[0]
+	m[0].set("zotero", strings.Replace(fmt.Sprintf(`{"type":"stdio","command":%q,"args":["run","--home",%q,%q,"--","zotero-mcp","serve","-v"],"env":{"ZOTERO_API_KEY":"ruki-gave-no-key","ZOTERO_LOCAL":"true"}}`,
+		m[0].turn.Machine.Exe, m[0].turn.Machine.Ruki, id), "\n", "", 1))
+	m[0].wants("zotero", AnotherPlace)
+	m[0].take("zotero", TakeHere)
+	if yes, err := m[0].turn.Remembers(id); err != nil || !yes {
+		t.Errorf("%v, %v", yes, err)
+	}
+}
+
+// A command that goes on for long is not ended, nor told as done: the next turn
+// finds what it wrote.
+func TestACommandThatGoesOn(t *testing.T) {
+	t.Parallel()
+	g, m := newGroup(t, 2)
+	m[0].set("exa", remote)
+	m[0].turns(1)
+	g.sync()
+	p := m[1]
+	p.turn.Claude = late{p}
+	if d := stepOf(t, p.turns(1), "exa"); d.Did || !errors.Is(d.Err, ErrUnderWay) {
+		t.Errorf("%+v", d)
+	}
+	if told, err := p.turn.Told(); err != nil || len(told.News) != 0 {
+		t.Errorf("told as done: %+v, %v", told.News, err)
+	}
+	p.turn.Claude = p
+	if d := stepOf(t, p.turns(1), "exa"); d.What != Remember || len(p.calls) != 0 || len(p.servers()) != 1 {
+		t.Errorf("%+v; %v", d, p.calls)
+	}
+}
+
+// late is a Claude Code whose command writes, and ends after it was waited for.
+type late struct{ *pc }
+
+func (l late) Add(ctx context.Context, name string, entry json.RawMessage) error {
+	return errors.Join(l.pc.Add(ctx, name, entry), ErrUnderWay)
 }

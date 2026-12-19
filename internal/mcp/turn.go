@@ -138,7 +138,7 @@ func (v *view) result() Result {
 
 // Run is a turn. What it did before an error, or before its time ended, stays
 // done, and the next goes on from there: each key is kept first, then the group
-// told, then what was agreed remembered, and the file written last.
+// told, and the file written last, with what was agreed remembered about it.
 func (t Turn) Run(ctx context.Context, o Options) (Result, error) {
 	if err := os.MkdirAll(t.Dir, 0o700); err != nil {
 		return Result{}, fmt.Errorf("mcp: %w", err)
@@ -362,10 +362,8 @@ func (t Turn) publish(ctx context.Context, st *state, v *view, steps []Done) err
 			}
 		}
 	}
-	if err := t.step("remember what was published"); err != nil {
-		return err
-	}
-	return t.save(*st)
+	// Cut here, the next turn finds both sides alike and remembers it.
+	return t.step("go on from what was published")
 }
 
 // seal keeps the keys of f that are in the open, and names them in it.
