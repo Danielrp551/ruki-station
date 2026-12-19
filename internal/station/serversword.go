@@ -159,6 +159,33 @@ func units(root, id string) (map[string]string, error) {
 	return out, nil
 }
 
+// KeyedServers are the names of the servers that have a key, in the lists of every
+// profile of the group.
+func (s Station) KeyedServers() ([]string, error) {
+	root, _, err := s.ConfigDeclarations()
+	if err != nil {
+		return nil, err
+	}
+	lists, err := filepath.Glob(filepath.Join(root, "profiles", "*", "mcp.json"))
+	if err != nil {
+		return nil, fmt.Errorf("station: %w", err)
+	}
+	var out []string
+	for _, path := range lists {
+		servers, err := units(root, filepath.Base(filepath.Dir(path)))
+		if err != nil {
+			return nil, err
+		}
+		for name, unit := range servers {
+			if len(mcp.KeyFields(unit)) > 0 {
+				out = append(out, name)
+			}
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out), nil
+}
+
 // KeysBehind are the servers that were left with an earlier key.
 func (s Station) KeysBehind(ctx context.Context) ([]Behind, error) {
 	root, _, err := s.ConfigDeclarations()

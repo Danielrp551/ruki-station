@@ -165,6 +165,9 @@ func TestAServerAndItsKeyTravel(t *testing.T) {
 			return nil
 		})
 	}
+	if keyed, err := pc.KeyedServers(); err != nil || !slices.Equal(keyed, []string{"web"}) {
+		t.Errorf("with a key: %v, %v", keyed, err)
+	}
 	// Sealed again by the other, it is the same file: nothing is sent.
 	root, err := pc.Config().Root()
 	if err != nil {

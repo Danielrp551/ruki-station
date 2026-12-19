@@ -232,6 +232,13 @@ func TestALeaveSaysTheConfigGroupStillHasTheMachine(t *testing.T) {
 	if strings.Count(out, "cuts it from every group") != 1 {
 		t.Errorf("the access key's line, not once:\n%s", out)
 	}
+	// What the machine taken away keeps is said, by the servers' names alone.
+	writeFile(t, filepath.Join(laptop.configRoot(), "profiles", "work", "mcp.json"),
+		`{"plain":{"command":"p"},"web":{"headers":{"x-api-key":{"$ruki":{"secret":"0123456789abcdef"}}},"type":"http","url":"https://h.example/mcp"}}`)
+	out, errs, code = laptop.cli(t, "config", "leave", "--remove", pcID)
+	if code != 0 || !strings.Contains(out, "keeps the keys that it had of these MCP servers; to leave it without them, make each anew at its service: web\n") || strings.Contains(out, "0123456789abcdef") {
+		t.Errorf("the config group's leave: %d %s\n%s", code, errs, out)
+	}
 }
 
 // Adoption through the command line, as the design's proof for 14c4 asks:

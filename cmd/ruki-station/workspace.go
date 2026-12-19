@@ -478,6 +478,10 @@ func workspaceLeave(g rootedCmd, args []string, stdout, stderr io.Writer) int {
 	name := ws.RemoteName()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+	var keyed []string
+	if g.fixed && len(removed) > 0 {
+		keyed, _ = st.KeyedServers() // the lists are moved aside with the root
+	}
 	taken, kept, err := ws.Leave(ctx, removed, *note, *offline)
 	if err != nil {
 		return workspaceFail(g, stderr, err)
@@ -495,6 +499,12 @@ func workspaceLeave(g rootedCmd, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, g.say("The group's record, this machine's state for it and its root are kept in %s; the workspace's files are left as they are.\n"), kept)
 	}
 	fmt.Fprint(stdout, takenAway(removed, taken))
+	if len(taken) > 0 && len(keyed) > 0 {
+		for i, name := range keyed {
+			keyed[i] = serverName(name)
+		}
+		fmt.Fprintf(stdout, "A machine taken away keeps the keys that it had of these MCP servers; to leave it without them, make each anew at its service: %s\n", strings.Join(keyed, ", "))
+	}
 	fmt.Fprint(stdout, alsoInOthers(st, &g, taken))
 	fmt.Fprint(stdout, g.say("If a scheduled task runs workspace sync here, remove it: each run now stops, logged.\n  Unregister-ScheduledTask -TaskName 'ruki-station workspace sync' -Confirm:$false\n"))
 	fmt.Fprintf(stdout, g.say("\nStart a new workspace group here:\n  ruki-station workspace init --remote <new remote>%s\nor join one another machine started:\n  ruki-station workspace request --remote <that remote>%s\n"), rootArg, rootArg)
