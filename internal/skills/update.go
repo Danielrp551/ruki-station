@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Danielrp551/ruki-station/internal/atomicfile"
+	"github.com/Danielrp551/ruki-station/internal/claudestate"
 	"github.com/Danielrp551/ruki-station/internal/github"
 	"github.com/Danielrp551/ruki-station/internal/workspace"
 )
@@ -1042,8 +1043,8 @@ func writeVersion(dir string, oldFiles, newFiles []UFile, up *Updating, data map
 
 // samePlace tells whether two paths are one folder.
 func samePlace(a, b string) bool {
-	ra, err1 := filepath.EvalSymlinks(a)
-	rb, err2 := filepath.EvalSymlinks(b)
+	ra, err1 := claudestate.RealPath(a) // a junction too, which EvalSymlinks does not follow
+	rb, err2 := claudestate.RealPath(b)
 	return err1 == nil && err2 == nil && strings.EqualFold(filepath.Clean(ra), filepath.Clean(rb))
 }
 

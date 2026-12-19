@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Danielrp551/ruki-station/internal/github"
+	"github.com/Danielrp551/ruki-station/internal/link"
 )
 
 // author is a GitHub of one repository, as the updater asks it: its versions
@@ -567,5 +568,25 @@ func TestTheCLIsLockIsWrittenWithCare(t *testing.T) {
 	}
 	if err := setCLILock(young, "x", h2, at); err == nil {
 		t.Error("written a minute after somebody else")
+	}
+}
+
+// A folder behind a junction is the one that it leads to.
+func TestSamePlace(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real")
+	for _, d := range []string{filepath.Join(real, "a"), filepath.Join(dir, "another", "a")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := link.Dir(filepath.Join(dir, "store"), real); err != nil {
+		t.Fatal(err)
+	}
+	for at, want := range map[string]bool{"store": true, "real": true, "another": false, "none": false} {
+		if got := samePlace(filepath.Join(dir, at, "a"), filepath.Join(real, "a")); got != want {
+			t.Errorf("%s: %v", at, got)
+		}
 	}
 }
