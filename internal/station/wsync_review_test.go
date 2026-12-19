@@ -47,12 +47,16 @@ func TestAWaitingCommandAsksAgainOverAnotherProcesssRequest(t *testing.T) {
 	if err := os.WriteFile(stop, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(2 * time.Second) // ten of its polls
+	// It polls five times a second, and later than that on a loaded machine: one
+	// that never asks again is the fault, and not one that is slow to.
 	var r struct {
 		PID int `json:"pid"`
 	}
-	got, _ := os.ReadFile(stop)
-	_ = json.Unmarshal(got, &r)
+	for until := time.Now().Add(30 * time.Second); r.PID != os.Getpid() && time.Now().Before(until); time.Sleep(50 * time.Millisecond) {
+		if got, err := os.ReadFile(stop); err == nil {
+			_ = json.Unmarshal(got, &r) // one half written is read again
+		}
+	}
 	if err := held.Release(); err != nil {
 		t.Fatal(err)
 	}
