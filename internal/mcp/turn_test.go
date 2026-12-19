@@ -290,7 +290,7 @@ func (p *pc) wants(name string, why Why) Done {
 	return d
 }
 
-func (p *pc) take(name string, a Answer) {
+func (p *pc) take(name string, a Answer) Done {
 	p.t.Helper()
 	r, err := p.turn.Preview(context.Background())
 	if err != nil {
@@ -304,6 +304,7 @@ func (p *pc) take(name string, a Answer) {
 	if d = stepOf(p.t, r, name); !d.Did || d.Err != nil {
 		p.t.Fatalf("%s: %+v", name, d)
 	}
+	return d
 }
 
 // nowhere fails if a key is in the open in any file but those it is sealed in.

@@ -216,7 +216,9 @@ func TestAKeyThatIsWrittenOver(t *testing.T) {
 		m[0].turns(1)
 		g.sync()
 		m[1].wants("web", BothChanged)
-		m[1].take("web", TakeDeclared)
+		if d := m[1].take("web", TakeDeclared); d.Sealed != 0 {
+			t.Errorf("gone %v: said to be kept for the server: %+v", gone, d)
+		}
 		ids, err := m[1].turn.Kept.IDs()
 		if err != nil {
 			t.Fatal(err)
@@ -259,6 +261,11 @@ func TestTheKeyOfAServerOfThisMachine(t *testing.T) {
 		t.Errorf("%v; %s", got, m[1].list)
 	}
 	m[1].nowhere(second)
+	if st, err := m[1].turn.load(); err != nil || st.Base["zotero"] != (Base{}) || len(st.Began) != 0 {
+		t.Errorf("held against the group's: %+v, %v", st, err)
+	} else if slices.ContainsFunc(st.News, func(n News) bool { return n.Name == "zotero" && n.Kind != Sealed }) {
+		t.Errorf("told as another machine's: %+v", st.News)
+	}
 	// Its command changes: the key waits for a word, and nothing of it goes.
 	data, err := json.Marshal(m[1].servers()["zotero"])
 	if err != nil {
@@ -432,5 +439,35 @@ func TestWhatNamesThisProgramsHelper(t *testing.T) {
 		if got := Ours(json.RawMessage(entry)); got != want {
 			t.Errorf("%s: %v", entry, got)
 		}
+	}
+}
+
+// 1: a turn whose time ends as it is to write one that the file has none of was
+// refused nothing: the next writes it.
+func TestATurnThatEndsBeforeAServerIsAdded(t *testing.T) {
+	t.Parallel()
+	g, m := newGroup(t, 2)
+	m[0].set("web", keyed)
+	m[0].turns(1)
+	g.sync()
+	p := m[1]
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	at := p.turn.at
+	p.turn.Claude, p.turn.at = ends{p, stop}, func(step string) error {
+		if step == "add web" {
+			stop()
+		}
+		return at(step)
+	}
+	if r, err := p.turn.Run(ctx, Options{Yes: true}); err != nil || stepOf(t, r, "web").Did {
+		t.Fatalf("%+v, %v", r, err)
+	}
+	p.turn.Claude, p.turn.at = p, at
+	if st, err := p.turn.load(); err != nil || len(st.Refused) != 0 {
+		t.Errorf("%+v, %v", st.Refused, err)
+	}
+	if d := stepOf(t, p.turns(1), "web"); d.What != Write || !d.Did || p.gives("web")["header x-api-key"] != value {
+		t.Errorf("%+v", d)
 	}
 }
