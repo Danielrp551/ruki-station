@@ -572,6 +572,7 @@ func TestServersThatWentBack(t *testing.T) {
 		t.Errorf("the other has %s", got)
 	}
 	m[0].write(now)
+	g.settle()
 	m[0].set("a", plain)
 	g.settle()
 	if got := fmt.Sprint(m[1].servers()["a"]); !strings.Contains(got, "[a]") {

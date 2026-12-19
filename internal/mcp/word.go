@@ -53,18 +53,12 @@ const (
 const newsMost = 100
 
 // Settled is news as its owner is told it. What one server went through since
-// they were last told is one thing, on this machine and apart on the others, as
-// each thing that happened says how it is now: said together, a server that was
-// taken out would be said to be here, too.
+// they were last told is one thing, as each thing that happened says how it is
+// now: said together, a server that was taken out would be said to be here, too.
 func Settled(news []News) []News {
-	type side struct {
-		name string
-		away bool
-	}
-	last := map[side]News{}
+	last := map[string]News{}
 	for _, n := range news {
-		at := side{n.Name, n.Kind == Sent || n.Kind == Gone}
-		had := last[at].Kind
+		had := last[n.Name].Kind
 		switch n.Kind {
 		case Sealed, SignIn:
 			continue
@@ -78,24 +72,22 @@ func Settled(news []News) []News {
 			}
 		default:
 		}
-		last[at] = n
+		last[n.Name] = n
 	}
 	var out []News
-	said := map[side]bool{}
+	said := map[string]bool{}
 	for _, n := range news {
+		is := last[n.Name]
 		switch n.Kind {
-		case Sealed:
-			out = append(out, n)
-		case SignIn:
-			if here := last[side{n.Name, false}].Kind; here != Went && here != Passed && last[side{n.Name, true}].Kind != Gone {
+		case Sealed, SignIn: // of no use for one that is gone, whose key may be forgotten
+			if is.Kind != Went && is.Kind != Passed && is.Kind != Gone {
 				out = append(out, n)
 			}
 		default:
-			at := side{n.Name, n.Kind == Sent || n.Kind == Gone}
-			if !said[at] {
-				out = append(out, last[at])
+			if !said[n.Name] {
+				out = append(out, is)
 			}
-			said[at] = true
+			said[n.Name] = true
 		}
 	}
 	return out

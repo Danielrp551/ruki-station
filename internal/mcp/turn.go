@@ -191,6 +191,12 @@ func (t Turn) Run(ctx context.Context, o Options) (Result, error) {
 	if err := t.answer(o.Take, &st, v, out.Steps); err != nil {
 		return out, err
 	}
+	// Remembered before anything is done, whatever cuts the turn after it.
+	if st.asks(out.Steps) {
+		if err := t.save(st); err != nil {
+			return out, err
+		}
+	}
 	if err := t.publish(ctx, &st, v, out.Steps); err != nil {
 		return out, err
 	}

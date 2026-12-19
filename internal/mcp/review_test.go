@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -569,8 +570,13 @@ func TestWhatIsToldHoldsTogether(t *testing.T) {
 		"one changed twice":                   {"a changed, a changed", "a changed"},
 		"one sent, that was taken out":        {"a sent, b sent, a gone", "a gone, b sent"},
 		"one taken out, that was put back":    {"a gone, a sent", "a sent"},
-		"each side is its own":                {"a starts, a gone, a sealed", "a starts, a gone, a sealed"},
-		"a key that left a file":              {"a sealed, a sent, a gone", "a sealed, a gone"},
+		"one that came, taken out here":       {"a starts, a gone", "a gone"},
+		"one sent, taken out elsewhere":       {"a sent, a went", "a went"},
+		"one sent, changed elsewhere":         {"a sent, a changed", "a changed"},
+		"one taken out here, that came again": {"a gone, a starts", "a starts"},
+		"a key that left a file":              {"a sealed, a sent", "a sealed, a sent"},
+		"a key of one that went":              {"a sealed, a sent, a went", "a went"},
+		"a key of one taken out":              {"b sealed, a sealed, a sent, a gone", "b sealed, a gone"},
 		"one to sign in to":                   {"a sign in, b sign in, a changed", "a sign in, b sign in, a changed"},
 		"one to sign in to, that went":        {"a sign in, a went", "a went"},
 		"one that came, to sign in to":        {"a came, a sign in, a went", "a passed"},
@@ -591,4 +597,77 @@ func TestWhatIsToldHoldsTogether(t *testing.T) {
 			t.Errorf("%s: %q is told as %q, want %q", name, c.news, got, c.want)
 		}
 	}
+}
+
+// Servers that wait for their number go on waiting once one of them is answered
+// for: what nobody said a word of is not done, in this turn or a later one, nor
+// after a turn that was cut.
+func TestOneAnswerIsForOneServer(t *testing.T) {
+	t.Parallel()
+	for _, stop := range []string{"", "publish", "go on from what was published"} {
+		t.Run("cut at "+stop, func(t *testing.T) {
+			t.Parallel()
+			g, m := newGroup(t, 2)
+			for _, n := range []string{"a", "b", "c"} {
+				m[0].set(n, plain)
+			}
+			g.settle()
+			m[0].unset("a")
+			m[0].unset("b")
+			code := ""
+			r, err := m[0].turn.Preview(t.Context()) // nothing was kept of it: the answer is the first turn
+			if d := stepOf(t, r, "a"); err != nil || d.Why != Several {
+				t.Fatalf("%+v, %v", d, err)
+			} else {
+				code = d.Code(m[0].turn.ID)
+			}
+			m[0].stop = stop
+			if _, err := m[0].run(map[string]Answer{code: TakeLive}); (stop != "") != errors.Is(err, errStopped) {
+				t.Fatalf("the answer: %v", err)
+			}
+			m[0].stop = ""
+			if stop == "publish" {
+				m[0].take("a", TakeLive) // nothing was done of it
+			}
+			m[0].wants("b", Several)
+			g.settle()
+			g.settle()
+			m[0].wants("b", Several)
+			if got := slices.Sorted(maps.Keys(m[1].servers())); !slices.Equal(got, []string{"b", "c"}) {
+				t.Errorf("the other has %v", got)
+			}
+			m[0].take("b", TakeDeclared)
+			if m[0].servers()["b"] == nil {
+				t.Error("it was not put back")
+			}
+			// Back as it was, it is one more: taken out alone, it goes.
+			g.settle()
+			m[0].unset("b")
+			g.settle()
+			if got := slices.Sorted(maps.Keys(m[1].servers())); !slices.Equal(got, []string{"c"}) {
+				t.Errorf("then the other has %v", got)
+			}
+		})
+	}
+	t.Run("of those that went back", func(t *testing.T) {
+		t.Parallel()
+		g, m := newGroup(t, 2)
+		for _, n := range []string{"a", "b"} {
+			m[0].set(n, plain)
+		}
+		g.settle()
+		old := m[0].read()
+		for _, n := range []string{"a", "b"} {
+			m[0].set(n, other)
+		}
+		g.settle()
+		m[0].write(old)
+		m[0].wants("a", WentBack)
+		m[0].take("a", TakeLive)
+		m[0].wants("b", WentBack)
+		g.settle()
+		if got := m[1].servers(); !strings.Contains(fmt.Sprint(got["a"]), "[a]") || !strings.Contains(fmt.Sprint(got["b"]), "[b]") {
+			t.Errorf("the other has %v", got)
+		}
+	})
 }

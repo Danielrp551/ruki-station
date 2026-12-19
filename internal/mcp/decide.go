@@ -36,6 +36,9 @@ type Look struct {
 	Replaced bool
 	// Seen tells that the file's is as an earlier look saw it, and not the last.
 	Seen bool
+	// Asked is why it waited when several did for one another, "" for none: once
+	// the others were answered for it waits still, alone as it is.
+	Asked Why
 	// Own tells that it is this machine's own, and halfway is what a write of it
 	// that was cut was to write.
 	Own     bool
@@ -212,9 +215,9 @@ func Plan(looks []Look, again bool) []Step {
 		case s.What != Capture && s.What != CaptureGone:
 		case again:
 			s.What, s.Why = Wait, MadeAgain
-		case s.What == CaptureGone && (gone > 1 || here == 0):
+		case s.What == CaptureGone && (gone > 1 || here == 0 || s.Asked == Several):
 			s.What, s.Why = Wait, Several
-		case s.What == Capture && s.Seen && back > 1:
+		case s.What == Capture && s.Seen && (back > 1 || s.Asked == WentBack):
 			s.What, s.Why = Wait, WentBack
 		}
 	}

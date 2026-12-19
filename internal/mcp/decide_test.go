@@ -200,6 +200,7 @@ func TestTheGuards(t *testing.T) {
 	added := Look{Live: side("b")}
 	write := Look{Declared: side("b")}
 	left := Look{LiveLeft: "x"}
+	asked := func(l Look, why Why) Look { l.Asked = why; return l }
 	at := func(i int, w What, why Why) string { return fmt.Sprintf("s%d:%d:%s", i, w, why) }
 	for _, c := range []struct {
 		name  string
@@ -209,6 +210,10 @@ func TestTheGuards(t *testing.T) {
 	}{
 		{"one of several", false, []Look{gone, same}, []string{at(0, CaptureGone, ""), at(1, Nothing, "")}},
 		{"two of several", false, []Look{gone, same, gone}, []string{at(0, Wait, Several), at(1, Nothing, ""), at(2, Wait, Several)}},
+		{"one left of several", false, []Look{asked(gone, Several), same}, []string{at(0, Wait, Several), at(1, Nothing, "")}},
+		{"one that is back", false, []Look{asked(same, Several), gone}, []string{at(0, Nothing, ""), at(1, CaptureGone, "")}},
+		{"one left that went back", false, []Look{asked(back, WentBack), same}, []string{at(0, Wait, WentBack), at(1, Nothing, "")}},
+		{"one that is another since", false, []Look{asked(changed, WentBack), asked(gone, WentBack)}, []string{at(0, Capture, ""), at(1, CaptureGone, "")}},
 		{"the only one", false, []Look{gone}, []string{at(0, Wait, Several)}},
 		{"the only one that is not left", false, []Look{gone, left}, []string{at(0, CaptureGone, ""), at(1, Wait, LeftAsItIs)}},
 		{"two changed", false, []Look{changed, changed}, []string{at(0, Capture, ""), at(1, Capture, "")}},

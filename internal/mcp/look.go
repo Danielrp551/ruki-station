@@ -243,7 +243,7 @@ func (t Turn) finds(f Form) bool {
 
 // one is the look at the server name.
 func (t Turn) one(name string, st state, v *view) (Look, error) {
-	l := Look{Name: name, Conflict: v.undecided[name]}
+	l := Look{Name: name, Conflict: v.undecided[name], Asked: st.Asked[name]}
 	entry, here := v.file.entries[name]
 	if unit, ok := v.units[name]; ok {
 		d, err := Declared(name, unit, t.Machine)

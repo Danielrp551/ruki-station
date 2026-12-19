@@ -232,10 +232,15 @@ func standing(n station.ServersNow, d mcp.Done) string {
 	case mcp.InConflict:
 		return fmt.Sprintf("waits: %s. At the owner's word: config mcp --take %s=live, for what is here", why, code)
 	}
-	if d.Why.Asks() {
-		return fmt.Sprintf("waits: %s. At the owner's word: config mcp --take %s=live, for what is here, =declared, for the group's, or =here, for each its own", why, code)
+	switch {
+	case !d.Why.Asks():
+		return why
+	case d.Live == nil && d.LiveLeft == "":
+		return fmt.Sprintf("waits: it is gone from here: %s. At the owner's word: config mcp --take %s=live, to take it out of the group too, or =declared, to put it back here", why, code)
+	case d.Declared == nil && d.DeclaredLeft == "":
+		return fmt.Sprintf("waits: it is here, and not in the group: %s. At the owner's word: config mcp --take %s=live, to give it to the group, =declared, to take it out here too, or =here, for this machine alone", why, code)
 	}
-	return why
+	return fmt.Sprintf("waits: %s. At the owner's word: config mcp --take %s=live, for what is here, =declared, for the group's, or =here, for each its own", why, code)
 }
 
 // wouldBe is what a turn would do of one server.
@@ -320,7 +325,9 @@ func (c serversCmd) preview(ctx context.Context, id string) int {
 	}
 	switch {
 	case !n.Looped:
-		c.say("At the owner's word: config mcp --apply %s", id)
+		if n.Yes.IsZero() || slices.ContainsFunc(n.Result.Steps, func(d mcp.Done) bool { return d.What != mcp.Nothing && d.What != mcp.Wait }) {
+			c.say("At the owner's word: config mcp --apply %s", id)
+		}
 		c.say("%s", byHand(id))
 	case n.Yes.IsZero():
 		c.say("At the owner's word, from now on and in every cycle: config mcp --apply %s", id)

@@ -45,6 +45,9 @@ type state struct {
 	// Lacks are the digests of the servers whose program a turn did not find: what
 	// looks with another PATH, as a session's, says what the cycle will do.
 	Lacks map[string]string `json:"lacks,omitempty"`
+	// Asked are why those that wait for their number do: several that are gone,
+	// or that went back. One that was answered for leaves the rest waiting.
+	Asked map[string]Why `json:"asked,omitempty"`
 	// News are what turns did that the owner is told once, newest last.
 	News []News `json:"news,omitempty"`
 }
@@ -144,6 +147,20 @@ func (t Turn) save(s state) error {
 		return fmt.Errorf("mcp: %w", err)
 	}
 	return nil
+}
+
+// asks keeps which servers wait for their number, as each is judged with those
+// that waited with it and not alone once they are answered for. It tells whether
+// they are others than before.
+func (s *state) asks(steps []Done) bool {
+	was := s.Asked
+	s.Asked = map[string]Why{}
+	for _, d := range steps {
+		if d.What == Wait && (d.Why == Several || d.Why == WentBack) {
+			s.Asked[d.Name] = d.Why
+		}
+	}
+	return !maps.Equal(was, s.Asked)
 }
 
 func digest(shape string) string {

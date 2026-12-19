@@ -31,6 +31,9 @@ func TestServersOfAProfileOutOfTheCycle(t *testing.T) {
 	out := p.mcp(0, "--preview", "test")
 	never("--preview", out)
 	has(t, "--preview", out, "config mcp --apply test", enable)
+	if strings.Contains(out, "At the owner's word: config mcp --apply") {
+		t.Errorf("a word is asked for with nothing to do: %s", out)
+	}
 	out = p.mcp(0, "--apply", "test")
 	never("--apply", out)
 	has(t, "--apply", out, "does not cover this profile", enable)
@@ -158,4 +161,37 @@ func TestAPreviewSaysWhereAKeyGoes(t *testing.T) {
 	if strings.Contains(out, sealed) {
 		t.Errorf("a key that goes nowhere is said to go: %s", out)
 	}
+}
+
+// What is offered for a server that waits can be done, and says what comes of it:
+// several that are gone are taken out of the group, or put back.
+func TestWhatIsOfferedForServersThatAreGone(t *testing.T) {
+	p := newServed(t)
+	one := func(name string) string {
+		return `"` + name + `":{"type":"http","url":"https://` + name + `.example/mcp"}`
+	}
+	p.servers(`{` + one("a") + `,` + one("b") + `,` + one("c") + `}`)
+	p.mcp(0, "--apply", "test")
+	p.servers(`{` + one("c") + `}`)
+	out := p.mcp(0)
+	const offer = "waits: it is gone from here: several went at once, or the only one. At the owner's word: config mcp --take "
+	has(t, "two that are gone", out, "  a: "+offer, "  b: "+offer, "=live, to take it out of the group too, or =declared, to put it back here")
+	if strings.Contains(out, "=here") {
+		t.Errorf("what cannot be done is offered: %s", out)
+	}
+	codes := aCode.FindAllStringSubmatch(out, -1)
+	p.mcp(1, "--take", codes[0][1]+"=here")
+	has(t, "a, =live", p.mcp(0, "--take", codes[0][1]+"=live"), "gone from here, and so from the group: a")
+	has(t, "b, =declared", p.mcp(0, "--take", codes[1][1]+"=declared"), "written as the group has it: b")
+	if p.server("a") != nil || p.server("b") == nil {
+		t.Errorf("a %v, b %v", p.server("a"), p.server("b"))
+	}
+	has(t, "how they stand", p.mcp(0), "test: kept alike with the group's, 2:", "  b: alike", "  c: alike")
+
+	// One that the group has not, in a file that was made again.
+	writeFile(t, p.stateFile(), `{"firstStartTime":"second","mcpServers":{`+one("b")+`,`+one("c")+`,`+one("new")+`}}`)
+	out = p.mcp(0)
+	has(t, "one that is here alone", out, "  new: waits: it is here, and not in the group: the file was made again since it was last looked at. At the owner's word: config mcp --take ",
+		"=live, to give it to the group, =declared, to take it out here too, or =here, for this machine alone")
+	has(t, "new, =declared", p.mcp(0, "--take", aCode.FindStringSubmatch(out)[1]+"=declared"), "taken out, as the group has it no more: new")
 }

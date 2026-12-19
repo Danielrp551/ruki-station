@@ -691,7 +691,8 @@ the scheduled cycle does it, for the profiles that it is over (`config apply
   `--everywhere` gives it to all, or `--apart` keeps two, as two accounts have.
 - What cannot be decided waits, with a code: two machines that changed one server,
   several gone at once, one that went back to what it was, a file that Claude Code
-  began again. `--take <code>=here` makes a server this machine's own: its key is
+  began again. An answer is for the one server whose code it gives, and the others
+  go on waiting. `--take <code>=here` makes a server this machine's own: its key is
   kept apart too, and goes nowhere.
 - A server whose program is not on a machine is not written there, and is said.
 - Left as they are, and said: a key in an address or in an argument, one beside a
