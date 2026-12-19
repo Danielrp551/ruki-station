@@ -56,6 +56,16 @@ var (
 	ErrKey = errors.New("mcpkey: that is no key of a server")
 )
 
+// NoKey stands in a field of an entry whose key ruki-mcp gives. When it gives
+// none, the server is given this, and refuses it: a failure that is seen.
+const NoKey = "ruki-gave-no-key"
+
+// Bearer is put before NoKey where a server may look at the form alone.
+const Bearer = "Bearer "
+
+// StandsForAKey tells whether v is in the place of a key that ruki-mcp gives.
+func StandsForAKey(v string) bool { return strings.TrimPrefix(v, Bearer) == NoKey }
+
 // idForm is what an id looks like: it names a file, so it is nothing else.
 var idForm = regexp.MustCompile(`^[0-9a-f]{16}$`)
 

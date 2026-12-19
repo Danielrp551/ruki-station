@@ -111,9 +111,9 @@ func TestWhatTheTableNeverDoes(t *testing.T) {
 	for _, b := range bases {
 		for _, live := range sides {
 			for _, dec := range sides {
-				for bits := range 1 << 6 {
+				for bits := range 1 << 7 {
 					is := func(i int) bool { return bits>>i&1 == 1 }
-					l := Look{Name: "s", Base: b, Live: side(live), Declared: side(dec), KeyAway: is(0) && dec != "-", LiveElsewhere: is(1) && live != "-", DeclaredElsewhere: is(2) && dec != "-", Replaced: is(3)}
+					l := Look{Name: "s", Base: b, Live: side(live), Declared: side(dec), KeyAway: is(0) && dec != "-", LiveElsewhere: is(1) && live != "-", DeclaredElsewhere: is(2) && dec != "-", Replaced: is(3), LiveAway: is(6) && live != "-"}
 					if l.Live != nil {
 						l.Live.Open = is(4)
 					}
@@ -139,7 +139,7 @@ func TestWhatTheTableNeverDoes(t *testing.T) {
 							bad("removed, and the group has it, or it is not what was alike")
 						}
 					case Capture:
-						if l.Live == nil || l.LiveElsewhere || l.Replaced || l.Declared != nil && (b == nil || dec != b.Declared) {
+						if l.Live == nil || l.LiveElsewhere || l.LiveAway || l.Replaced || l.Declared != nil && (b == nil || dec != b.Declared) {
 							bad("captured over what the group has changed, or a key for another place")
 						}
 					case CaptureGone:
@@ -151,8 +151,8 @@ func TestWhatTheTableNeverDoes(t *testing.T) {
 							bad("forgotten, and one side has it")
 						}
 					case Nothing, Remember, Rewrite:
-						if l.Live != nil && l.LiveElsewhere {
-							bad("alike, with a key that is for another place")
+						if l.Live != nil && (l.LiveElsewhere || l.LiveAway) {
+							bad("alike, with a key that is for another place, or that is not here")
 						}
 						if live != dec && (b == nil || live != b.Live || dec != b.Declared) {
 							bad("alike, and they are not")
@@ -169,7 +169,7 @@ func TestWhatTheTableNeverDoes(t *testing.T) {
 			}
 		}
 	}
-	if n != 10*4*4*64 {
+	if n != 10*4*4*128 {
 		t.Errorf("%d combinations", n)
 	}
 }

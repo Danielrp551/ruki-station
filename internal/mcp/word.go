@@ -1,0 +1,326 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"time"
+
+	"github.com/Danielrp551/ruki-station/internal/lockfile"
+	"github.com/Danielrp551/ruki-station/internal/mcpkey"
+)
+
+// News is something that a turn did and that the owner is told once.
+type News struct {
+	At   time.Time `json:"at"`
+	Kind Kind      `json:"kind"`
+	Name string    `json:"name"`
+}
+
+// Kind is what a piece of news is of.
+type Kind string
+
+// The kinds of news.
+const (
+	// Came is a remote server that came from another machine, and Starts one
+	// that starts a program.
+	Came   Kind = "came"
+	Starts Kind = "starts"
+	// Went is one taken out here as it was on another machine.
+	Went Kind = "went"
+	// Sealed is one whose key left the file for this program's keeping.
+	Sealed Kind = "sealed"
+	// SignIn is one that its owner may have to sign in to again.
+	SignIn Kind = "sign in"
+)
+
+// newsMost are the pieces of news kept.
+const newsMost = 100
+
+// tells keeps what a step that was done is told as.
+func (s *state) tells(d Done, now time.Time) {
+	add := func(k Kind) {
+		s.News = append(s.News, News{At: now, Kind: k, Name: d.Name})
+		s.News = s.News[max(0, len(s.News)-newsMost):]
+	}
+	if d.Sealed > 0 {
+		add(Sealed)
+	}
+	if !d.Did {
+		return
+	}
+	switch {
+	case d.SignIn:
+		add(SignIn)
+	case d.What == Remove:
+		add(Went)
+	case d.What == Write && d.Live == nil && d.Declared.starts():
+		add(Starts)
+	case d.What == Write && d.Live == nil:
+		add(Came)
+	}
+}
+
+// starts tells whether f runs a command on this machine: a program, or a remote
+// server's own for its headers.
+func (f Form) starts() bool {
+	s, err := object(json.RawMessage(f.Shape))
+	return err != nil || s["command"] != nil || s["headersHelper"] != nil
+}
+
+// Told is what is remembered of a profile that its owner may be told.
+type Told struct {
+	// Yes is when a person said that its servers are to be kept alike, zero for
+	// never.
+	Yes  time.Time
+	News []News
+	// Replaced are the keys that another took the place of, each with that one.
+	Replaced map[string]string
+}
+
+// Told reads it. It takes no lock.
+func (t Turn) Told() (Told, error) {
+	s, err := t.load()
+	return Told{Yes: s.Yes, News: s.News, Replaced: s.Replaced}, err
+}
+
+// Remembers tells whether the key id is named by what is remembered here, or by
+// an entry of the file: one that is may not be forgotten.
+func (t Turn) Remembers(id string) (bool, error) {
+	s, err := t.load()
+	if err != nil {
+		return false, err
+	}
+	for _, b := range s.Base {
+		if idsIn(b.Declared)[id] || idsIn(b.Live)[id] {
+			return true, nil
+		}
+	}
+	for _, m := range s.Began {
+		if idsIn(m.Shape)[id] {
+			return true, nil
+		}
+	}
+	file, err := t.read()
+	if err != nil {
+		return false, err
+	}
+	for _, e := range file.entries {
+		if s, err := object(e); err == nil {
+			if ids, _, err := unwrap(s); err != nil || slices.Contains(slices.Collect(maps.Values(ids)), id) {
+				return true, nil //nolint:nilerr // what does not read may name it
+			}
+		}
+	}
+	return false, nil
+}
+
+// Back is what became of the servers given back.
+type Back struct {
+	// Given have their keys in the file again, as they were before.
+	Given []string
+	// Left are those that could not be, each with why.
+	Left map[string]string
+}
+
+// GiveBack puts the profile's servers back as a person writes them, keys and
+// all, and keeps them alike no more. That comes first, so that nothing wraps
+// them again if it is cut: run again, it goes on.
+func (t Turn) GiveBack(ctx context.Context) (Back, error) {
+	out := Back{Left: map[string]string{}}
+	if err := os.MkdirAll(t.Dir, 0o700); err != nil {
+		return out, fmt.Errorf("mcp: %w", err)
+	}
+	lock, err := lockfile.Acquire(filepath.Join(t.Dir, "servers.lock"))
+	if errors.Is(err, lockfile.ErrHeld) {
+		return out, ErrBusy
+	}
+	if err != nil {
+		return out, fmt.Errorf("mcp: %w", err)
+	}
+	defer func() { _ = lock.Release() }()
+	st, err := t.load()
+	if err != nil {
+		return out, err
+	}
+	began := st.Began
+	st = state{Format: stateFormat, Began: began, News: st.News}
+	if err := t.save(st); err != nil {
+		return out, err
+	}
+	file, err := t.read()
+	if err != nil {
+		return out, err
+	}
+	names := map[string]bool{}
+	for name := range file.entries {
+		names[name] = true
+	}
+	for name := range began {
+		names[name] = true // one whose write was cut: the file may have none of it
+	}
+	for _, name := range slices.Sorted(maps.Keys(names)) {
+		was, here := file.entries[name]
+		entry, err := t.plain(was, here, began[name])
+		switch {
+		case err != nil:
+			out.Left[name] = err.Error()
+			continue
+		case entry == nil:
+			delete(st.Began, name)
+			continue
+		}
+		if err := t.giveBack(ctx, &st, name, here, entry); err != nil {
+			if errors.Is(err, errStopped) {
+				return out, err
+			}
+			out.Left[name] = err.Error()
+			continue
+		}
+		out.Given = append(out.Given, name)
+	}
+	return out, t.save(st)
+}
+
+func (t Turn) giveBack(ctx context.Context, st *state, name string, here bool, entry json.RawMessage) error {
+	if here {
+		shape, err := t.shapeNow(name)
+		if err != nil {
+			return err
+		}
+		if st.Began == nil {
+			st.Began = map[string]mark{}
+		}
+		st.Began[name] = mark{Shape: shape}
+		if err := t.save(*st); err != nil {
+			return err
+		}
+		if err := t.step("remove " + name); err != nil {
+			return err
+		}
+		if err := t.Claude.Remove(ctx, name); err != nil {
+			return err
+		}
+	}
+	if err := t.step("add " + name); err != nil {
+		return err
+	}
+	if err := t.Claude.Add(ctx, name, entry); err != nil {
+		return err
+	}
+	delete(st.Began, name)
+	return t.save(*st)
+}
+
+// shapeNow is the server name as the file has it, with its keys by their ids.
+func (t Turn) shapeNow(name string) (string, error) {
+	file, err := t.read()
+	if err != nil {
+		return "", err
+	}
+	f, err := Live(name, file.entries[name], t.Machine, func(mcpkey.Key) (string, bool) { return "", false })
+	return f.Shape, err
+}
+
+// plain is the entry of a server with its keys in it, nil for one that this
+// program has no part in. With none in the file it is made of what a write that
+// was cut was to write.
+func (t Turn) plain(entry json.RawMessage, here bool, m mark) (json.RawMessage, error) {
+	if !here {
+		if m.Added {
+			return nil, nil // it was there, and its owner took it out
+		}
+		f := Form{Shape: m.Shape, Keys: map[string]string{}}
+		s, err := object(json.RawMessage(m.Shape))
+		if err != nil {
+			return nil, err
+		}
+		for kind, field := range fields {
+			in, _ := s[kind].(map[string]any)
+			for k, v := range in {
+				if id, ok := idOf(v); ok {
+					f.Keys[field(k)] = id
+				}
+			}
+		}
+		if f.Place, err = t.placeOfShape(f); err != nil {
+			return nil, err
+		}
+		if entry, err = Entry(f, t.Machine); err != nil {
+			return nil, err
+		}
+	}
+	s, err := object(entry)
+	if err != nil {
+		return nil, nil //nolint:nilerr // none of this program's
+	}
+	ids, wrapped, err := unwrap(s)
+	if err != nil {
+		return nil, err
+	}
+	if !wrapped && here {
+		return nil, nil
+	}
+	for field, id := range ids {
+		k, err := t.Kept.Load(id)
+		if err != nil {
+			return nil, err
+		}
+		put(s, field, k.Value)
+	}
+	return encode(s)
+}
+
+// placeOfShape is where the keys of f go on this machine.
+func (t Turn) placeOfShape(f Form) (mcpkey.Place, error) {
+	if len(f.Keys) == 0 {
+		return "", nil
+	}
+	s, err := rendered(f.Shape, t.Machine)
+	if err != nil {
+		return "", err
+	}
+	return placeOf(s, t.Machine.Folder)
+}
+
+// WithKey is the unit of a list, as the group writes it, with the key id in
+// field, where it has one already; was is the id that it had.
+func WithKey(unit, field, id string) (with, was string, err error) {
+	s, err := object(json.RawMessage(unit))
+	if err != nil {
+		return "", "", err
+	}
+	kind, name := split(field)
+	in, _ := s[kind].(map[string]any)
+	was, ok := idOf(in[name])
+	if !ok {
+		return "", "", left("it has no key there")
+	}
+	put(s, field, map[string]any{own: map[string]any{secret: id}})
+	data, err := encode(s)
+	return string(data), was, err
+}
+
+// KeyFields are the fields of a unit that have a key, each with its id, or the
+// mark of one that an earlier release declared.
+func KeyFields(unit string) map[string]string {
+	out := map[string]string{}
+	s, err := object(json.RawMessage(unit))
+	if err != nil {
+		return out
+	}
+	for kind, field := range fields {
+		in, _ := s[kind].(map[string]any)
+		for k, v := range in {
+			if id, ok := idOf(v); ok {
+				out[field(k)] = id
+			}
+		}
+	}
+	return out
+}

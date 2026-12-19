@@ -28,10 +28,10 @@ type Look struct {
 	LiveLeft, DeclaredLeft string
 	// Conflict tells that two machines declared it apart: it has no value.
 	Conflict bool
-	// KeyAway tells that the declared one names a key that is not kept here,
-	// and LiveElsewhere and DeclaredElsewhere that a key named there is kept
-	// for another place than that side's.
-	KeyAway, LiveElsewhere, DeclaredElsewhere bool
+	// LiveAway and KeyAway tell that the file's, and the declared one, names a
+	// key that is not kept here, and LiveElsewhere and DeclaredElsewhere that one
+	// named there is kept for another place than that side's.
+	LiveAway, KeyAway, LiveElsewhere, DeclaredElsewhere bool
 	// Replaced tells that the file names a key that another took the place of.
 	Replaced bool
 	// Seen tells that the file's is as an earlier look saw it, and not the last.
@@ -81,12 +81,13 @@ const (
 	LeftAsItIs Why = "it is left as it is"
 	TooOften   Why = "something writes it back each time"
 	Refused    Why = "Claude Code did not take it"
+	HereOnly   Why = "it is this machine's own"
 )
 
 // Asks tells whether the owner's word settles it.
 func (w Why) Asks() bool {
 	switch w {
-	case TwoOfOneName, BothChanged, WentBack, Several, MadeAgain, AnotherPlace, TooOften:
+	case TwoOfOneName, BothChanged, WentBack, Several, MadeAgain, AnotherPlace, TooOften, Refused, HereOnly:
 		return true
 	}
 	return false
@@ -131,6 +132,8 @@ func (l Look) Decide() (What, Why) {
 		switch {
 		case l.LiveElsewhere:
 			return Wait, AnotherPlace
+		case l.LiveAway:
+			return Wait, NoKeyYet
 		case l.Live.Open:
 			return Rewrite, ""
 		case !asBefore:
@@ -163,6 +166,8 @@ func (l Look) write() (What, Why) {
 
 func (l Look) capture() (What, Why) {
 	switch {
+	case l.LiveAway:
+		return Wait, NoKeyYet // published, it would name a key that nobody has
 	case l.Replaced:
 		return Wait, WentBack
 	case l.LiveElsewhere:

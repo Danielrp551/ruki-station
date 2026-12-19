@@ -11,21 +11,9 @@ import (
 )
 
 // This program's own form of an entry (design 54, "How a key gets to its
-// server"). Each field with a key holds noKey, and ruki-mcp is named with the
+// server"). Each field with a key holds mcpkey.NoKey, and ruki-mcp is named with the
 // ids of the keys in the order of the fields' names: an entry says by itself
 // which fields have one, on a machine too where the key is not.
-
-// noKey stands in a field whose key ruki-mcp gives. When it gives none, the
-// server is given this, and refuses it: a failure that is seen.
-const noKey = "ruki-gave-no-key"
-
-// bearer is put before it where a server may look at the form alone.
-const bearer = "Bearer "
-
-func standsForAKey(v any) bool {
-	text, _ := v.(string)
-	return strings.TrimPrefix(text, bearer) == noKey
-}
 
 // program is ruki-mcp by its file's name, wherever it is: an entry may come
 // from another folder, or from a copy of another machine's file.
@@ -51,9 +39,9 @@ func Entry(f Form, m Machine) (json.RawMessage, error) {
 	ids := make([]string, 0, len(order))
 	for _, field := range order {
 		ids = append(ids, f.Keys[field])
-		stand := noKey
+		stand := mcpkey.NoKey
 		if kind, name := split(field); kind == "headers" && strings.EqualFold(name, "Authorization") {
-			stand = bearer + noKey
+			stand = mcpkey.Bearer + mcpkey.NoKey
 		}
 		put(s, field, stand)
 	}
@@ -117,7 +105,7 @@ func unwrap(s map[string]any) (ids map[string]string, wrapped bool, err error) {
 	for kind, field := range fields {
 		in, _ := s[kind].(map[string]any)
 		for k, v := range in {
-			if standsForAKey(v) {
+			if text, _ := v.(string); mcpkey.StandsForAKey(text) {
 				held = append(held, field(k))
 			}
 		}

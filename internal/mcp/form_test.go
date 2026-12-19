@@ -78,8 +78,8 @@ func declaredUnit(t *testing.T, shape string) string {
 	return l.Units["/s"]
 }
 
-// servers are entries as Claude Code has them, with how many keys each has.
-var servers = map[string]struct {
+// samples are entries as Claude Code has them, with how many keys each has.
+var samples = map[string]struct {
 	entry string
 	keys  int
 }{
@@ -102,7 +102,7 @@ var servers = map[string]struct {
 // wrote it, on another, and from any folder.
 func TestWhatIsWrittenIsReadAsItWas(t *testing.T) {
 	t.Parallel()
-	for name, c := range servers {
+	for name, c := range samples {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r, a, b := ring{}, laptop(), mac()
@@ -159,9 +159,9 @@ func TestTheEntryOfAServerWithAKey(t *testing.T) {
 		m           Machine
 		entry, want string
 	}{
-		{laptop(), servers["and two"].entry, `{"headers":{"Authorization":"Bearer ruki-gave-no-key","x-z":"ruki-gave-no-key"},"headersHelper":"\"C:\\Users\\me\\Programs\\ruki station\\ruki-mcp.exe\" headers --home \"C:\\Users\\me\\.ruki-station\" 0000000000000001 0000000000000002","timeout":5000,"type":"http","url":"https://h.example/mcp"}`},
-		{laptop(), servers["with a key"].entry, `{"args":["run","--home","C:\\Users\\me\\.ruki-station","0000000000000003","--","zotero-mcp","serve"],"command":"C:\\Users\\me\\Programs\\ruki station\\ruki-mcp.exe","env":{"ZOTERO_API_KEY":"ruki-gave-no-key","ZOTERO_LOCAL":"true"},"type":"stdio"}`},
-		{mac(), servers["an address and a key"].entry, `{"headers":{"x-api-key":"ruki-gave-no-key"},"headersHelper":"'/Users/me/bin/ruki-mcp' headers --home '/Users/me/.ruki-station' 0000000000000004","type":"http","url":"https://h.example/mcp"}`},
+		{laptop(), samples["and two"].entry, `{"headers":{"Authorization":"Bearer ruki-gave-no-key","x-z":"ruki-gave-no-key"},"headersHelper":"\"C:\\Users\\me\\Programs\\ruki station\\ruki-mcp.exe\" headers --home \"C:\\Users\\me\\.ruki-station\" 0000000000000001 0000000000000002","timeout":5000,"type":"http","url":"https://h.example/mcp"}`},
+		{laptop(), samples["with a key"].entry, `{"args":["run","--home","C:\\Users\\me\\.ruki-station","0000000000000003","--","zotero-mcp","serve"],"command":"C:\\Users\\me\\Programs\\ruki station\\ruki-mcp.exe","env":{"ZOTERO_API_KEY":"ruki-gave-no-key","ZOTERO_LOCAL":"true"},"type":"stdio"}`},
+		{mac(), samples["an address and a key"].entry, `{"headers":{"x-api-key":"ruki-gave-no-key"},"headersHelper":"'/Users/me/bin/ruki-mcp' headers --home '/Users/me/.ruki-station' 0000000000000004","type":"http","url":"https://h.example/mcp"}`},
 	} {
 		f := r.keep(t, liveForm(t, c.entry, c.m, r))
 		if got, err := Entry(f, c.m); err != nil || string(got) != c.want {
@@ -171,7 +171,7 @@ func TestTheEntryOfAServerWithAKey(t *testing.T) {
 	// The ids are in the order of the fields: the first is Authorization's.
 	if k := r["0000000000000001"]; k.Field != "header Authorization" {
 		// keep goes over a map: what counts is that the entry names each at its own.
-		f := liveForm(t, servers["and two"].entry, laptop(), r)
+		f := liveForm(t, samples["and two"].entry, laptop(), r)
 		if r[f.Keys["header Authorization"]].Field != "header Authorization" || r[f.Keys["header x-z"]].Field != "header x-z" {
 			t.Errorf("a key is named at another's field: %v", f.Keys)
 		}
@@ -257,8 +257,8 @@ func TestWhatIsDeclaredAndNotWritten(t *testing.T) {
 func TestWhatAnEarlierReleaseDeclared(t *testing.T) {
 	t.Parallel()
 	for entry, unit := range map[string]string{
-		servers["an address and a key"].entry: `{"headers":{"x-api-key":"${RUKI_MCP_S_X_API_KEY}"},"type":"http","url":"https://h.example/mcp"}`,
-		servers["with a key"].entry:           `{"args":["serve"],"command":"zotero-mcp","env":{"ZOTERO_API_KEY":"${RUKI_MCP_S_ZOTERO_API_KEY}","ZOTERO_LOCAL":"true"},"type":"stdio"}`,
+		samples["an address and a key"].entry: `{"headers":{"x-api-key":"${RUKI_MCP_S_X_API_KEY}"},"type":"http","url":"https://h.example/mcp"}`,
+		samples["with a key"].entry:           `{"args":["serve"],"command":"zotero-mcp","env":{"ZOTERO_API_KEY":"${RUKI_MCP_S_ZOTERO_API_KEY}","ZOTERO_LOCAL":"true"},"type":"stdio"}`,
 	} {
 		r := ring{}
 		here := liveForm(t, entry, laptop(), r)
@@ -284,7 +284,7 @@ func TestWhatAnEarlierReleaseDeclared(t *testing.T) {
 // Nothing of a form says a key's value.
 func TestAFormSaysNoValue(t *testing.T) {
 	t.Parallel()
-	f := liveForm(t, servers["with two"].entry, laptop(), ring{})
+	f := liveForm(t, samples["with two"].entry, laptop(), ring{})
 	s := Step{Look: Look{Name: "s", Live: &f}, What: Wait, Why: BothChanged}
 	for _, x := range []any{f, &f, s, []Step{s}} {
 		for _, v := range []string{"%v", "%+v", "%#v", "%s"} {
@@ -301,7 +301,7 @@ func TestAFormSaysNoValue(t *testing.T) {
 // Ids are given to the fields that have a key, and to no other.
 func TestIDsForFieldsThatHaveNone(t *testing.T) {
 	t.Parallel()
-	f := liveForm(t, servers["with a key"].entry, laptop(), ring{})
+	f := liveForm(t, samples["with a key"].entry, laptop(), ring{})
 	got, err := f.With(map[string]string{"env ZOTERO_LOCAL": "0000000000000001", "env ELSE": "0000000000000002"})
 	if err != nil || got.Shape != f.Shape || !maps.Equal(got.Keys, f.Keys) {
 		t.Errorf("%+v, %v", got, err)
