@@ -247,6 +247,9 @@ func wouldBe(n station.ServersNow, d mcp.Done) string {
 		if d.Live.Foreign && !d.Live.Open {
 			return "is written again, as it names ruki-mcp as another machine has it"
 		}
+		if d.Own {
+			return "is this machine's own, and its key goes out of the file"
+		}
 		return "is alike, and its key goes out of the file"
 	case mcp.Write:
 		if d.Live == nil {
@@ -267,6 +270,12 @@ func wouldBe(n station.ServersNow, d mcp.Done) string {
 	case mcp.Wait:
 	}
 	return standing(n, d)
+}
+
+// sendsKey tells that d would give the group a key that is in the file: that of a
+// server that is alike too, as a list that was adopted names keys it has not.
+func sendsKey(d mcp.Done) bool {
+	return (d.What == mcp.Capture || d.What == mcp.Rewrite) && !d.Own && d.Live != nil && d.Live.Open
 }
 
 func (c serversCmd) now(ctx context.Context, id string) (station.ServersNow, bool) {
@@ -306,8 +315,8 @@ func (c serversCmd) preview(ctx context.Context, id string) int {
 	if len(n.Result.Steps) == 0 {
 		c.say("  there is none, here or in the group")
 	}
-	if slices.ContainsFunc(n.Result.Steps, func(d mcp.Done) bool { return d.What == mcp.Capture && d.Live != nil && d.Live.Open }) {
-		c.say("A key that goes to the group goes sealed, and each of its machines can open it, for a profile somebody says yes to there. One that is taken away from the group keeps those it has.")
+	if slices.ContainsFunc(n.Result.Steps, sendsKey) {
+		c.say("A key that goes out of the file is kept apart on this machine, and goes sealed to the group: each of its machines can open it, for a profile somebody says yes to there. A machine that is taken away from the group keeps those it has.")
 	}
 	switch {
 	case !n.Looped:

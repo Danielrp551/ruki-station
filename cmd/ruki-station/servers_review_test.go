@@ -128,3 +128,34 @@ func TestKeepingTwoKeysApart(t *testing.T) {
 		t.Errorf("asked again: %s", out)
 	}
 }
+
+// Who can have a key is said before the yes that sends it, also where the group
+// has the server already, as an adopted list has, and not its key; and it is not
+// said of a key that goes nowhere.
+func TestAPreviewSaysWhereAKeyGoes(t *testing.T) {
+	p := newServed(t)
+	const sealed = "goes sealed to the group: each of its machines can open it"
+	web := func(path, key string) string {
+		return `{"web":{"type":"http","url":"https://h.example/` + path + `","headers":{"x-api-key":"` + key + `"}}}`
+	}
+	list := filepath.Join(p.ruki, "config", "root", "profiles", "test", "mcp.json")
+	writeFile(t, list, web("mcp", "${RUKI_MCP_WEB_X_API_KEY}"))
+	p.servers(web("mcp", serverKey))
+	has(t, "an adopted list", p.mcp(0, "--preview", "test"), "  web: is alike, and its key goes out of the file\n", sealed)
+	p.mcp(0, "--apply", "test")
+	out := p.mcp(0, "--preview", "test")
+	has(t, "once done", out, "  web: is alike\n")
+	if strings.Contains(out, sealed) {
+		t.Errorf("a key that went is said to go: %s", out)
+	}
+
+	writeFile(t, list, strings.Replace(readAll(t, list), "/mcp", "/there", 1))
+	p.servers(web("here", serverKey))
+	code := aCode.FindStringSubmatch(p.mcp(0))[1]
+	p.mcp(0, "--take", code+"=here")
+	out = p.mcp(0, "--preview", "test")
+	has(t, "this machine's own", out, "  web: is this machine's own, and its key goes out of the file\n")
+	if strings.Contains(out, sealed) {
+		t.Errorf("a key that goes nowhere is said to go: %s", out)
+	}
+}
