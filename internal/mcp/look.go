@@ -83,9 +83,9 @@ func (k keys) add(id string, key mcpkey.Key) {
 	k.byKey[key] = append(k.byKey[key], id)
 }
 
-// finder finds the id that a key is kept under: of several, one that is named.
-func (k keys) finder(named map[string]bool) func(mcpkey.Key) (string, bool) {
-	return func(key mcpkey.Key) (string, bool) {
+// ring finds the id that a key is kept under: of several, one that is named.
+func (k keys) ring(named map[string]bool) Ring {
+	return Ring{ID: func(key mcpkey.Key) (string, bool) {
 		ids := k.byKey[key]
 		if len(ids) == 0 {
 			return "", false
@@ -94,7 +94,10 @@ func (k keys) finder(named map[string]bool) func(mcpkey.Key) (string, bool) {
 			return ids[i], true
 		}
 		return ids[0], true
-	}
+	}, Field: func(id string) (string, bool) {
+		key, ok := k.byID[id]
+		return key.Field, ok
+	}}
 }
 
 // of tells whether a key that f names is not here, and whether one is kept for
@@ -170,7 +173,7 @@ func (t Turn) look(ctx context.Context, st state) (*view, error) {
 			return nil, err
 		}
 		if st.Here[name] {
-			own = append(own, Step{Look: l, What: Wait, Why: HereOnly})
+			own = append(own, l.own())
 			continue
 		}
 		looks = append(looks, l)
@@ -183,12 +186,31 @@ func (t Turn) look(ctx context.Context, st state) (*view, error) {
 	return v, nil
 }
 
+// own is what is done of a server that is this machine's own: nothing of it goes
+// or comes, and its key is kept apart all the same, and named in no list.
+func (l Look) own() Step {
+	s := Step{Look: l, What: Wait, Why: HereOnly}
+	switch {
+	case l.Live == nil && l.halfway != nil:
+		s.What, s.Declared = Write, l.halfway // a write of it that was cut
+	case l.Live == nil:
+	case l.LiveElsewhere:
+		s.Why = AnotherPlace
+	case l.LiveAway:
+		s.Why = NoKeyYet
+	case l.Live.Open || l.Live.Foreign:
+		s.What = Rewrite
+	}
+	s.Own = true
+	return s
+}
+
 // holds makes a step that cannot be done now wait.
 func (t Turn) holds(s *Step, st state) {
 	switch {
 	case s.What == Write && st.Refused[s.Name] == digest(s.Declared.Shape):
 		s.What, s.Why = Wait, Refused
-	case s.What == Write && t.Finds != nil && !t.finds(*s.Declared):
+	case s.What == Write && (t.Finds != nil && !t.finds(*s.Declared) || st.Lacks[s.Name] == digest(s.Declared.Shape) && t.asks):
 		s.What, s.Why = Wait, NoProgram
 	case s.What == Rewrite && len(st.lately(s.Name, t.now())) >= rewriteMost:
 		s.What, s.Why = Wait, TooOften
@@ -223,7 +245,7 @@ func (t Turn) one(name string, st state, v *view) (Look, error) {
 	if here {
 		named := idsIn(v.units[name])
 		maps.Copy(named, idsIn(st.Base[name].Declared))
-		f, err := Live(name, entry, t.Machine, v.keys.finder(named))
+		f, err := Live(name, entry, t.Machine, v.keys.ring(named))
 		if why, ok := errors.AsType[Left](err); ok {
 			l.LiveLeft = why.Why
 		} else if err != nil {
@@ -234,7 +256,14 @@ func (t Turn) one(name string, st state, v *view) (Look, error) {
 	}
 	// With a write that was cut in the middle the file has none of it, which
 	// nobody meant: it is written, if the group has it still.
-	if halfway := st.resume(name, here, l.Live); halfway && v.units[name] == "" && !l.Conflict {
+	halfway := st.resume(name, here, l.Live)
+	if halfway && st.Here[name] {
+		f, err := Declared(name, st.Began[name].Shape, t.Machine)
+		if err != nil {
+			return l, err
+		}
+		l.halfway = &f
+	} else if halfway && v.units[name] == "" && !l.Conflict {
 		st.forget(name)
 	} else if b, ok := st.Base[name]; ok && !halfway {
 		l.Base = &b

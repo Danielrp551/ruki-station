@@ -42,6 +42,9 @@ type state struct {
 	Rewritten map[string][]int64 `json:"rewritten,omitempty"`
 	// Refused are the digests of what Claude Code did not take.
 	Refused map[string]string `json:"refused,omitempty"`
+	// Lacks are the digests of the servers whose program a turn did not find: what
+	// looks with another PATH, as a session's, says what the cycle will do.
+	Lacks map[string]string `json:"lacks,omitempty"`
 	// News are what turns did that the owner is told once, newest last.
 	News []News `json:"news,omitempty"`
 }
@@ -122,6 +125,9 @@ func (t Turn) load() (state, error) {
 	}
 	if s.Refused == nil {
 		s.Refused = map[string]string{}
+	}
+	if s.Lacks == nil {
+		s.Lacks = map[string]string{}
 	}
 	return s, nil
 }

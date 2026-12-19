@@ -154,8 +154,8 @@ type adopter struct {
 }
 
 // PlainServer gives what the entry of an MCP server stands for, as it is
-// declared, when this program wrote it in a form of its own; false for any
-// other.
+// declared, when this program wrote it in a form of its own, nil when that was
+// changed so that it cannot be told; false for any other.
 type PlainServer func(name string, entry json.RawMessage) (json.RawMessage, bool)
 
 // Adopt proposes declarations from the profiles under home. It reads, and
@@ -279,6 +279,10 @@ func (a *adopter) profile(p claudestate.Profile) (ProfileDecl, error) {
 			for _, name := range slices.Sorted(maps.Keys(servers)) {
 				if a.plain != nil {
 					if declared, ok := a.plain(name, servers[name]); ok {
+						if declared == nil {
+							warn("the entry of the MCP server %s was changed by hand where ruki-mcp gives its key: it is not proposed", name)
+							continue
+						}
 						pd.MCP[name] = declared
 						continue
 					}

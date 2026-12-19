@@ -297,6 +297,8 @@ func (s Station) moveAside(mark leaving) (string, error) {
 // begins no other once this command asked for the group.
 func (s Station) letRunsEnd() {
 	locks, _ := filepath.Glob(filepath.Join(s.appliedPath(), "*", "lock"))
+	servers, _ := filepath.Glob(filepath.Join(s.appliedPath(), "*", "servers.lock"))
+	locks = append(locks, servers...)
 	until := time.Now().Add(applyPatience + doctorTimeout)
 	for _, lock := range locks {
 		l, err := lockfile.Acquire(lock)

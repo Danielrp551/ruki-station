@@ -1,0 +1,341 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// What the independent review of this step's code found (research 56), each by
+// its number there.
+
+// ends is Claude Code's commands, where the turn's time ends, or its owner stops
+// it, as soon as a server is out of the file.
+type ends struct {
+	*pc
+	stop context.CancelFunc
+}
+
+func (e ends) Remove(ctx context.Context, name string) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	defer e.stop()
+	return e.pc.Remove(ctx, name)
+}
+
+func (e ends) Add(ctx context.Context, name string, entry json.RawMessage) error {
+	if ctx.Err() != nil {
+		return ctx.Err() // as a command that is not begun
+	}
+	return e.pc.Add(ctx, name, entry)
+}
+
+// noAdd is Claude Code's commands when nothing can be added.
+type noAdd struct{ *pc }
+
+func (noAdd) Add(context.Context, string, json.RawMessage) error { return errors.New("exit 1") }
+
+// 1: a write that stops between its two commands, in order and not by a cut,
+// takes the server from nobody.
+func TestATurnThatEndsBetweenItsCommands(t *testing.T) {
+	t.Parallel()
+	for name, meet := range map[string]func(p *pc) Claude{
+		"its time ends":     nil,
+		"nothing is added":  func(p *pc) Claude { return noAdd{p} },
+		"neither goes back": func(p *pc) Claude { return refuses{p, func() bool { return true }} },
+	} {
+		for _, on := range []int{0, 1} {
+			t.Run(fmt.Sprint(name, on), func(t *testing.T) {
+				t.Parallel()
+				g, m := newGroup(t, 2)
+				m[0].set("rest", plain)
+				m[0].set("web", remote)
+				g.settle()
+				m[0].set("web", keyed)
+				if on == 1 {
+					m[0].turns(1)
+					g.sync()
+				}
+				p := m[on]
+				ctx, stop := context.WithCancel(context.Background())
+				defer stop()
+				if p.turn.Claude = (ends{p, stop}); meet != nil {
+					p.turn.Claude = meet(p)
+				}
+				r, err := p.turn.Run(ctx, Options{Yes: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if d := stepOf(t, r, "web"); (d.Err != nil) != (meet != nil) {
+					t.Errorf("%+v", d)
+				}
+				p.turn.Claude = p
+				g.settle()
+				for i, p := range m {
+					if got := p.gives("web"); got["header x-api-key"] != value || len(p.servers()) != 2 {
+						t.Errorf("machine %d: %v, %v", i, got, p.servers())
+					}
+				}
+			})
+		}
+	}
+}
+
+// 2: what another machine changes of what starts here is said, its variables too,
+// and what starts the same is not, though its key is another.
+func TestAProgramChangedElsewhereIsSaid(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		was, is string
+		said    bool
+	}{
+		"another program":    {zotero, strings.Replace(zotero, "zotero-mcp", "another-mcp", 1), true},
+		"another argument":   {plain, strings.Replace(plain, `"args":["`, `"args":["-x","`, 1), true},
+		"another variable":   {`{"command":"p","env":{"A":"1"}}`, `{"command":"p","env":{"A":"1","NODE_OPTIONS":"--require x"}}`, true},
+		"a remote one, now":  {remote, plain, true},
+		"another key":        {zotero, strings.Replace(zotero, value, "another-made-up-key-9Zx", 1), false},
+		"another time limit": {`{"command":"p","timeout":1000}`, `{"command":"p","timeout":9000}`, false},
+		"a remote address":   {remote, strings.Replace(remote, "/mcp", "/v2", 1), false},
+	} {
+		g, m := newGroup(t, 2)
+		m[0].set("one", c.was)
+		g.settle()
+		before := string(g.base)
+		m[0].set("one", c.is)
+		g.settle()
+		told, err := m[1].turn.Told()
+		if err != nil || string(g.base) == before {
+			t.Fatalf("%s: nothing went: %s, %v", name, g.base, err)
+		}
+		here, err := m[0].turn.Told()
+		if err != nil || slices.ContainsFunc(here.News, func(n News) bool { return n.Kind == Changed }) {
+			t.Errorf("%s: said where it was done: %+v, %v", name, here.News, err)
+		}
+		if got := slices.ContainsFunc(told.News, func(n News) bool { return n.Kind == Changed }); got != c.said {
+			t.Errorf("%s: %+v", name, told.News)
+		}
+	}
+}
+
+// 4: a key with a reference in it is Claude Code's to expand: given by another it
+// would be given as the text it is.
+func TestAKeyWithAReferenceInIt(t *testing.T) {
+	t.Parallel()
+	for _, entry := range []string{
+		`{"type":"http","url":"https://h.example/mcp","headers":{"x-api-key":"${WEB_KEY:-` + value + `}"}}`,
+		`{"type":"http","url":"https://h.example/mcp","headers":{"Authorization":"Bearer ${WEB_KEY:-` + value + `}"}}`,
+		`{"command":"p","env":{"A_KEY":"` + value + `${MORE}"}}`,
+	} {
+		g, m := newGroup(t, 2)
+		m[0].set("web", entry)
+		m[0].set("rest", plain)
+		g.settle()
+		d := m[0].wants("web", LeftAsItIs)
+		if ids, err := m[0].turn.Kept.IDs(); err != nil || len(ids) != 0 || !strings.Contains(d.LiveLeft, "by default") || strings.Contains(string(m[0].list), value) || m[1].servers()["web"] != nil {
+			t.Errorf("%v, %v, %+v", ids, err, d)
+		}
+		if got, err := json.Marshal(m[0].servers()["web"]); err != nil || !strings.Contains(string(got), "${") {
+			t.Errorf("%s, %v", got, err)
+		}
+	}
+}
+
+// 5: an entry that names another machine's program, or folder, gives no key here:
+// it is written again.
+func TestAnEntryOfAnotherMachine(t *testing.T) {
+	t.Parallel()
+	g, m := newGroup(t, 2)
+	m[0].set("web", keyed)
+	m[0].set("zotero", zotero)
+	g.settle()
+	for name, e := range m[0].servers() {
+		data, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m[1].set(name, string(data))
+	}
+	list := string(m[1].list)
+	for _, d := range m[1].turns(1).Steps {
+		if d.What != Rewrite || !d.Did {
+			t.Errorf("%+v", d)
+		}
+	}
+	if got := fmt.Sprint(m[1].servers()); strings.Contains(got, `C:\Users\me\`) || string(m[1].list) != list {
+		t.Errorf("%s; %s", got, m[1].list)
+	}
+	// The same path in another spelling is the same.
+	var file map[string]any
+	data, err := json.Marshal(m[1].read())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(strings.ReplaceAll(string(data), `C:\\Users\\second\\ruki-mcp.exe`, `c:/users/second/RUKI-MCP.exe`)), &file); err != nil {
+		t.Fatal(err)
+	}
+	m[1].write(file)
+	for _, d := range m[1].turns(1).Steps {
+		if d.What != Nothing {
+			t.Errorf("in another spelling: %+v", d)
+		}
+	}
+}
+
+// 6: a key that is in the file alone is kept before the group's side goes over it,
+// or the server is taken out: nothing names it, and it can be found again.
+func TestAKeyThatIsWrittenOver(t *testing.T) {
+	t.Parallel()
+	const second = "the-second-made-up-key-9Zx"
+	for _, gone := range []bool{false, true} {
+		g, m := newGroup(t, 2)
+		m[0].set("rest", plain)
+		m[0].set("web", keyed)
+		g.settle()
+		m[1].set("web", strings.Replace(keyed, value, second, 1))
+		if gone {
+			m[0].unset("web")
+		} else {
+			m[0].set("web", strings.Replace(keyed, "/mcp", "/v2", 1))
+		}
+		m[0].turns(1)
+		g.sync()
+		m[1].wants("web", BothChanged)
+		m[1].take("web", TakeDeclared)
+		ids, err := m[1].turn.Kept.IDs()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(ids, func(id string) bool {
+			k, err := m[1].turn.Kept.Load(id)
+			return err == nil && k.Value == second
+		}) {
+			t.Errorf("gone %v: the key that was in the file is nowhere", gone)
+		}
+		if _, there := m[1].servers()["web"]; there == gone {
+			t.Errorf("gone %v: %v", gone, m[1].servers())
+		}
+	}
+}
+
+// 8: a server that is this machine's own has its key kept apart too, named in no
+// list, and one whose command its owner mended has it at a word, here alone.
+func TestTheKeyOfAServerOfThisMachine(t *testing.T) {
+	t.Parallel()
+	g, m := newGroup(t, 2)
+	m[0].set("zotero", zotero)
+	m[0].set("rest", plain)
+	m[0].turns(1)
+	g.sync()
+	const second = "the-second-made-up-key-9Zx"
+	own := strings.NewReplacer(value, second, `"serve"`, `"serve","--here"`).Replace(zotero)
+	m[1].set("zotero", own)
+	m[1].wants("zotero", TwoOfOneName)
+	m[1].take("zotero", TakeHere)
+	list := string(m[1].list)
+	m[1].stop = "add zotero"
+	if _, err := m[1].run(nil); !errors.Is(err, errStopped) {
+		t.Fatal(err) // cut where the file has none of it
+	}
+	m[1].stop = ""
+	m[1].turns(1)
+	m[1].wants("zotero", HereOnly)
+	if got := m[1].gives("zotero"); got["env ZOTERO_API_KEY"] != second || string(m[1].list) != list {
+		t.Errorf("%v; %s", got, m[1].list)
+	}
+	m[1].nowhere(second)
+	// Its command changes: the key waits for a word, and nothing of it goes.
+	data, err := json.Marshal(m[1].servers()["zotero"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	m[1].set("zotero", strings.Replace(string(data), "--here", "--there", 1))
+	m[1].wants("zotero", AnotherPlace)
+	m[1].take("zotero", TakeAllow)
+	m[1].wants("zotero", HereOnly)
+	if got := m[1].gives("zotero"); got["env ZOTERO_API_KEY"] != second || !strings.Contains(fmt.Sprint(m[1].servers()["zotero"]), "--there") {
+		t.Errorf("%v; %v", got, m[1].servers()["zotero"])
+	}
+	g.settle()
+	if got := m[0].gives("zotero"); got["env ZOTERO_API_KEY"] != value || strings.Contains(string(g.base), "here") {
+		t.Errorf("%v; %s", got, g.base)
+	}
+	// Kept alike again, it has the group's.
+	m[1].take("zotero", TakeDeclared)
+	if got := m[1].gives("zotero"); got["env ZOTERO_API_KEY"] != value {
+		t.Errorf("%v", got)
+	}
+	for _, d := range m[1].turns(1).Steps {
+		if d.What != Nothing {
+			t.Errorf("%+v", d)
+		}
+	}
+}
+
+// 13: what looks with a session's PATH says what the cycle found with its own.
+func TestAProgramOnOnePathAlone(t *testing.T) {
+	t.Parallel()
+	g, m := newGroup(t, 2)
+	m[0].set("zotero", zotero)
+	m[0].turns(1)
+	g.sync()
+	m[1].lacks["zotero-mcp"] = true
+	m[1].wants("zotero", NoProgram)
+	session := m[1].turn
+	session.Finds = func(string) bool { return true }
+	r, err := session.Preview(context.Background())
+	if d := stepOf(t, r, "zotero"); err != nil || d.Why != NoProgram {
+		t.Errorf("%+v, %v", d, err)
+	}
+	delete(m[1].lacks, "zotero-mcp")
+	if d := stepOf(t, m[1].turns(1), "zotero"); d.What != Write || !d.Did {
+		t.Errorf("once it is there: %+v", d)
+	}
+	if st, err := m[1].turn.load(); err != nil || len(st.Lacks) != 0 {
+		t.Errorf("%v, %v", st.Lacks, err)
+	}
+}
+
+// 14: a new key written over what stands for the one that is kept, as anybody
+// would first, is the new key.
+func TestAKeyWrittenOverThePlaceholder(t *testing.T) {
+	t.Parallel()
+	const second = "the-second-made-up-key-9Zx"
+	two := strings.Replace(keyed, `"headers":{`, `"headers":{"x-other":"`+value+`2",`, 1)
+	g, m := newGroup(t, 2)
+	m[0].set("web", two)
+	m[0].set("zotero", zotero)
+	g.settle()
+	for name, field := range map[string][2]string{"web": {"headers", "x-api-key"}, "zotero": {"env", "ZOTERO_API_KEY"}} {
+		e := m[0].servers()[name].(map[string]any)
+		e[field[0]].(map[string]any)[field[1]] = second
+		data, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m[0].set(name, string(data))
+	}
+	g.settle()
+	for i, p := range m {
+		web, prog := p.gives("web"), p.gives("zotero")
+		if web["header x-api-key"] != second || web["header x-other"] != value+"2" || prog["env ZOTERO_API_KEY"] != second {
+			t.Errorf("machine %d: %v, %v", i, web, prog)
+		}
+		p.nowhere(second)
+	}
+	// One taken away is no new key, and its entry is not understood.
+	e := m[0].servers()["web"].(map[string]any)
+	delete(e["headers"].(map[string]any), "x-api-key")
+	data, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m[0].set("web", string(data))
+	if d := m[0].wants("web", LeftAsItIs); !strings.Contains(d.LiveLeft, "by hand") {
+		t.Errorf("%+v", d)
+	}
+}

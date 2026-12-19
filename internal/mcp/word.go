@@ -31,8 +31,15 @@ const (
 	// that starts a program.
 	Came   Kind = "came"
 	Starts Kind = "starts"
-	// Went is one taken out here as it was on another machine.
+	// Changed is one that another machine changed, and that starts another
+	// program here for it.
+	Changed Kind = "changed"
+	// Went is one taken out here as it was on another machine, Sent one that
+	// goes from here to the others, and Gone one taken out of them as it was
+	// here.
 	Went Kind = "went"
+	Sent Kind = "sent"
+	Gone Kind = "gone"
 	// Sealed is one whose key left the file for this program's keeping.
 	Sealed Kind = "sealed"
 	// SignIn is one that its owner may have to sign in to again.
@@ -54,23 +61,49 @@ func (s *state) tells(d Done, now time.Time) {
 	if !d.Did {
 		return
 	}
-	switch {
-	case d.SignIn:
+	if d.SignIn {
 		add(SignIn)
+	}
+	switch {
+	case d.Own:
 	case d.What == Remove:
 		add(Went)
-	case d.What == Write && d.Live == nil && d.Declared.starts():
+	case d.What == CaptureGone:
+		add(Gone)
+	case d.What == Capture && d.Base == nil:
+		add(Sent)
+	case d.What != Write:
+	case d.Live == nil && d.Declared.starts() != "":
 		add(Starts)
-	case d.What == Write && d.Live == nil:
+	case d.Live == nil:
 		add(Came)
+	case d.Declared.starts() != "" && d.Declared.starts() != d.Live.starts():
+		add(Changed)
 	}
 }
 
-// starts tells whether f runs a command on this machine: a program, or a remote
-// server's own for its headers.
-func (f Form) starts() bool {
+// starts is what f runs on this machine, "" for nothing: a program with its
+// arguments and its variables, which may have it run another, or a remote
+// server's own command for its headers. A key is the same whichever it is.
+func (f Form) starts() string {
 	s, err := object(json.RawMessage(f.Shape))
-	return err != nil || s["command"] != nil || s["headersHelper"] != nil
+	if err != nil {
+		return f.Shape
+	}
+	if s["command"] == nil && s["headersHelper"] == nil {
+		return ""
+	}
+	env, _ := s["env"].(map[string]any)
+	for name, v := range env {
+		if _, plain := v.(string); !plain {
+			env[name] = true
+		}
+	}
+	data, err := encode([]any{s["command"], s["args"], s["headersHelper"], env})
+	if err != nil {
+		return f.Shape
+	}
+	return string(data)
 }
 
 // Told is what is remembered of a profile that its owner may be told.
@@ -112,7 +145,7 @@ func (t Turn) Remembers(id string) (bool, error) {
 	}
 	for _, e := range file.entries {
 		if s, err := object(e); err == nil {
-			if ids, _, err := unwrap(s); err != nil || slices.Contains(slices.Collect(maps.Values(ids)), id) {
+			if w, err := unwrap(s, nil); err != nil || slices.Contains(slices.Collect(maps.Values(w.ids)), id) {
 				return true, nil //nolint:nilerr // what does not read may name it
 			}
 		}
@@ -223,7 +256,7 @@ func (t Turn) shapeNow(name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	f, err := Live(name, file.entries[name], t.Machine, func(mcpkey.Key) (string, bool) { return "", false })
+	f, err := Live(name, file.entries[name], t.Machine, Ring{})
 	return f.Shape, err
 }
 
@@ -259,14 +292,14 @@ func (t Turn) plain(entry json.RawMessage, here bool, m mark) (json.RawMessage, 
 	if err != nil {
 		return nil, nil //nolint:nilerr // none of this program's
 	}
-	ids, wrapped, err := unwrap(s)
+	w, err := unwrap(s, nil)
 	if err != nil {
 		return nil, err
 	}
-	if !wrapped && here {
+	if !w.is && here {
 		return nil, nil
 	}
-	for field, id := range ids {
+	for field, id := range w.ids {
 		k, err := t.Kept.Load(id)
 		if err != nil {
 			return nil, err

@@ -252,12 +252,12 @@ func (p *pc) gives(name string) map[string]string {
 	if err != nil {
 		return nil
 	}
-	ids, _, err := unwrap(s)
+	w, err := unwrap(s, nil)
 	if err != nil {
 		p.t.Fatalf("%s: %v", name, err)
 	}
 	out := map[string]string{}
-	for field, id := range ids {
+	for field, id := range w.ids {
 		k, err := p.turn.Kept.Load(id)
 		if err != nil {
 			p.t.Fatalf("%s names a key that is not here: %v", name, err)
@@ -594,7 +594,11 @@ func TestTheNews(t *testing.T) {
 	m[0].set("far", strings.Replace(remote, "/mcp\"", "/v2\"", 1))
 	m[0].unset("prog")
 	g.settle()
-	want := [][]string{{"sealed web", "sealed web"}, {"starts own", "starts prog", "came web", "came far", "sign in far", "went prog"}}
+	m[0].set("own", strings.Replace(`{"type":"http","url":"https://o.example/mcp","headersHelper":"op read x"}`, "op read x", "op read y", 1))
+	m[0].set("far", plain)
+	g.settle()
+	want := [][]string{{"sent own", "sent prog", "sealed web", "sent web", "sent far", "sealed web", "gone prog"},
+		{"starts own", "starts prog", "came web", "came far", "sign in far", "went prog", "changed far", "changed own"}}
 	for i, p := range m {
 		told, err := p.turn.Told()
 		if err != nil || told.Yes.IsZero() || len(told.Replaced) != 1 {

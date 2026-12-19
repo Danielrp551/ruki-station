@@ -143,7 +143,7 @@ func (w *world) shapes(i int) map[string]string {
 		if err != nil {
 			w.fail("%v", err)
 		}
-		f, err := Live(name, data, p.turn.Machine, k.finder(idsIn(string(p.list))))
+		f, err := Live(name, data, p.turn.Machine, k.ring(idsIn(string(p.list))))
 		if err != nil {
 			w.fail("machine %d, %s: %v: %s", i, name, err, data)
 		}

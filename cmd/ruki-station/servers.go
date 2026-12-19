@@ -22,7 +22,8 @@ import (
 const serversUsage = "usage: ruki-station config mcp [--json]\n" +
 	"       ruki-station config mcp --preview <profile> | --apply <profile>\n" +
 	"       ruki-station config mcp --check <server>\n" +
-	"       ruki-station config mcp --take <code>=live|declared|here | --allow <code> | --everywhere <code>\n" +
+	"       ruki-station config mcp --take <code>=live|declared|here | --allow <code>\n" +
+	"       ruki-station config mcp --everywhere <code> | --apart <code>\n" +
 	"       ruki-station config mcp --key <server> [--profile <profile>]\n" +
 	"       ruki-station config mcp --forget <key id> | --give-back <profile>\n"
 
@@ -42,6 +43,7 @@ func serversRun(args []string, stdout, stderr io.Writer) int {
 		"take":       "settle what waits: <code>=live, declared or here",
 		"allow":      "let the key of a server go to its new address or command",
 		"everywhere": "give a key changed in one profile to the others that had the same",
+		"apart":      "keep a key changed in one profile to it, as another account's",
 		"key":        "type a new key for a server, in your own terminal",
 		"forget":     "take away a kept key that nothing names",
 		"give-back":  "put a profile's servers back with their keys in them, in your own terminal",
@@ -97,6 +99,8 @@ func serversRun(args []string, stdout, stderr io.Writer) int {
 		return c.answer(ctx, arg, mcp.TakeAllow)
 	case "everywhere":
 		return c.everywhere(ctx, arg)
+	case "apart":
+		return c.apart(ctx, arg)
 	case "key":
 		return c.key(ctx, arg, *profile)
 	case "forget":
@@ -133,7 +137,7 @@ func (c serversCmd) all(ctx context.Context, asJSON bool) int {
 		c.profile(n)
 	}
 	for _, b := range behind {
-		c.say("The key of %s was changed in %s, and %s still %s the earlier one. At the owner's word, for all: config mcp --everywhere %s",
+		c.say("The key of %s was changed in %s, and %s still %s the earlier one. At the owner's word, for all: config mcp --everywhere %s; or, as two accounts, each its own: config mcp --apart %[5]s",
 			serverName(b.Server), strings.Join(b.Changed, ", "), strings.Join(b.Profiles, ", "), map[bool]string{true: "has", false: "have"}[len(b.Profiles) == 1], b.Code())
 	}
 	if unnamed, err := c.st.KeysUnnamed(); err == nil && len(unnamed) > 0 {
@@ -159,15 +163,32 @@ func (c serversCmd) profile(n station.ServersNow) {
 	}
 	c.say("%s: kept alike with the group's, %d:", n.ID, len(n.Result.Steps))
 	for _, d := range n.Result.Steps {
-		c.say("  %s: %s", serverName(d.Name), standing(n.ID, d))
+		c.say("  %s: %s", serverName(d.Name), standing(n, d))
+	}
+	if !n.Looped {
+		c.say("  %s", byHand(n.ID))
 	}
 	if len(n.Result.Shut) > 0 {
 		c.say("  %d kept keys do not open on this machine. Each server that has one needs its key again: config mcp --key <server>, in your own terminal", len(n.Result.Shut))
 	}
 }
 
+// byHand is said of a profile whose servers are alike only when it is asked.
+func byHand(id string) string {
+	return fmt.Sprintf("The scheduled cycle is not over this profile: its servers are brought alike by config mcp --apply %s alone, each time. At the owner's word, in every cycle, its settings too: config apply --enable %[1]s", id)
+}
+
+// when is when what is to be done of the servers of n is.
+func when(n station.ServersNow) string {
+	if n.Looped {
+		return "in the next cycle"
+	}
+	return "with config mcp --apply " + n.ID
+}
+
 // standing is how one server stands, and the command that its owner's word runs.
-func standing(id string, d mcp.Done) string {
+func standing(n station.ServersNow, d mcp.Done) string {
+	id, next := n.ID, when(n)
 	keys := ""
 	if f := d.Live; f != nil && len(f.Keys) > 0 {
 		keys = map[bool]string{true: ", its key in the file still", false: ", its key kept apart"}[f.Open]
@@ -176,15 +197,21 @@ func standing(id string, d mcp.Done) string {
 	case mcp.Nothing, mcp.Remember, mcp.Forget:
 		return "alike" + keys
 	case mcp.Rewrite:
-		return "alike" + keys + ": the next cycle takes it out"
+		if d.Live.Foreign && !d.Live.Open {
+			return "it names ruki-mcp as another machine has it, and has no key here: it is written again " + next
+		}
+		return string(map[bool]mcp.Why{true: mcp.HereOnly, false: "alike"}[d.Own]) + keys + ": it is taken out " + next
 	case mcp.Write:
-		return "the group's comes here in the next cycle"
+		if d.Own {
+			return string(mcp.HereOnly) + ", and is written again " + next
+		}
+		return "the group's comes here " + next
 	case mcp.Remove:
-		return "gone from the group, and from here in the next cycle"
+		return "gone from the group, and from here " + next
 	case mcp.Capture:
-		return "goes to the group in the next cycle" + keys
+		return "goes to the group " + next + keys
 	case mcp.CaptureGone:
-		return "gone from here, and from the group in the next cycle"
+		return "gone from here, and from the group " + next
 	case mcp.Wait:
 	}
 	why := string(d.Why)
@@ -196,7 +223,9 @@ func standing(id string, d mcp.Done) string {
 	case mcp.AnotherPlace:
 		return fmt.Sprintf("waits: %s. At the owner's word: config mcp --allow %s", why, code)
 	case mcp.HereOnly:
-		return fmt.Sprintf("%s. To keep it alike again: config mcp --take %s=live, or =declared", why, code)
+		return fmt.Sprintf("%s%s. To keep it alike again: config mcp --take %s=live, or =declared", why, keys, code)
+	case mcp.NoProgram:
+		return fmt.Sprintf("%s. Once it is, it comes %s; one that a terminal of the owner's finds, from there: config mcp --apply %s", why, next, id)
 	case mcp.InConflict:
 		return fmt.Sprintf("waits: %s. At the owner's word: config mcp --take %s=live, for what is here", why, code)
 	}
@@ -207,11 +236,14 @@ func standing(id string, d mcp.Done) string {
 }
 
 // wouldBe is what a turn would do of one server.
-func wouldBe(id string, d mcp.Done) string {
+func wouldBe(n station.ServersNow, d mcp.Done) string {
 	switch d.What {
 	case mcp.Nothing, mcp.Remember:
 		return "is alike"
 	case mcp.Rewrite:
+		if d.Live.Foreign && !d.Live.Open {
+			return "is written again, as it names ruki-mcp as another machine has it"
+		}
 		return "is alike, and its key goes out of the file"
 	case mcp.Write:
 		if d.Live == nil {
@@ -231,7 +263,7 @@ func wouldBe(id string, d mcp.Done) string {
 		return "is gone from both"
 	case mcp.Wait:
 	}
-	return standing(id, d)
+	return standing(n, d)
 }
 
 func (c serversCmd) now(ctx context.Context, id string) (station.ServersNow, bool) {
@@ -263,27 +295,38 @@ func (c serversCmd) preview(ctx context.Context, id string) int {
 	}
 	c.say("What keeping the MCP servers of %s alike would do now (nothing is changed):", id)
 	for _, d := range n.Result.Steps {
-		c.say("  %s %s", serverName(d.Name), wouldBe(id, d))
+		c.say("  %s %s", serverName(d.Name), wouldBe(n, d))
 	}
 	if len(n.Result.Steps) == 0 {
 		c.say("  there is none, here or in the group")
 	}
-	if n.Yes.IsZero() {
+	switch {
+	case !n.Looped:
+		c.say("At the owner's word: config mcp --apply %s", id)
+		c.say("%s", byHand(id))
+	case n.Yes.IsZero():
 		c.say("At the owner's word, from now on and in every cycle: config mcp --apply %s", id)
 	}
 	return 0
 }
 
 func (c serversCmd) apply(ctx context.Context, id string) int {
-	if _, ok := c.now(ctx, id); !ok {
+	n, ok := c.now(ctx, id)
+	if !ok {
 		return 1
 	}
 	r, err := c.st.RunServers(ctx, id, mcp.Options{Yes: true})
 	code := c.did(id, r, err)
-	if code == 0 {
-		c.say("The servers of %s are kept alike with the group's from now on. A session that is open has those it began with: a new one has them all.", id)
+	if code != 0 {
+		return code
 	}
-	return code
+	if n.Looped {
+		c.say("The servers of %s are kept alike with the group's from now on.", id)
+	} else {
+		c.say("%s", byHand(id))
+	}
+	c.say("A session that is open has the servers it began with: a new one has them all.")
+	return 0
 }
 
 // did says what a person's turn did.
@@ -320,7 +363,11 @@ func saidServers(s station.Servers) (done, notes []string) {
 		case d.What == mcp.CaptureGone:
 			done = append(done, fmt.Sprintf("gone from here, and so from the group: %s", name))
 		case d.What == mcp.Rewrite:
-			done = append(done, fmt.Sprintf("its key taken out of the file: %s", name))
+			line := "its key taken out of the file: "
+			if d.Sealed == 0 {
+				line = "written again, with its key given here: "
+			}
+			done = append(done, line+name)
 		case d.What == mcp.Write:
 			line := "written as the group has it: " + name
 			if d.SignIn {
@@ -363,8 +410,12 @@ func (c serversCmd) check(ctx context.Context, name string) int {
 			found = true
 			f := d.Live
 			if f == nil {
-				c.say("%s: it is not in the file: %s", n.ID, standing(n.ID, d))
+				c.say("%s: it is not in the file: %s", n.ID, standing(n, d))
 				continue
+			}
+			if f.Foreign {
+				c.say("%s: its entry names ruki-mcp as another machine has it, and gets no key here: it is written again %s", n.ID, when(n))
+				bad = true
 			}
 			for _, field := range slices.Sorted(maps.Keys(f.Keys)) {
 				how := ""
@@ -415,7 +466,19 @@ func (c serversCmd) everywhere(ctx context.Context, code string) int {
 	if err != nil {
 		return fail(c.stderr, err)
 	}
+	if len(b.Profiles) == 0 {
+		return fail(c.stderr, station.ErrNoCode)
+	}
 	c.say("%s has the later key in %s too: the next cycle writes it, here and on every machine.", serverName(b.Server), strings.Join(b.Profiles, ", "))
+	return 0
+}
+
+func (c serversCmd) apart(ctx context.Context, code string) int {
+	b, err := c.st.KeysApart(ctx, code)
+	if err != nil {
+		return fail(c.stderr, err)
+	}
+	c.say("%s keeps a key in %s and another in %s: it is not asked again of these two.", serverName(b.Server), strings.Join(b.Profiles, ", "), strings.Join(b.Changed, ", "))
 	return 0
 }
 
@@ -438,6 +501,7 @@ func (c serversCmd) key(ctx context.Context, name, profile string) int {
 		fmt.Fprintln(c.stderr, "ruki-station: a key is typed by its owner in a terminal of their own, and not here")
 		return 1
 	}
+	code := 0
 	for _, p := range places {
 		fmt.Fprintf(c.stdout, "The key of %s, in its %s, of %s (nothing is shown as it is typed; enter alone leaves it): ", serverName(p.Server), p.Field, strings.Join(p.Profiles, ", "))
 		v, err := readHiddenSecret()
@@ -449,12 +513,19 @@ func (c serversCmd) key(ctx context.Context, name, profile string) int {
 		if value == "" {
 			continue
 		}
-		if err := c.st.GiveKey(ctx, p, value); err != nil {
+		given, err := c.st.GiveKey(ctx, p, value)
+		if err != nil {
 			return fail(c.stderr, err)
 		}
-		c.say("Kept. The next cycle gives it to the server, here and on every machine.")
+		if left := slices.DeleteFunc(slices.Clone(p.Profiles), func(id string) bool { return slices.Contains(given, id) }); len(left) > 0 {
+			fmt.Fprintf(c.stderr, "ruki-station: %s of %s has another key since this began: it is left with it. Look at it again: config mcp\n", serverName(p.Server), strings.Join(left, ", "))
+			code = 1
+		}
+		if len(given) > 0 {
+			c.say("Kept. The next cycle gives it to the server, here and on every machine.")
+		}
 	}
-	return 0
+	return code
 }
 
 func (c serversCmd) forget(ctx context.Context, id string) int {
@@ -500,6 +571,7 @@ func (c serversCmd) json(now []station.ServersNow, behind []station.Behind) int 
 	type profile struct {
 		ID      string    `json:"id"`
 		Yes     time.Time `json:"since,omitzero"`
+		Looped  bool      `json:"inCycle"`
 		Problem string    `json:"problem,omitempty"`
 		Servers []server  `json:"servers"`
 	}
@@ -508,12 +580,12 @@ func (c serversCmd) json(now []station.ServersNow, behind []station.Behind) int 
 		Behind   []string  `json:"earlierKey"`
 	}{Profiles: []profile{}, Behind: []string{}}
 	for _, n := range now {
-		p := profile{ID: n.ID, Yes: n.Yes, Servers: []server{}}
+		p := profile{ID: n.ID, Yes: n.Yes, Looped: n.Looped, Servers: []server{}}
 		if n.Err != nil {
 			p.Problem = reasonSaid(n.Err.Error())
 		}
 		for _, d := range n.Result.Steps {
-			s := server{Name: d.Name, What: wouldBe(n.ID, d), Why: string(d.Why)}
+			s := server{Name: d.Name, What: wouldBe(n, d), Why: string(d.Why)}
 			if d.What == mcp.Wait {
 				s.Code = d.Code(n.ID)
 			}

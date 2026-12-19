@@ -191,9 +191,15 @@ func TestAServerAndItsKeyTravel(t *testing.T) {
 	if err := pc.Kept().Forget(ids[0]); err != nil {
 		t.Fatal(err)
 	}
-	writeAt(t, path, strings.Replace(string(before), `"sealed": "A`, `"sealed": "B`, 1))
-	if m, err := pc.SealKeys(ctx); err != nil || !slices.Equal(m.Shut, ids) || len(m.Came) != 0 {
-		t.Errorf("altered: %+v, %v", m, err)
+	for name, altered := range map[string]string{
+		"altered":         strings.Replace(string(before), `"sealed": "A`, `"sealed": "B`, 1),
+		"a later release": strings.Replace(string(before), `"format": 1`, `"format": 2`, 1),
+		"no file of ours": "{}",
+	} {
+		writeAt(t, path, altered)
+		if m, err := pc.SealKeys(ctx); err != nil || !slices.Equal(m.Shut, ids) || len(m.Came) != 0 || altered == string(before) {
+			t.Errorf("%s: %+v, %v", name, m, err)
+		}
 	}
 	if _, err := pc.Kept().Load(ids[0]); !errors.Is(err, mcpkey.ErrNotKept) {
 		t.Errorf("kept all the same: %v", err)
@@ -205,19 +211,38 @@ func TestAServerAndItsKeyTravel(t *testing.T) {
 func TestAdoptingServersOfItsOwnForm(t *testing.T) {
 	laptop, _ := serverMachines(t)
 	setServers(t, laptop, "work", `{"web":{"type":"http","url":"https://h.example/mcp","headers":{"x-api-key":"`+serverKey+`"}},"prog":{"command":"zotero-mcp","args":["serve"],"env":{"A_KEY":"`+serverKey+`"}}}`)
-	serve(t, laptop, "work")
-	want := readRoot(t, laptop, "profiles/work/mcp.json")
+	// Those that are as a person wrote them are adopted as ever.
 	d, err := laptop.Proposed()
 	if err != nil {
 		t.Fatal(err)
 	}
 	i := slices.IndexFunc(d.Profiles, func(p aiconfig.ProfileDecl) bool { return p.Name == ".claude-work" })
+	if len(d.Profiles[i].Secrets) != 2 || !strings.Contains(string(d.Profiles[i].MCP["web"]), "${RUKI_MCP_WEB_X_API_KEY}") {
+		t.Errorf("%v, %s", d.Profiles[i].Secrets, d.Profiles[i].MCP["web"])
+	}
+	serve(t, laptop, "work")
+	want := readRoot(t, laptop, "profiles/work/mcp.json")
+	if d, err = laptop.Proposed(); err != nil {
+		t.Fatal(err)
+	}
 	got, err := json.Marshal(d.Profiles[i].MCP)
 	if err != nil || len(d.Profiles[i].Secrets) != 0 {
 		t.Fatalf("%v, %v", d.Profiles[i].Secrets, err)
 	}
 	if strings.Contains(string(got), "ruki-mcp") || strings.Contains(string(got), "RUKI_MCP") || len(mcp.Named(got)) != 2 || !slices.Equal(mcp.Named(got), mcp.Named([]byte(want))) {
 		t.Errorf("%s\nand the group has %s", got, want)
+	}
+	// One more in the open, which no turn has seen yet, is declared as a key that
+	// there is: not its value, nor this machine's path.
+	web := serversOn(t, laptop, "work")["web"].(map[string]any)
+	web["headers"].(map[string]any)["x-more"] = serverKey
+	entry, err := json.Marshal(web)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := laptop.plainServer("web", entry); !ok || strings.Contains(string(got), serverKey) || strings.Contains(string(got), "ruki-mcp") ||
+		len(mcp.Named(got)) != 1 || mcp.KeyFields(string(got))["header x-more"] != mcp.Old {
+		t.Errorf("%v, %s", ok, got)
 	}
 	// And a look into the machine counts no key where there is none.
 	r, err := aiconfig.Inspect(laptop.UserHome, nil)

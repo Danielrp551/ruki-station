@@ -173,7 +173,8 @@ type KeysMoved struct {
 // MoveKeys opens and keeps the keys that the lists name and that came with the
 // group, and seals for the group those kept here that it does not have: the copy
 // here is the one that counts, so a root that is new, or one that lost some, has
-// them again. Both sides of a conflict name theirs. It deletes none.
+// them again. One of the two that is damaged is made again from the other. Both
+// sides of a conflict name theirs. It deletes none.
 func (s Station) MoveKeys(root string) (KeysMoved, error) {
 	var out KeysMoved
 	ids, err := namedKeys(root)
@@ -188,11 +189,10 @@ func (s Station) MoveKeys(root string) (KeysMoved, error) {
 		_, notThere := os.Stat(path)
 		k, err := kept.Load(id)
 		here := err == nil
-		if err != nil && !errors.Is(err, mcpkey.ErrNotKept) {
-			continue // it is here and does not open: the turn says so
-		}
-		if here == (notThere == nil) {
-			continue // both have it, or neither: it has still to come
+		// It is here and does not open: the turn says so, unless the group's does.
+		damaged := !here && !errors.Is(err, mcpkey.ErrNotKept)
+		if !here && notThere != nil {
+			continue // it has still to come
 		}
 		if !opened {
 			id, err := s.Config().identity(false)
@@ -204,22 +204,28 @@ func (s Station) MoveKeys(root string) (KeysMoved, error) {
 			}
 			opened = true
 		}
-		if here {
+		came, err := mcpkey.Key{}, errNotSealed
+		if notThere == nil {
+			came, err = openSealed(path, key, id)
+		}
+		switch {
+		case here && (err == nil || errors.Is(err, errLaterRelease)):
+		case here:
 			if err := putSealed(path, key, id, k); err != nil {
 				return out, err
 			}
 			out.Sealed = append(out.Sealed, id)
-			continue
-		}
-		came, err := openSealed(path, key, id)
-		if err != nil {
+		case err != nil:
 			out.Shut = append(out.Shut, id)
-			continue
+		default:
+			if err := kept.Mend(id, came); err != nil && damaged {
+				out.Shut = append(out.Shut, id) // as it was
+				continue
+			} else if err != nil {
+				return out, err
+			}
+			out.Came = append(out.Came, id)
 		}
-		if err := kept.Save(id, came); err != nil {
-			return out, err
-		}
-		out.Came = append(out.Came, id)
 	}
 	return out, nil
 }
@@ -256,11 +262,18 @@ func putSealed(path string, key seal.EpochKey, id string, k mcpkey.Key) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("station: %w", err)
 	}
-	if err := atomicfile.CreateNew(path, append(data, '\n')); err != nil && !errors.Is(err, fs.ErrExist) {
+	if err := atomicfile.Replace(path, append(data, '\n')); err != nil {
 		return fmt.Errorf("station: %w", err)
 	}
 	return nil
 }
+
+var (
+	errNotSealed = errors.New("station: the group has no copy of the key")
+	// errLaterRelease is of a sealed key that only a later release reads: it is
+	// not damaged, and this one leaves it.
+	errLaterRelease = errors.New("station: a later release sealed the key")
+)
 
 func openSealed(path string, key seal.EpochKey, id string) (mcpkey.Key, error) {
 	data, err := atomicfile.ReadFileLimit(path, maxDeclaration)
@@ -268,8 +281,11 @@ func openSealed(path string, key seal.EpochKey, id string) (mcpkey.Key, error) {
 		return mcpkey.Key{}, fmt.Errorf("station: %w", err)
 	}
 	var f sealedKey
-	if err := json.Unmarshal(data, &f); err != nil || f.Format != sealedFormat {
+	if err := json.Unmarshal(data, &f); err != nil || f.Format < sealedFormat {
 		return mcpkey.Key{}, fmt.Errorf("station: the sealed key %s does not read", id)
+	}
+	if f.Format > sealedFormat {
+		return mcpkey.Key{}, fmt.Errorf("%w %s", errLaterRelease, id)
 	}
 	sealed, err := base64.StdEncoding.DecodeString(f.Sealed)
 	if err != nil {
@@ -350,6 +366,9 @@ func (s Station) serversOf(ctx context.Context, id string, ready func() error) (
 		out.Err = err
 		return out, true
 	}
+	if told, err := t.Told(); err == nil && told.Yes.IsZero() {
+		return out, false // nobody said yes to it
+	}
 	// A look costs nothing, and at rest there is nothing to ask Claude Code.
 	before, err := t.Preview(ctx)
 	if errors.Is(err, apply.ErrBusy) {
@@ -365,7 +384,7 @@ func (s Station) serversOf(ctx context.Context, id string, ready func() error) (
 		}
 	}
 	out.Result, out.Err = t.Run(ctx, mcp.Options{})
-	if errors.Is(out.Err, mcp.ErrNever) || errors.Is(out.Err, mcp.ErrBusy) || errors.Is(out.Err, apply.ErrBusy) {
+	if errors.Is(out.Err, mcp.ErrBusy) || errors.Is(out.Err, apply.ErrBusy) {
 		return out, false
 	}
 	return out, true
@@ -393,17 +412,29 @@ func (s Station) Proposed() (aiconfig.Declarations, error) {
 }
 
 // plainServer gives the entry of a server as the group declares it, when it has
-// this program's own form; false for any other. What adopts a profile, or looks
-// into it, takes such an entry for what it stands for: a new group is never
-// given a path of this machine, nor loses which keys there are.
+// this program's own form, nil when it was changed so that it is not understood;
+// false for any other. What adopts a profile, or looks into it, takes such an
+// entry for what it stands for: a new group is never given a path of this
+// machine, nor loses which keys there are.
 func (s Station) plainServer(name string, entry json.RawMessage) (json.RawMessage, bool) {
 	m, err := s.serversMachine()
 	if err != nil {
 		return nil, false
 	}
-	f, err := mcp.Live(name, entry, m, func(mcpkey.Key) (string, bool) { return "", false })
-	if err != nil || !f.Wrapped || f.Open {
-		return nil, false
+	f, err := mcp.Live(name, entry, m, mcp.Ring{})
+	if err != nil || !f.Wrapped {
+		return nil, mcp.Ours(entry)
+	}
+	// One written in it beside those kept apart is declared as a key that there
+	// is, with no value: the first turn keeps it.
+	ids := map[string]string{}
+	for field, id := range f.Keys {
+		if id == mcp.Unkept {
+			ids[field] = mcp.Old
+		}
+	}
+	if f, err = f.With(ids); err != nil {
+		return nil, true
 	}
 	return json.RawMessage(f.Shape), true
 }
@@ -418,11 +449,15 @@ func (s Station) PlainCopies() (int, error) {
 	var values []string
 	for _, id := range ids {
 		if k, err := s.Kept().Load(id); err == nil {
-			v, err := json.Marshal(k.Value)
-			if err != nil {
+			// Claude Code writes &, < and > as they are, and Go's JSON does not.
+			var v strings.Builder
+			enc := json.NewEncoder(&v)
+			enc.SetEscapeHTML(false)
+			if err := enc.Encode(k.Value); err != nil {
 				return 0, fmt.Errorf("station: %w", err)
 			}
-			values = append(values, strings.Trim(string(v), `"`))
+			text := strings.TrimSpace(v.String())
+			values = append(values, text[1:len(text)-1])
 		}
 	}
 	found, err := claudestate.Profiles(s.UserHome)
@@ -433,7 +468,7 @@ func (s Station) PlainCopies() (int, error) {
 	for _, p := range found {
 		copies, _ := filepath.Glob(filepath.Join(p.ConfigDir, "backups", ".claude.json.*"))
 		for _, path := range copies {
-			if real, err := filepath.EvalSymlinks(path); err == nil {
+			if real, err := claudestate.RealPath(path); err == nil {
 				path = real
 			}
 			if seen[path] {

@@ -35,6 +35,9 @@ type Turn struct {
 	Finds func(program string) bool
 	// Now is the clock, nil for the system's.
 	Now func() time.Time
+	// asks tells that this only looks: what the last turn found of a program
+	// counts then.
+	asks bool
 	// at is told each step as it is about to be done: a test stops there.
 	at func(step string) error
 }
@@ -121,6 +124,7 @@ func (t Turn) Preview(ctx context.Context) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	t.asks = true
 	v, err := t.look(ctx, st)
 	if err != nil || v == nil {
 		return Result{NoList: err == nil}, err
@@ -129,9 +133,23 @@ func (t Turn) Preview(ctx context.Context) (Result, error) {
 }
 
 func (v *view) result() Result {
-	out := Result{Shut: v.keys.shut}
+	var out Result
+	named := map[string]bool{}
 	for _, s := range v.steps {
 		out.Steps = append(out.Steps, Done{Step: s})
+		for _, f := range []*Form{s.Live, s.Declared} {
+			if f != nil {
+				for _, id := range f.IDs() {
+					named[id] = true
+				}
+			}
+		}
+	}
+	// One that nothing names any more keeps no server from its key.
+	for _, id := range v.keys.shut {
+		if named[id] {
+			out.Shut = append(out.Shut, id)
+		}
 	}
 	return out
 }
@@ -189,6 +207,9 @@ func (t Turn) Run(ctx context.Context, o Options) (Result, error) {
 	}
 	for _, d := range out.Steps {
 		st.tells(d, t.now())
+		if delete(st.Lacks, d.Name); d.What == Wait && d.Why == NoProgram {
+			st.Lacks[d.Name] = digest(d.Declared.Shape)
+		}
 	}
 	// The file is taken as it is once nothing of it waits for that.
 	if v.file.there && !slices.ContainsFunc(out.Steps, func(d Done) bool { return d.What == Wait && d.Why == MadeAgain }) {
@@ -227,6 +248,12 @@ func (t Turn) answer(take map[string]Answer, st *state, v *view, steps []Done) e
 		}
 		var err error
 		switch {
+		case d.Own && d.Why == AnotherPlace && d.Live != nil && !d.LiveAway && take[code] == TakeAllow:
+			d.What, d.Why = Rewrite, ""
+			if *d.Live, err = t.moved(*d.Live, v); err != nil {
+				return err
+			}
+			continue
 		case a == TakeHere && (d.Live != nil || d.LiveLeft != ""):
 			st.Here[d.Name] = true
 			st.forget(d.Name)
@@ -255,6 +282,7 @@ func (t Turn) answer(take map[string]Answer, st *state, v *view, steps []Done) e
 			return err
 		}
 		delete(st.Here, d.Name)
+		d.Own = false
 		delete(st.Refused, d.Name)
 		delete(st.Rewritten, d.Name)
 	}
@@ -285,7 +313,7 @@ func (t Turn) moved(f Form, v *view) (Form, error) {
 
 // keep keeps k, under the id that it has if it is kept already.
 func (t Turn) keep(k mcpkey.Key, v *view) (string, error) {
-	if id, ok := v.keys.finder(nil)(k); ok {
+	if id, ok := v.keys.ring(nil).ID(k); ok {
 		return id, nil
 	}
 	id := mcpkey.NewID()
@@ -310,6 +338,15 @@ func (t Turn) publish(ctx context.Context, st *state, v *view, steps []Done) err
 	for i := range steps {
 		d := &steps[i]
 		f := d.Live
+		if (d.What == Write || d.What == Remove) && d.Live != nil && d.Live.Open {
+			// The file's goes, at its owner's word, and its key with it: it is
+			// kept first, as any. Nothing names it, which is said.
+			sealed := d.Sealed
+			if d.Err = t.seal(d.Live, v, d); d.Err != nil {
+				continue
+			}
+			d.Sealed = sealed
+		}
 		switch d.What {
 		case CaptureGone:
 			changes = append(changes, change{d, nil})
@@ -325,6 +362,9 @@ func (t Turn) publish(ctx context.Context, st *state, v *view, steps []Done) err
 		}
 		if d.Err = t.seal(f, v, d); d.Err != nil {
 			continue
+		}
+		if d.Own {
+			continue // it is in no list
 		}
 		unit := v.units[d.Name]
 		// Those that are alike stay as the group has them, but for an earlier
@@ -433,13 +473,13 @@ func (t Turn) file(ctx context.Context, st *state, v *view, d *Done) error {
 	case Forget:
 		st.forget(d.Name)
 	case Capture:
-		if d.Live.Open || d.LiveElsewhere {
+		if d.Live.Open || d.Live.Foreign || d.LiveElsewhere {
 			return t.write(ctx, st, v, d, *d.Live)
 		}
 	case Rewrite:
 		st.Rewritten[d.Name] = append(st.lately(d.Name, t.now()), t.now().Unix())
-		if want := *d.Declared; !want.Has(Unkept) {
-			return t.write(ctx, st, v, d, want)
+		if !d.Own && !d.Declared.Has(Unkept) {
+			return t.write(ctx, st, v, d, *d.Declared)
 		}
 		return t.write(ctx, st, v, d, *d.Live) // the group had the key with no id: it is the one that was here
 	case Write:
@@ -507,9 +547,15 @@ func (t Turn) write(ctx context.Context, st *state, v *view, d *Done, want Form)
 		if err := t.Claude.Remove(ctx, name); err != nil {
 			return err
 		}
+		// What is out of the file goes back in, though the turn's time ends, or
+		// its owner stops it: each command has a limit of its own.
+		ctx = context.WithoutCancel(ctx)
 	}
 	if err := t.step("add " + name); err != nil {
 		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err // nothing was taken out, and the mark has the next turn write it
 	}
 	failed := t.Claude.Add(ctx, name, entry)
 	if errors.Is(failed, ErrUnderWay) {
@@ -532,9 +578,13 @@ func (t Turn) write(ctx context.Context, st *state, v *view, d *Done, want Form)
 	if !there {
 		return t.refused(ctx, st, d, want, was, failed)
 	}
-	f, err := Live(name, back, t.Machine, v.keys.finder(idsIn(want.Shape)))
+	f, err := Live(name, back, t.Machine, v.keys.ring(idsIn(want.Shape)))
 	if err != nil {
 		return err
+	}
+	if d.Own {
+		st.forget(name) // nothing of it is held against the group's
+		return t.save(*st)
 	}
 	d.SignIn = had && len(want.Keys) == 0 && signedElsewhere(was, back)
 	st.agree(name, want.Shape, f.Shape)
@@ -545,7 +595,11 @@ func (t Turn) write(ctx context.Context, st *state, v *view, d *Done, want Form)
 // until it changes, and puts back was, which was taken out for it, if anything.
 func (t Turn) refused(ctx context.Context, st *state, d *Done, want Form, was json.RawMessage, why error) error {
 	if was != nil {
-		why = errors.Join(why, t.Claude.Add(ctx, d.Name, was))
+		if err := t.Claude.Add(ctx, d.Name, was); err != nil {
+			// The file has none of it, by this program's doing: the mark says so
+			// to the next turn, which writes it.
+			return errors.Join(fmt.Errorf("mcp: %s", Refused), why, err)
+		}
 	}
 	delete(st.Began, d.Name)
 	st.Refused[d.Name] = digest(want.Shape)

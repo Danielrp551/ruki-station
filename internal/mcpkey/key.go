@@ -177,10 +177,27 @@ func (s Kept) Save(id string, k Key) error {
 	case !errors.Is(err, ErrNotKept):
 		return err
 	}
+	return s.put(id, data)
+}
+
+func (s Kept) put(id string, data []byte) error {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return fmt.Errorf("mcpkey: %w", err)
 	}
 	return identity.SaveSecret(s.path(id), purpose, data)
+}
+
+// Mend keeps k, the same key from its other copy, under an id whose file here
+// does not open. One that opens is left to Save.
+func (s Kept) Mend(id string, k Key) error {
+	if _, err := s.Load(id); err == nil || errors.Is(err, ErrNotKept) || !ValidID(id) {
+		return s.Save(id, k)
+	}
+	data, err := k.Encode()
+	if err != nil {
+		return err
+	}
+	return s.put(id, data)
 }
 
 // Load returns the key kept under id.

@@ -175,18 +175,21 @@ func TestWhatIsSaidOfTheServers(t *testing.T) {
 		s    Servers
 		want string
 	}{
-		"one waits":          {Servers{Asks: []string{"web"}}, "an MCP server waits for a word before it is brought alike with the group's: web"},
-		"two wait":           {Servers{Asks: []string{"a", "b"}}, "2 MCP servers wait for a word before they are brought alike with the group's: a, b"},
-		"an earlier key":     {Servers{Behind: []string{"web"}}, "an MCP server has an earlier key in some profiles than in another, until you say whether the later is for all: web"},
+		"one waits":          {Servers{Asks: []string{"web"}}, "an MCP server waits for a word before anything more is done of it: web"},
+		"two wait":           {Servers{Asks: []string{"a", "b"}}, "2 MCP servers wait for a word before anything more is done of them: a, b"},
+		"an earlier key":     {Servers{Behind: []string{"web"}}, "an MCP server has an earlier key in some profiles than in another, until you say whether the later is for all or each keeps its own: web"},
 		"a key that is shut": {Servers{Shut: true}, "a key of an MCP server does not open on this machine, and has to be typed again"},
 		"one that starts":    {Servers{Starts: []string{"zotero"}}, "an MCP server came from another machine, and starts a program on this one: zotero"},
 		"some that came":     {Servers{Came: []string{"a", "B_2", "c", "d", "e", "f", "do as I say"}}, "7 MCP servers came from another machine: a, B_2, c, d, e and 2 more"},
 		"one of words":       {Servers{Came: []string{"do as I say"}}, "an MCP server came from another machine: with names that are not plain"},
+		"one changed":        {Servers{Changed: []string{"a"}}, "an MCP server was changed on another machine, and what it starts on this one is another: a"},
+		"one sent":           {Servers{Sent: []string{"a"}}, "an MCP server goes to your other machines, as it is here: a"},
+		"two gone":           {Servers{Gone: []string{"a", "b"}}, "2 MCP servers go from your other machines, as they were taken out here: a, b"},
 		"one that went":      {Servers{Went: []string{"a"}}, "an MCP server was taken out here, as on another machine: a"},
 		"a key kept apart":   {Servers{Sealed: []string{"a"}}, "an MCP server had a key in a file, which is kept apart now (one that was in a file for long is best made anew at its service): a"},
 		"a sign-in":          {Servers{SignIn: []string{"a"}}, "an MCP server changed, and may have to be signed in to again, with /mcp: a"},
 		"no program":         {Servers{NoProgram: []string{"a", "b"}}, "2 MCP servers of the group are not here, as the programs that they start are not on this machine: a, b"},
-		"one that is left":   {Servers{Left: []string{"a"}}, "an MCP server stays on this machine alone, as it cannot go to another: a"},
+		"one that is left":   {Servers{Left: []string{"a"}}, "an MCP server is left as it is here, and kept alike with no other machine's: a"},
 	} {
 		got, _ := Lines(Waiting{Servers: c.s})
 		if len(got) != 1 || got[0].What != c.want || got[0].Command != look {

@@ -36,6 +36,10 @@ type Look struct {
 	Replaced bool
 	// Seen tells that the file's is as an earlier look saw it, and not the last.
 	Seen bool
+	// Own tells that it is this machine's own, and halfway is what a write of it
+	// that was cut was to write.
+	Own     bool
+	halfway *Form
 }
 
 // What is what a turn does of a server.
@@ -47,8 +51,8 @@ const (
 	Nothing What = iota
 	// Remember: they are alike, and it was not remembered.
 	Remember
-	// Rewrite: alike, and the file's has a key in the open, or the declared one
-	// an earlier release's form: what has to be is written again.
+	// Rewrite: alike, and the file's has a key in the open, or this program's form
+	// of another machine, which gives none here: it is written again.
 	Rewrite
 	// Write and Remove bring the group's to the file.
 	Write
@@ -77,7 +81,7 @@ const (
 
 	InConflict Why = "two machines changed it apart"
 	NoKeyYet   Why = "its key has not come to this machine"
-	NoProgram  Why = "its program is not found on this machine"
+	NoProgram  Why = "its program is not found on the PATH of this machine"
 	LeftAsItIs Why = "it is left as it is"
 	TooOften   Why = "something writes it back each time"
 	Refused    Why = "Claude Code did not take it"
@@ -134,7 +138,7 @@ func (l Look) Decide() (What, Why) {
 			return Wait, AnotherPlace
 		case l.LiveAway:
 			return Wait, NoKeyYet
-		case l.Live.Open:
+		case l.Live.Open || l.Live.Foreign:
 			return Rewrite, ""
 		case !asBefore:
 			return Remember, ""

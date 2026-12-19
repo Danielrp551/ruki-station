@@ -16,6 +16,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/Danielrp551/ruki-station/internal/aiconfig"
 	"github.com/Danielrp551/ruki-station/internal/decl"
@@ -34,8 +35,9 @@ type Form struct {
 	// Place is where its keys go, "" for a server with none.
 	Place mcpkey.Place
 	// Open tells that a key is written in it as it is, and Wrapped that it has
-	// this program's own form.
-	Open, Wrapped bool
+	// this program's own form; Foreign, that the form names another machine's
+	// program or folder, so that it gives no key here.
+	Open, Wrapped, Foreign bool
 	// values are those of the keys that are in the open. They are kept, and
 	// said nowhere: behind a pointer, as what prints a form whole prints what
 	// is in it, its own methods or not.
@@ -57,6 +59,13 @@ type Machine struct {
 	Exe, Ruki string
 	// Windows tells how Claude Code's shell there reads a command.
 	Windows bool
+}
+
+// Ring is the keys kept here, as a form needs them: by what each is, and which
+// field each is for. A nil one knows none.
+type Ring struct {
+	ID    func(mcpkey.Key) (string, bool)
+	Field func(id string) (string, bool)
 }
 
 // Left is why a server is left as it is, and neither captured nor written.
@@ -84,9 +93,9 @@ func checkName(name string) error {
 	return nil
 }
 
-// Live is the form of a server as a profile's .claude.json has it. kept finds
-// the id that a key is kept under here. Its error is a Left.
-func Live(name string, entry json.RawMessage, m Machine, kept func(mcpkey.Key) (string, bool)) (Form, error) {
+// Live is the form of a server as a profile's .claude.json has it, with the ids
+// of the keys that kept has. Its error is a Left.
+func Live(name string, entry json.RawMessage, m Machine, kept Ring) (Form, error) {
 	if err := checkName(name); err != nil {
 		return Form{}, err
 	}
@@ -97,13 +106,13 @@ func Live(name string, entry json.RawMessage, m Machine, kept func(mcpkey.Key) (
 	if aiconfig.HoldsSentinel(string(entry)) {
 		return Form{}, left("it has in it what stands for the home in a declaration")
 	}
-	ids, wrapped, err := unwrap(s)
+	w, err := unwrap(s, kept.Field)
 	if err != nil {
 		return Form{}, err
 	}
-	f := Form{Keys: ids, Wrapped: wrapped, values: map[string]*string{}}
+	f := Form{Keys: w.ids, Wrapped: w.is, Foreign: w.is && m.Exe != "" && (!m.same(w.exe, m.Exe) || !m.same(w.folder, m.Ruki)), values: map[string]*string{}}
 	bare := clone(s)
-	for field := range ids {
+	for field := range w.ids {
 		drop(bare, field) // what stands there is no key
 	}
 	plain, err := encode(bare)
@@ -119,6 +128,13 @@ func Live(name string, entry json.RawMessage, m Machine, kept func(mcpkey.Key) (
 	}
 	for _, v := range env {
 		f.values[mcpkey.EnvField(v)] = textAt(s, "env", v)
+	}
+	for _, v := range f.values {
+		if strings.Contains(*v, "${") {
+			// Claude Code expands it, and what this program gives is given as it
+			// is: the variable that it stands in for would be looked at no more.
+			return Form{}, left("it has a key beside a ${...}, or as what one has by default")
+		}
 	}
 	if err := knows(s, len(f.Keys)+len(f.values) > 0); err != nil {
 		return Form{}, err
@@ -137,7 +153,10 @@ func Live(name string, entry json.RawMessage, m Machine, kept func(mcpkey.Key) (
 		if err != nil {
 			return Form{}, left("a key of it is none that can be kept")
 		}
-		if id, ok := kept(k); ok {
+		if kept.ID == nil {
+			continue
+		}
+		if id, ok := kept.ID(k); ok {
 			f.Keys[field] = id
 		}
 	}
@@ -173,7 +192,7 @@ func Declared(name, value string, m Machine) (Form, error) {
 	}
 	// A key that went out as it was, by an older release's rules, or a wrapped
 	// entry of another machine, is nothing to write here.
-	if ids, wrapped, err := unwrap(clone(s)); err != nil || wrapped || len(ids) > 0 {
+	if w, err := unwrap(clone(s), nil); err != nil || w.is || len(w.ids) > 0 {
 		return Form{}, left("it was declared in this program's own form, which is each machine's")
 	}
 	bare := clone(s)

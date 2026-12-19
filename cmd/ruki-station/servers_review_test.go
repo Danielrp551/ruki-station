@@ -1,0 +1,124 @@
+package main
+
+import (
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// What the independent review of this step's code found of what is said
+// (research 56).
+
+// 3: nothing is said to be done in every cycle for a profile that the cycle is
+// not over, and what puts it there is said.
+func TestServersOfAProfileOutOfTheCycle(t *testing.T) {
+	p := served{newLooped(t), t}
+	t.Setenv("RUKI_FAKE_CLAUDE", "version")
+	for _, name := range []string{"ruki-station.exe", "ruki-mcp.exe"} {
+		writeFile(t, filepath.Join(p.home, "AppData", "Local", "Programs", "ruki-station", name), "a program")
+	}
+	const rest, web = `"rest":{"type":"http","url":"https://r.example/mcp"}`, `"web":{"type":"http","url":"https://h.example/mcp","headers":{"x-api-key":"` + serverKey + `"}}`
+	p.servers(`{` + rest + `}`)
+	never := func(what, out string) {
+		t.Helper()
+		if strings.Contains(out, "next cycle") || strings.Contains(out, "and in every cycle") || strings.Contains(out, "from now on") {
+			t.Errorf("%s says what is not so:\n%s", what, out)
+		}
+	}
+	const enable = "config apply --enable test"
+	p.mcp(0, "--apply", "test")
+	out := p.mcp(0, "--preview", "test")
+	never("--preview", out)
+	has(t, "--preview", out, "config mcp --apply test", enable)
+	out = p.mcp(0, "--apply", "test")
+	never("--apply", out)
+	has(t, "--apply", out, "is not over this profile", enable)
+	p.servers(`{` + rest + `,` + web + `}`)
+	if logged := p.scheduled(); strings.Contains(logged, "MCP") {
+		t.Errorf("the cycle: %s", logged)
+	}
+	out = p.mcp(0)
+	never("how they stand", out)
+	has(t, "how they stand", out, "web: goes to the group with config mcp --apply test, its key in the file still", enable)
+	p.enable()
+	out = p.mcp(0)
+	has(t, "in the cycle", out, "web: goes to the group in the next cycle, its key in the file still")
+	if strings.Contains(out, "--enable") {
+		t.Errorf("in the cycle: %s", out)
+	}
+	has(t, "the log", p.scheduled(), "sent to the group: web, its key kept apart and out of the file")
+	var said struct {
+		Profiles []struct {
+			ID      string
+			InCycle bool
+		}
+	}
+	if err := json.Unmarshal([]byte(p.mcp(0, "--json")), &said); err != nil || len(said.Profiles) == 0 {
+		t.Errorf("%+v, %v", said, err)
+	}
+	for _, at := range said.Profiles {
+		if at.InCycle != (at.ID == "test") {
+			t.Errorf("%+v", at)
+		}
+	}
+}
+
+// 5 and 8: --check says when the entry gives no key here, and when its key is for
+// another place.
+func TestCheckingAServersKey(t *testing.T) {
+	p := newServed(t)
+	p.servers(`{"web":{"type":"http","url":"https://h.example/mcp","headers":{"x-api-key":"` + serverKey + `"}}}`)
+	p.mcp(0, "--apply", "test")
+	entry := func() string {
+		data, err := json.Marshal(map[string]any{"web": p.server("web")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	good := entry()
+	here, err := json.Marshal(filepath.Join(p.home, "AppData"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.servers(strings.ReplaceAll(good, strings.Trim(string(here), `"`), `C:\\Users\\another\\AppData`))
+	if entry() == good {
+		t.Fatal("the entry is as it was")
+	}
+	has(t, "--check of another machine's", p.mcp(1, "--check", "web"), "names ruki-mcp as another machine has it", "in the next cycle")
+	has(t, "how it stands", p.mcp(0), "web: it names ruki-mcp as another machine has it, and has no key here")
+	has(t, "the log", p.scheduled(), "written again, with its key given here: web")
+	if entry() != good {
+		t.Errorf("%s, and it was %s", entry(), good)
+	}
+	p.mcp(0, "--check", "web")
+	p.servers(strings.Replace(good, "https://h.example/mcp", "https://g.example/mcp", 1))
+	has(t, "--check of another address", p.mcp(1, "--check", "web"), "is for another place: https://h.example:443")
+}
+
+// 9: two accounts of one service, at the owner's word.
+func TestKeepingTwoKeysApart(t *testing.T) {
+	p := newServed(t)
+	p.second()
+	web := `{"web":{"type":"http","url":"https://h.example/mcp","headers":{"x-api-key":"` + serverKey + `"}}}`
+	zeta := filepath.Join(p.home, ".claude-zeta", ".claude.json")
+	write := func(key string) {
+		writeFile(t, zeta, `{"firstStartTime":"first","mcpServers":`+strings.Replace(web, serverKey, key, 1)+`}`)
+	}
+	p.servers(web)
+	write(serverKey)
+	p.mcp(0, "--apply", "test")
+	p.mcp(0, "--apply", "zeta")
+	write(serverKey + "-of-zeta")
+	p.mcp(0, "--apply", "zeta")
+	out := p.mcp(0)
+	has(t, "two keys", out, "The key of web was changed in zeta, and test still has the earlier one", "--apart ")
+	_, offered, _ := strings.Cut(out, "still has the earlier one")
+	code := aCode.FindStringSubmatch(offered)[1]
+	has(t, "--apart of none", p.mcp(1, "--apart", "00000000"), "nothing waits with that code")
+	has(t, "--apart", p.mcp(0, "--apart", code), "web keeps a key in test and another in zeta")
+	if out := p.mcp(0); strings.Contains(out, "earlier one") {
+		t.Errorf("asked again: %s", out)
+	}
+}

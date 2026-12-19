@@ -12,10 +12,12 @@ type Servers struct {
 	// profiles than in another.
 	Asks, Behind []string
 	// Came are remote ones that came from another machine since it was last
-	// said, Starts those that start a program, and Went those taken out here as
-	// they were on another. Sealed had a key that left their file, and SignIn may
-	// have to be signed in to again.
-	Came, Starts, Went, Sealed, SignIn []string
+	// said, Starts those that start a program, Changed those that start another
+	// for a change made there, and Went those taken out here as they were on
+	// another. Sent and Gone are those that went to the others from here, and
+	// that were taken out of them. Sealed had a key that left their file, and
+	// SignIn may have to be signed in to again.
+	Came, Starts, Changed, Went, Sent, Gone, Sealed, SignIn []string
 	// NoProgram are not here as their program is not, and Left are kept alike
 	// with no other machine's, as they cannot be: each said once.
 	NoProgram, Left []string
@@ -31,8 +33,9 @@ func (s Servers) waiting() []string {
 			out = append(out, serversAre(names, one, more))
 		}
 	}
-	say(s.Asks, "waits for a word before it is brought alike with the group's", "wait for a word before they are brought alike with the group's")
-	say(s.Behind, "has an earlier key in some profiles than in another, until you say whether the later is for all", "have an earlier key in some profiles than in another, until you say whether the later is for all")
+	say(s.Asks, "waits for a word before anything more is done of it", "wait for a word before anything more is done of them")
+	say(s.Behind, "has an earlier key in some profiles than in another, until you say whether the later is for all or each keeps its own",
+		"have an earlier key in some profiles than in another, until you say whether the later is for all or each keeps its own")
 	if s.Shut {
 		out = append(out, "a key of an MCP server does not open on this machine, and has to be typed again")
 	}
@@ -49,12 +52,15 @@ func (s Servers) told() []string {
 	}
 	say(s.Starts, "came from another machine, and starts a program on this one", "came from another machine, and start programs on this one")
 	say(s.Came, "came from another machine", "came from another machine")
+	say(s.Changed, "was changed on another machine, and what it starts on this one is another", "were changed on another machine, and what they start on this one is another")
 	say(s.Went, "was taken out here, as on another machine", "were taken out here, as on another machine")
+	say(s.Sent, "goes to your other machines, as it is here", "go to your other machines, as they are here")
+	say(s.Gone, "goes from your other machines, as it was taken out here", "go from your other machines, as they were taken out here")
 	say(s.Sealed, "had a key in a file, which is kept apart now (one that was in a file for long is best made anew at its service)",
 		"had a key in a file, which is kept apart now (one that was in a file for long is best made anew at its service)")
 	say(s.SignIn, "changed, and may have to be signed in to again, with /mcp", "changed, and may have to be signed in to again, with /mcp")
 	say(s.NoProgram, "of the group is not here, as the program that it starts is not on this machine", "of the group are not here, as the programs that they start are not on this machine")
-	say(s.Left, "stays on this machine alone, as it cannot go to another", "stay on this machine alone, as they cannot go to another")
+	say(s.Left, "is left as it is here, and kept alike with no other machine's", "are left as they are here, and kept alike with no other machine's")
 	return out
 }
 

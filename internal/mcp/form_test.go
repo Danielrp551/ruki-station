@@ -36,6 +36,10 @@ func (r ring) id(k mcpkey.Key) (string, bool) {
 	return "", false
 }
 
+func (r ring) of() Ring {
+	return Ring{ID: r.id, Field: func(id string) (string, bool) { k, ok := r[id]; return k.Field, ok }}
+}
+
 // keep keeps the new keys of f, as a capture does, and returns it with their ids.
 func (r ring) keep(t *testing.T, f Form) Form {
 	t.Helper()
@@ -57,7 +61,7 @@ func (r ring) keep(t *testing.T, f Form) Form {
 
 func liveForm(t *testing.T, entry string, m Machine, r ring) Form {
 	t.Helper()
-	f, err := Live("s", json.RawMessage(entry), m, r.id)
+	f, err := Live("s", json.RawMessage(entry), m, r.of())
 	if err != nil {
 		t.Fatalf("%s: %v", entry, err)
 	}
@@ -134,7 +138,7 @@ func TestWhatIsWrittenIsReadAsItWas(t *testing.T) {
 				if strings.Contains(string(entry), value) || strings.Contains(string(entry), "RUKI-HOME") {
 					t.Errorf("written as %s", entry)
 				}
-				back, err := Live("s", entry, m, r.id)
+				back, err := Live("s", entry, m, r.of())
 				if err != nil || back.Shape != f.Shape || !maps.Equal(back.Keys, f.Keys) || back.Open || back.Wrapped != (c.keys > 0) || back.Place != d.Place {
 					t.Errorf("read again as %+v, %v; it was %+v; written %s", back, err, f, entry)
 				}
@@ -225,7 +229,7 @@ func TestWhatIsLeftAsItIs(t *testing.T) {
 		"told no folder":              {"s", `{"command":"/b/ruki-mcp","args":["run","--house","/r","0000000000000001","--","p"],"env":{"A_KEY":"ruki-gave-no-key"}}`, "changed by hand"},
 		"a key where none is given":   {"s", `{"command":"p","note":{"a":"Authorization: Bearer ` + value + value + `"}}`, "none can be taken out"},
 	} {
-		f, err := Live(c.server, json.RawMessage(c.entry), laptop(), ring{}.id)
+		f, err := Live(c.server, json.RawMessage(c.entry), laptop(), ring{}.of())
 		var l Left
 		if !errors.As(err, &l) || !strings.Contains(l.Why, c.why) || strings.Contains(l.Why, value) {
 			t.Errorf("%s: %+v, %v", name, f, err)

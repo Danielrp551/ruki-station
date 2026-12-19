@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Danielrp551/ruki-station/internal/apply"
 	"github.com/Danielrp551/ruki-station/internal/atomicfile"
 	"github.com/Danielrp551/ruki-station/internal/decl"
 	"github.com/Danielrp551/ruki-station/internal/mcp"
@@ -52,6 +53,9 @@ func (s Station) ServersProfiles() ([]string, error) {
 // ServersNow is how a profile's servers stand.
 type ServersNow struct {
 	ID string
+	// Looped tells that this machine's scheduled cycle is over the profile:
+	// nothing is done of the servers of another but at a person's command.
+	Looped bool
 	mcp.Told
 	Result mcp.Result
 	Err    error
@@ -60,20 +64,30 @@ type ServersNow struct {
 // ServersNow looks at the servers of each profile, and changes nothing. It takes
 // no lock and starts nothing.
 func (s Station) ServersNow(ctx context.Context) ([]ServersNow, error) {
+	return s.serversNow(ctx, false)
+}
+
+// serversNow is ServersNow, with said looking no further into a profile than to
+// know that nobody said yes to it.
+func (s Station) serversNow(ctx context.Context, said bool) ([]ServersNow, error) {
 	ids, err := s.ServersProfiles()
+	if err != nil {
+		return nil, err
+	}
+	loop, err := s.loopRuns()
 	if err != nil {
 		return nil, err
 	}
 	out := make([]ServersNow, 0, len(ids))
 	for _, id := range ids {
-		n := ServersNow{ID: id}
+		n := ServersNow{ID: id, Looped: slices.ContainsFunc(loop, func(r apply.Run) bool { return r.ID == id })}
 		t, err := s.ServersTurn(id, freely)
 		if err != nil {
 			n.Err = err
 			out = append(out, n)
 			continue
 		}
-		if n.Told, n.Err = t.Told(); n.Err == nil {
+		if n.Told, n.Err = t.Told(); n.Err == nil && (!said || !n.Yes.IsZero()) {
 			n.Result, n.Err = t.Preview(ctx)
 		}
 		out = append(out, n)
@@ -130,8 +144,9 @@ type Behind struct {
 	// Profiles are those that name the earlier key still, and Changed those
 	// where the later one is.
 	Profiles, Changed []string
-	// Earlier and Later are the keys' ids.
-	Earlier, Later string
+	// Earlier and Later are the keys' ids, and next is the one that took the
+	// place of Earlier, which another may have taken the place of since.
+	Earlier, Later, next string
 }
 
 // Code names it as it is now, for the owner's word.
@@ -196,6 +211,10 @@ func (s Station) KeysBehind(ctx context.Context) ([]Behind, error) {
 	if err != nil {
 		return nil, err
 	}
+	apart, err := s.keysApart()
+	if err != nil {
+		return nil, err
+	}
 	lists, later := map[string]map[string]string{}, map[string]string{}
 	for _, id := range ids {
 		if lists[id], err = units(root, id); err != nil {
@@ -209,7 +228,11 @@ func (s Station) KeysBehind(ctx context.Context) ([]Behind, error) {
 		if err != nil {
 			return nil, err
 		}
-		maps.Copy(later, told.Replaced)
+		for key, to := range told.Replaced {
+			if !apart[key+" "+to] {
+				later[key] = to
+			}
+		}
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -241,7 +264,7 @@ func (s Station) KeysBehind(ctx context.Context) ([]Behind, error) {
 				}
 				k := [4]string{server, field, key, to}
 				if found[k] == nil {
-					found[k] = &Behind{Server: server, Field: field, Earlier: key, Later: to}
+					found[k] = &Behind{Server: server, Field: field, Earlier: key, Later: to, next: later[key]}
 				}
 				found[k].Profiles = append(found[k].Profiles, id)
 			}
@@ -260,10 +283,8 @@ func (s Station) KeysBehind(ctx context.Context) ([]Behind, error) {
 	return out, nil
 }
 
-// KeyEverywhere gives the later key to the servers that were left with the
-// earlier one, as the owner says of what has code: their lists name it, and each
-// profile's turn writes it.
-func (s Station) KeyEverywhere(ctx context.Context, code string) (Behind, error) {
+// behind is the one that has code now.
+func (s Station) behind(ctx context.Context, code string) (Behind, error) {
 	all, err := s.KeysBehind(ctx)
 	if err != nil {
 		return Behind{}, err
@@ -272,14 +293,72 @@ func (s Station) KeyEverywhere(ctx context.Context, code string) (Behind, error)
 	if i < 0 {
 		return Behind{}, ErrNoCode
 	}
-	b := all[i]
-	return b, s.nameKey(ctx, b.Profiles, b.Server, b.Field, b.Earlier, b.Later)
+	return all[i], nil
+}
+
+// KeyEverywhere gives the later key to the servers that were left with the
+// earlier one, as the owner says of what has code: their lists name it, and each
+// profile's turn writes it.
+func (s Station) KeyEverywhere(ctx context.Context, code string) (Behind, error) {
+	b, err := s.behind(ctx, code)
+	if err != nil {
+		return b, err
+	}
+	b.Profiles, err = s.nameKey(ctx, b.Profiles, b.Server, b.Field, b.Earlier, b.Later)
+	return b, err
+}
+
+// KeysApart keeps the two keys of what has code as they are, at the owner's
+// word: two accounts of one service, each in its profiles.
+func (s Station) KeysApart(ctx context.Context, code string) (Behind, error) {
+	b, err := s.behind(ctx, code)
+	if err != nil {
+		return b, err
+	}
+	return b, s.asPersonLocked(ctx, func(string) error {
+		apart, err := s.keysApart()
+		if err != nil {
+			return err
+		}
+		apart[b.Earlier+" "+b.next] = true
+		data, err := json.Marshal(slices.Sorted(maps.Keys(apart)))
+		if err != nil {
+			return fmt.Errorf("station: %w", err)
+		}
+		return atomicfile.Replace(s.keysApartPath(), append(data, '\n'))
+	})
+}
+
+func (s Station) keysApartPath() string {
+	return filepath.Join(s.Config().syncDir(), "servers-apart.json")
+}
+
+// keysApart are the keys kept apart from the one that took their place in
+// another profile, each as the two ids.
+func (s Station) keysApart() (map[string]bool, error) {
+	out := map[string]bool{}
+	data, err := atomicfile.ReadFileLimit(s.keysApartPath(), maxDeclaration)
+	if errors.Is(err, fs.ErrNotExist) {
+		return out, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("station: %w", err)
+	}
+	var pairs []string
+	if err := json.Unmarshal(data, &pairs); err != nil {
+		return out, nil //nolint:nilerr // asked again, at the worst
+	}
+	for _, p := range pairs {
+		out[p] = true
+	}
+	return out, nil
 }
 
 // nameKey has the server of each profile's list name the key to where it names
-// was.
-func (s Station) nameKey(ctx context.Context, ids []string, server, field, was, to string) error {
-	return s.asPersonLocked(ctx, func(root string) error {
+// was, and gives the profiles where it did: in another, its list names one that
+// came meanwhile.
+func (s Station) nameKey(ctx context.Context, ids []string, server, field, was, to string) (named []string, err error) {
+	err = s.asPersonLocked(ctx, func(root string) error {
 		for _, id := range ids {
 			list, ptr := serversList(id), decl.Pointer(server)
 			if err := editLocked(root, list, func(data []byte) ([]byte, error) {
@@ -294,6 +373,7 @@ func (s Station) nameKey(ctx context.Context, ids []string, server, field, was, 
 				if had != was {
 					return data, nil // it names another by now
 				}
+				named = append(named, id)
 				return decl.Set(list, data, ptr, json.RawMessage(unit))
 			}); err != nil {
 				return err
@@ -302,6 +382,7 @@ func (s Station) nameKey(ctx context.Context, ids []string, server, field, was, 
 		_, err := s.MoveKeys(root)
 		return err
 	})
+	return named, err
 }
 
 // KeyPlace is a key that a server of the group's lists takes.
@@ -360,18 +441,18 @@ func (s Station) KeyPlaces(name string, only []string) ([]KeyPlace, error) {
 }
 
 // GiveKey keeps value as the key that p takes, in place of the one there, if any,
-// in every profile that shares it.
-func (s Station) GiveKey(ctx context.Context, p KeyPlace, value string) error {
+// in every profile that shares it, and gives those that have it now.
+func (s Station) GiveKey(ctx context.Context, p KeyPlace, value string) ([]string, error) {
 	k, err := mcpkey.New(p.Field, p.place, value)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if had, err := s.Kept().Load(p.ID); err == nil && had == k {
-		return nil
+		return p.Profiles, nil
 	}
 	id := mcpkey.NewID()
 	if err := s.Kept().Save(id, k); err != nil {
-		return err
+		return nil, err
 	}
 	return s.nameKey(ctx, p.Profiles, p.Server, p.Field, p.ID, id)
 }
@@ -470,7 +551,7 @@ func (s Station) serversWait(ctx context.Context) (add func(*notices.Waiting), r
 	if serversHelper() == "" {
 		return nil, nil, nil
 	}
-	now, err := s.ServersNow(ctx)
+	now, err := s.serversNow(ctx, true)
 	if errors.Is(err, ErrNotSetUp) || errors.Is(err, profiles.ErrNoProfiles) {
 		return nil, nil, nil
 	}
@@ -486,7 +567,8 @@ func (s Station) serversWait(ctx context.Context) (add func(*notices.Waiting), r
 	next := serversSaid{Until: map[string]time.Time{}, Once: map[string]bool{}}
 	var out notices.Servers
 	// once says what lasts until it is settled elsewhere, the first time.
-	once := func(into *[]string, name, key string) {
+	once := func(into *[]string, id, name, why string) {
+		key := id + " " + name + " " + why
 		next.Once[key] = true
 		if !said.Once[key] {
 			*into = append(*into, name)
@@ -496,6 +578,15 @@ func (s Station) serversWait(ctx context.Context) (add func(*notices.Waiting), r
 	for _, n := range now {
 		if n.Err != nil {
 			errs = append(errs, fmt.Errorf("the MCP servers of %s: %w", n.ID, n.Err))
+			// What was told of it is remembered, or it would be told again.
+			if at, ok := said.Until[n.ID]; ok {
+				next.Until[n.ID] = at
+			}
+			for key := range said.Once {
+				if strings.HasPrefix(key, n.ID+" ") {
+					next.Once[key] = true
+				}
+			}
 			continue
 		}
 		if n.Yes.IsZero() {
@@ -507,7 +598,8 @@ func (s Station) serversWait(ctx context.Context) (add func(*notices.Waiting), r
 				continue
 			}
 			next.Until[n.ID] = w.At
-			into := map[mcp.Kind]*[]string{mcp.Came: &out.Came, mcp.Starts: &out.Starts, mcp.Went: &out.Went, mcp.Sealed: &out.Sealed, mcp.SignIn: &out.SignIn}[w.Kind]
+			into := map[mcp.Kind]*[]string{mcp.Came: &out.Came, mcp.Starts: &out.Starts, mcp.Changed: &out.Changed,
+				mcp.Went: &out.Went, mcp.Sent: &out.Sent, mcp.Gone: &out.Gone, mcp.Sealed: &out.Sealed, mcp.SignIn: &out.SignIn}[w.Kind]
 			if into != nil {
 				*into = append(*into, w.Name)
 			}
@@ -518,9 +610,9 @@ func (s Station) serversWait(ctx context.Context) (add func(*notices.Waiting), r
 			case d.Why.Asks() || d.Why == mcp.InConflict:
 				out.Asks = append(out.Asks, d.Name)
 			case d.Why == mcp.NoProgram:
-				once(&out.NoProgram, d.Name, "program "+n.ID+" "+d.Name)
+				once(&out.NoProgram, n.ID, d.Name, "program")
 			case d.Why == mcp.LeftAsItIs && d.LiveLeft != "":
-				once(&out.Left, d.Name, "left "+n.ID+" "+d.Name+" "+d.LiveLeft)
+				once(&out.Left, n.ID, d.Name, d.LiveLeft)
 			}
 		}
 		out.Shut = out.Shut || len(n.Result.Shut) > 0
@@ -532,7 +624,7 @@ func (s Station) serversWait(ctx context.Context) (add func(*notices.Waiting), r
 	for _, b := range behind {
 		out.Behind = append(out.Behind, b.Server)
 	}
-	for _, l := range []*[]string{&out.Came, &out.Starts, &out.Went, &out.Sealed, &out.SignIn, &out.Asks, &out.NoProgram, &out.Left, &out.Behind} {
+	for _, l := range []*[]string{&out.Came, &out.Starts, &out.Changed, &out.Went, &out.Sent, &out.Gone, &out.Sealed, &out.SignIn, &out.Asks, &out.NoProgram, &out.Left, &out.Behind} {
 		slices.Sort(*l)
 		*l = slices.Compact(*l)
 	}

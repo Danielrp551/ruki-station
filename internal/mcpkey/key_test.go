@@ -3,6 +3,7 @@ package mcpkey
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -159,5 +160,44 @@ func TestIDsAreDrawn(t *testing.T) {
 			t.Fatalf("drew %q", id)
 		}
 		seen[id] = true
+	}
+}
+
+// A key is made again from its other copy only where its file does not open.
+func TestMendingAKey(t *testing.T) {
+	t.Parallel()
+	place, err := Origin("https://h.example/mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, err := New(HeaderField("x-api-key"), place, "made-up-0123456789")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := New(HeaderField("x-api-key"), place, "another-0123456789")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, id := KeptIn(t.TempDir()), NewID()
+	for what, before := range map[string]func() error{
+		"not kept": func() error { return nil },
+		"damaged":  func() error { return os.WriteFile(kept.path(id), make([]byte, 90), 0o600) },
+		"the same": func() error { return nil },
+	} {
+		if err := before(); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+		if err := kept.Mend(id, k); err != nil {
+			t.Errorf("%s: %v", what, err)
+		}
+		if got, err := kept.Load(id); err != nil || got != k {
+			t.Errorf("%s: %v, %v", what, got, err)
+		}
+	}
+	if err := kept.Mend(id, other); !errors.Is(err, ErrKept) {
+		t.Errorf("over one that opens: %v", err)
+	}
+	if err := kept.Mend("../x", k); !errors.Is(err, ErrKey) {
+		t.Errorf("with an id that is none: %v", err)
 	}
 }
