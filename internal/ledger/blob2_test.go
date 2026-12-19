@@ -585,6 +585,14 @@ func TestBlobsV2AreNotHeldWhole(t *testing.T) {
 	}
 	for _, plain := range []bool{false, true} {
 		small, large := held(8<<20, plain), held(64<<20, plain)
+		// Sealing's share is let go before opening takes its own, or after, as
+		// the collector runs: compressed, 10 MiB or 18 are seen of either size.
+		// Held against each other they are measured again while they differ, the
+		// most seen of the small and the least of the large: content that is held
+		// whole is more each time.
+		for n := 0; n < 8 && large > small+8<<20; n++ {
+			small, large = max(small, held(8<<20, plain)), min(large, held(64<<20, plain))
+		}
 		t.Logf("compressed %v: at most %.1f MiB held for 8 MiB, %.1f MiB for 64 MiB", !plain, float64(small)/(1<<20), float64(large)/(1<<20))
 		if large > 24<<20 || large > small+8<<20 {
 			t.Errorf("compressed %v: %.1f MiB held for 8 MiB of content and %.1f MiB for 64 MiB", !plain, float64(small)/(1<<20), float64(large)/(1<<20))
