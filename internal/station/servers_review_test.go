@@ -447,6 +447,21 @@ func TestTheServersOfACycleHaveAnEnd(t *testing.T) {
 	if _, err := laptop.SetLoop(ctx, "work", true); err != nil {
 		t.Fatal(err)
 	}
+	// A profile whose settings the cycle never applied is in none: it is said so.
+	state := filepath.Join(laptop.Config().appliedPath(), "work", "state.json")
+	for _, want := range []bool{true, false} {
+		now, err := laptop.ServersNow(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range now {
+			if n.Looped != (want && n.ID == "work") {
+				t.Errorf("%s in the cycle: %v, with it applied %v", n.ID, n.Looped, want)
+			}
+		}
+		writeAt(t, state, `{"version":1,"state":{}}`)
+	}
+	writeAt(t, state, `{"version":1,"state":{},"applied":"2026-12-13T00:00:00Z"}`)
 	cycle := func(began time.Time) (over []string) {
 		t.Helper()
 		if _, err := laptop.ServersLoop(ctx, began, func(context.Context) error { return errors.New("cannot be asked") }, func(s Servers) { over = append(over, s.ID) }); err != nil {

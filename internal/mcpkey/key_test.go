@@ -194,6 +194,23 @@ func TestMendingAKey(t *testing.T) {
 			t.Errorf("%s: %v, %v", what, got, err)
 		}
 	}
+	// One look opens each a single time, whatever becomes of its file meanwhile.
+	look := kept.Once()
+	if got, err := look.Load(id); err != nil || got != k {
+		t.Errorf("%v, %v", got, err)
+	}
+	if err := os.WriteFile(kept.path(id), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := look.Load(id); err != nil || got != k {
+		t.Errorf("opened again: %v, %v", got, err)
+	}
+	if _, err := kept.Load(id); err == nil {
+		t.Error("and one that is no look has what is there")
+	}
+	if err := kept.Mend(id, k); err != nil {
+		t.Fatal(err)
+	}
 	if err := kept.Mend(id, other); !errors.Is(err, ErrKept) {
 		t.Errorf("over one that opens: %v", err)
 	}
