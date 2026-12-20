@@ -36,6 +36,9 @@ type Waiting struct {
 	Stopped []string
 	// ServersStopped are those whose MCP servers it has not.
 	ServersStopped []string
+	// JoinWaits is set when the profiles' folders wait, for a day or more after
+	// their owner's yes, for a moment with no Claude Code open.
+	JoinWaits bool
 	// Widened are the profiles for which the group published, since it was
 	// last said, what widens what they may do.
 	Widened []Widened
@@ -322,6 +325,9 @@ func Lines(w Waiting) (lines []Line, all bool) {
 	}
 	for _, p := range w.Stopped {
 		add(of("ruki-station config apply", p, " --preview"), "the scheduled cycle has not brought together the settings of %s for a day or more", the(p))
+	}
+	if w.JoinWaits {
+		add("ruki-station config profiles --preview", "the folders that the profiles are to share wait for a moment with no Claude Code open: they are joined by the scheduled cycle, as right after Windows starts")
 	}
 	for _, p := range w.ServersStopped {
 		add(lookServers, "the scheduled cycle has not brought together the MCP servers of %s for a day or more", the(p))

@@ -499,8 +499,29 @@ to a folder that is gone; against its declaration, and against milestone 4,
 which shares them all. Then its declared links, as declared or not; its other
 links to folders that are gone; the links one level inside the projects
 folders (`<key>\memory`), which nothing touches; and how many Claude Code
-programs run now. It changes nothing: making the profiles as milestone 4
-wants them is a later step's.
+programs run now. It changes nothing.
+
+```
+ruki-station config profiles --join [--preview] | --apart <id>
+```
+
+`config profiles --join` makes the folders that each profile has of its own one
+with those that the others share: a rewind then finds, from any profile, the
+points made in another. What the shared folder lacks is linked into it, by
+session, and nothing in it is ever written over; the profile's own is moved
+beside it, whole, under a name that ends in `.apart-` and the time; and a link
+takes its place. `--preview` says how many files come, how many are there
+already, and which sessions were worked on in two profiles and have other
+content in each: those files stay in the profile's own folder, and a rewind in
+one of these sessions to a point made in the other profile may put back the
+other's. Sessions whose conversation is gone stay aside too.
+
+Nothing is moved while Claude Code runs. One yes is enough: what cannot be done
+at once is done by the first scheduled cycle that finds none open, as right after
+Windows starts. One stopped midway is taken up by the next. `projects`,
+`sessions` and `skills` are never joined so. `--apart <id>` puts a profile's
+folders back as they were; what was written since stays in the shared ones.
+Nothing is deleted: what was moved aside is yours to remove.
 
 ```
 ruki-station config profiles --create <id> [--like <id>] [--preview]

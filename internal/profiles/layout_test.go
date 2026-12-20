@@ -1,6 +1,7 @@
 package profiles
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -227,10 +228,24 @@ func TestCountCountsEachClaudeCodeOnce(t *testing.T) {
 		{PID: 50, PPID: 2, Name: "node.exe"},         // through Node: not seen
 		{PID: 60, PPID: 2, Name: "claude.exe.old.1"}, // not the name
 	}
-	if n := count(snap); n != 4 {
+	image := func(pid int) (string, error) { return "", errors.New("not read") }
+	if n := count(snap, image); n != 4 {
 		t.Errorf("counted %d, want 4", n)
 	}
-	if n := count(nil); n != 0 {
+	if n := count(nil, image); n != 0 {
 		t.Errorf("none counted %d", n)
+	}
+	// The desktop application's program is no Claude Code, and an editor's is.
+	image = func(pid int) (string, error) {
+		switch pid {
+		case 10:
+			return `C:\Program Files\WindowsApps\Claude_1.2.3.0_x64__abc\app\Claude.exe`, nil
+		case 30:
+			return `C:\Users\u\.vscode\extensions\anthropic.claude-code\claude.exe`, nil
+		}
+		return "", errors.New("not read")
+	}
+	if n := count(snap, image); n != 3 {
+		t.Errorf("counted %d with the desktop application open, want 3", n)
 	}
 }

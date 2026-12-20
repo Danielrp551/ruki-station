@@ -59,6 +59,10 @@ func (s Station) WhatWaits(ctx context.Context, dir string, now time.Time) Told 
 		{"the config group", s.groupWaits},
 		{"the profiles", func() (func(*notices.Waiting), error) { return s.profilesWait(dir) }},
 		{"the last cycles", func() (func(*notices.Waiting), error) { return s.groupsStale(now) }},
+		{"the folders to join", func() (func(*notices.Waiting), error) {
+			since, waits, err := s.JoinWaits()
+			return func(w *notices.Waiting) { w.JoinWaits = waits && now.Sub(since) >= staleAfter }, err
+		}},
 		{"what the profiles may do", func() (func(*notices.Waiting), error) {
 			add, remember, err := s.widened()
 			return func(w *notices.Waiting) {

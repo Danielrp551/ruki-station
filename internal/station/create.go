@@ -53,7 +53,7 @@ type CreateReport struct {
 	// Declared is set when the config group declares the profile already
 	// (made on another machine): it is only made and enabled here. Then
 	// Undeclared are the links made here that its declaration does not list
-	// as shared, and Unlinked those it lists with no store here: 14i
+	// as shared, and Unlinked those it lists with no store here: config profiles --join
 	// normalizes both.
 	Declared             bool
 	Undeclared, Unlinked []string

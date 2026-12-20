@@ -85,6 +85,10 @@ All notable changes to this project are recorded here. The format follows
   server at the moment it connects. `--preview` and `--apply` begin it for a
   profile, and every scheduled cycle goes on with it until `--give-back`. Several
   servers that are gone at once each wait for a word of their own.
+- `config profiles --join` makes the history folders of each Claude Code profile
+  one with those that the others share, when no Claude Code runs, and `--apart`
+  puts them back. Nothing is written over or deleted, and a stop anywhere is
+  taken up by the next scheduled cycle.
 - `config launchers --renew` brings the programs of the launchers that are there to
   the installed release.
 - `config apply` looks at a declaration again right before it writes one, and

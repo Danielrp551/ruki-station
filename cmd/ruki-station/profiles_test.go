@@ -89,8 +89,8 @@ func TestConfigProfilesThroughTheCommandLine(t *testing.T) {
 		"  sessions         the store (declared not shared; M4-1: as it should be)",
 		"  projects         linked to the store (declared shared; M4-1: as it should be)",
 		"  file-history     the store (declared not shared; M4-1: as it should be)",
-		"  file-history     a folder of its own, 1 file, 2 bytes: 14i makes it a link, its files kept apart (declared not shared; M4-1: 14i normalizes it)",
-		"  tasks            missing (declared not shared; M4-1: 14i normalizes it)",
+		"  file-history     a folder of its own, 1 file, 2 bytes: config profiles --join makes it a link, and keeps it apart (declared not shared; M4-1: config profiles --join)",
+		"  tasks            missing (declared not shared; M4-1: config profiles --join)",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the preview lacks %q:\n%s", want, out)
@@ -253,9 +253,9 @@ func TestSayLayout(t *testing.T) {
 		"  projects         S\n", "  skills           none: no profile has it\n",
 		"\na (.claude-a)\n  its declaration: a problem\n",
 		"  projects         linked to the store through V, another link: replacing that one would break this one (declared shared; M4-1: as it should be)\n",
-		"  sessions         linked elsewhere, E (declared not shared; M4-1: 14i normalizes it)\n",
-		"  tasks            does not read: refused (declared not shared; M4-1: 14i normalizes it)\n",
-		"  skills           a folder of its own, 2 files, 3.0 MB: 14i makes it a link",
+		"  sessions         linked elsewhere, E (declared not shared; M4-1: config profiles --join)\n",
+		"  tasks            does not read: refused (declared not shared; M4-1: config profiles --join)\n",
+		"  skills           a folder of its own, 2 files, 3.0 MB: config profiles --join makes it a link",
 		"  link l1          as declared, W\n", "  link l2          leads elsewhere: X, declared Y\n",
 		"  link l3          in conflict in the declaration: config resolve settles it\n",
 		"  link l4          missing, declared Z\n", "  link l5          does not read: no, declared Q\n",

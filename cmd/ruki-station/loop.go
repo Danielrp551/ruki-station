@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Danielrp551/ruki-station/internal/apply"
+	"github.com/Danielrp551/ruki-station/internal/join"
 	"github.com/Danielrp551/ruki-station/internal/plugins"
 	"github.com/Danielrp551/ruki-station/internal/reconcile"
 	core "github.com/Danielrp551/ruki-station/internal/render"
@@ -39,6 +41,21 @@ func settingsLoop(ctx context.Context, g rootedCmd, st station.Station, o statio
 		if err := (cycleLog{path: logPath, limit: logLimit}).recordSettings(time.Now(), of, done, notes); err != nil {
 			fmt.Fprintln(stderr, "ruki-station: the log could not be kept:", err)
 		}
+	}
+	// First, while none was started by this: the folders that wait for a moment
+	// with no Claude Code.
+	if _, waits, err := st.JoinWaits(); err != nil || waits {
+		var did, notes []string
+		if err == nil {
+			err = st.JoinFolders(ctx, func(o join.Outcome) { did = append(did, joinSaid(o, false)...) })
+		}
+		switch {
+		case errors.Is(err, join.ErrRunning):
+			notes = []string{"they wait for a moment with no Claude Code open"}
+		case err != nil:
+			notes = []string{"not all could be joined now: " + oneLine(err)}
+		}
+		say("folders of the profiles", did, notes)
 	}
 	exe := st.ClaudeCode()
 	claude := plugins.Claude{Exe: exe, Dir: st.PluginCalls(), Env: pluginEnv()}

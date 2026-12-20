@@ -20,11 +20,12 @@ import (
 )
 
 const profilesUsage = "usage: ruki-station config profiles --preview [--json]\n" +
-	"       ruki-station config profiles --create <id> [--like <id>] [--preview]\n"
+	"       ruki-station config profiles --create <id> [--like <id>] [--preview]\n" +
+	"       ruki-station config profiles --join [--preview] | --apart <id>\n"
 
 // profilesRun says how the profiles the config group declares this machine
 // enables stand on it (design 33, "The profile layout read"), changing
-// nothing; normalizing is step 14i's, at the owner's word. With --create it
+// nothing; with --join it makes the folders that they share one. With --create it
 // makes a new profile (design 35, E17).
 func profilesRun(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("config profiles", flag.ContinueOnError)
@@ -33,7 +34,24 @@ func profilesRun(args []string, stdout, stderr io.Writer) int {
 	asJSON := fs.Bool("json", false, "say it as JSON")
 	create := fs.String("create", "", "make a new profile with this id")
 	like := fs.String("like", "", "with --create, take this declared profile's settings layer")
-	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || *create == "" && (*like != "" || !*preview) || *create != "" && *asJSON {
+	joins := fs.Bool("join", false, "make each profile's history folders one with those that the others share")
+	apart := fs.String("apart", "", "put the folders of this profile that were joined back as they were")
+	err := fs.Parse(args)
+	if err == nil && fs.NArg() == 0 && (*joins || *apart != "") {
+		if *create != "" || *like != "" || *asJSON || *apart != "" && (*joins || *preview) {
+			fmt.Fprint(stderr, profilesUsage)
+			return 2
+		}
+		st, err := newStation()
+		if err != nil {
+			return fail(stderr, err)
+		}
+		if *apart != "" {
+			return foldersApart(st, *apart, stdout, stderr)
+		}
+		return foldersJoin(st, *preview, stdout, stderr)
+	}
+	if err != nil || fs.NArg() != 0 || *create == "" && (*like != "" || !*preview) || *create != "" && *asJSON {
 		fmt.Fprint(stderr, profilesUsage)
 		return 2
 	}
@@ -105,7 +123,7 @@ func profilesCreate(st station.Station, o station.CreateOptions, stdout, stderr 
 	case r.Declared:
 		fmt.Fprintf(stdout, "The config group declares the profile %s already, with its settings: it %s enabled on this machine.\n", o.ID, would("is", "would be"))
 		if len(r.Undeclared) > 0 {
-			fmt.Fprintf(stdout, "  Linked here, though its declaration does not list them as shared: %s (14i normalizes).\n", strings.Join(r.Undeclared, ", "))
+			fmt.Fprintf(stdout, "  Linked here, though its declaration does not list them as shared: %s.\n", strings.Join(r.Undeclared, ", "))
 		}
 		if len(r.Unlinked) > 0 {
 			fmt.Fprintf(stdout, "  Declared shared, with no store here: %s.\n", strings.Join(r.Unlinked, ", "))
@@ -187,11 +205,11 @@ func sayLayout(w io.Writer, l profiles.Layout) {
 				if s.Files == 1 {
 					files = "file"
 				}
-				kind += fmt.Sprintf(", %d %s, %s: 14i makes it a link, its files kept apart", s.Files, files, sayBytes(s.Bytes))
+				kind += fmt.Sprintf(", %d %s, %s: config profiles --join makes it a link, and keeps it apart", s.Files, files, sayBytes(s.Bytes))
 			}
 			m41 := "M4-1: as it should be"
 			if s.Kind != profiles.Linked && s.Kind != profiles.TheStore {
-				m41 = "M4-1: 14i normalizes it"
+				m41 = "M4-1: config profiles --join"
 			}
 			declared := "declared not shared"
 			if s.Declared {
@@ -229,10 +247,10 @@ func sayLayout(w io.Writer, l profiles.Layout) {
 	}
 	switch {
 	case l.Running < 0:
-		fmt.Fprintln(w, "\nWhether Claude Code runs now is not known here. Normalizing (14i) waits until none runs.")
+		fmt.Fprintln(w, "\nWhether Claude Code runs now is not known here. config profiles --join waits until none runs.")
 	default:
 		fmt.Fprintf(w, "\nClaude Code programs running now (claude.exe, a launcher and what it started counted once; one run through Node is not seen): %d.\n"+
-			"Normalizing (14i) waits until none runs.\n", l.Running)
+			"config profiles --join waits until none runs.\n", l.Running)
 	}
 }
 

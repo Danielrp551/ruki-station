@@ -45,6 +45,7 @@ func TestLines(t *testing.T) {
 		"wider": {Waiting{Widened: []Widened{{"test", map[string]int{"allow rules": 2, "events with hooks": 1}}}},
 			Line{"what the profile test may do grew since this was last said: 2 allow rules, 1 events with hooks", "ruki-station config versions profiles/test/settings.json"}},
 		"nothing ran":       {Waiting{Groups: []Group{{Name: "config", For: 49 * time.Hour, Cause: "clock", Idle: true}}}, Line{"config has not synchronized well for 2 days: no cycle of it ended here since", "ruki-station config status"}},
+		"folders that wait": {Waiting{JoinWaits: true}, Line{"the folders that the profiles are to share wait for a moment with no Claude Code open: they are joined by the scheduled cycle, as right after Windows starts", "ruki-station config profiles --preview"}},
 		"the servers' turn": {Waiting{ServersStopped: []string{"test"}}, Line{"the scheduled cycle has not brought together the MCP servers of the profile test for a day or more", "ruki-station config mcp"}},
 		"the loop":          {Waiting{Stopped: []string{"test"}}, Line{"the scheduled cycle has not brought together the settings of the profile test for a day or more", "ruki-station config apply --profile test --preview"}},
 		"wider, not known":  {Waiting{WidenedUnknown: true}, Line{"what was last said of what the profiles may do does not read, so what grew since is not known: it is told again from now on", "ruki-station config status"}},

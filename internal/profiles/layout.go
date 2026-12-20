@@ -24,8 +24,8 @@ const (
 	Linked = "linked to the store"
 	// Elsewhere is a link to another folder than the store.
 	Elsewhere = "linked elsewhere"
-	// Own is a folder of the profile's own that is not the store: 14i would
-	// make it a link, its files kept apart (un-sharing copies, never moves).
+	// Own is a folder of the profile's own that is not the store: config
+	// profiles --join makes it a link, and keeps it apart whole.
 	Own = "a folder of its own"
 	// Missing is no entry at all.
 	Missing = "missing"
@@ -129,15 +129,23 @@ var running = func() int {
 	if err != nil {
 		return -1
 	}
-	return count(snap)
+	return count(snap, proc.Image)
 }
+
+// Running is how many Claude Code programs run now, -1 when this system does not
+// say: not known is not none.
+func Running() int { return running() }
 
 // count counts the Claude Code programs in snap: those named claude.exe
 // (claude elsewhere) whose parent is not one too, so that the default
 // profile's launcher, named claude.exe, and the program it starts count once
 // (found by the independent review of step 14d's third commit: they counted
-// twice). Claude Code run through Node is not seen.
-func count(snap proc.Snapshot) int {
+// twice). Claude Code run through Node is not seen. The desktop application's
+// program has the same name and is no Claude Code: it is told by its path, where
+// Windows keeps the applications of its store, and one whose path cannot be read
+// is counted. Any other is one, wherever it is: an editor's extension brings its
+// own.
+func count(snap proc.Snapshot, image func(pid int) (string, error)) int {
 	claude := func(name string) bool { return strings.EqualFold(name, "claude.exe") || name == "claude" }
 	names := map[int]string{}
 	for _, p := range snap {
@@ -145,9 +153,13 @@ func count(snap proc.Snapshot) int {
 	}
 	n := 0
 	for _, p := range snap {
-		if claude(p.Name) && !claude(names[p.PPID]) {
-			n++
+		if !claude(p.Name) || claude(names[p.PPID]) {
+			continue
 		}
+		if path, err := image(p.PID); err == nil && strings.Contains(strings.ToLower(filepath.ToSlash(path)), "/windowsapps/claude_") {
+			continue
+		}
+		n++
 	}
 	return n
 }
