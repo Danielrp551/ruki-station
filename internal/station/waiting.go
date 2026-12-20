@@ -60,8 +60,11 @@ func (s Station) WhatWaits(ctx context.Context, dir string, now time.Time) Told 
 		{"the profiles", func() (func(*notices.Waiting), error) { return s.profilesWait(dir) }},
 		{"the last cycles", func() (func(*notices.Waiting), error) { return s.groupsStale(now) }},
 		{"the folders to join", func() (func(*notices.Waiting), error) {
-			since, waits, err := s.JoinWaits()
-			return func(w *notices.Waiting) { w.JoinWaits = waits && now.Sub(since) >= staleAfter }, err
+			j, err := s.JoinWaits()
+			return func(w *notices.Waiting) {
+				late := j.Yes && now.Sub(j.Since) >= staleAfter
+				w.JoinWaits, w.JoinStuck = late && j.Running, late && !j.Running
+			}, err
 		}},
 		{"what the profiles may do", func() (func(*notices.Waiting), error) {
 			add, remember, err := s.widened()
@@ -83,6 +86,15 @@ func (s Station) WhatWaits(ctx context.Context, dir string, now time.Time) Told 
 		}},
 		{"the MCP servers", func() (func(*notices.Waiting), error) {
 			add, remember, err := s.serversWait(ctx)
+			return func(w *notices.Waiting) {
+				if add != nil {
+					add(w)
+				}
+				told.remember = append(told.remember, remember)
+			}, err
+		}},
+		{"the profiles' files", func() (func(*notices.Waiting), error) {
+			add, remember, err := s.filesWait(ctx)
 			return func(w *notices.Waiting) {
 				if add != nil {
 					add(w)
@@ -286,7 +298,7 @@ func heldAs(h render.Held) string {
 // session saw the same some time before.
 func (s Station) groupsStale(now time.Time) (func(*notices.Waiting), error) {
 	var out []notices.Group
-	var stopped, servers []string
+	var stopped, servers, files []string
 	var bad error
 	saw := s.readSeen()
 	for g := range groups {
@@ -316,11 +328,13 @@ func (s Station) groupsStale(now time.Time) (func(*notices.Waiting), error) {
 		if now.Sub(good) >= staleAfter && saw.before(o.groupName(), good, now) {
 			out = append(out, notices.Group{Name: o.groupName(), For: now.Sub(good), Cause: last.Cause, Idle: now.Sub(last.Ended) >= staleAfter})
 		} else if o.group == configGroup {
-			stopped, servers = s.settingsStopped(saw, now), s.serversStopped(saw, now)
+			stopped, servers, files = s.settingsStopped(saw, now), s.serversStopped(saw, now), s.filesStopped(saw, now)
 		}
 	}
 	saw.keep()
-	return func(w *notices.Waiting) { w.Groups, w.Stopped, w.ServersStopped = out, stopped, servers }, bad
+	return func(w *notices.Waiting) {
+		w.Groups, w.Stopped, w.ServersStopped, w.FilesStopped = out, stopped, servers, files
+	}, bad
 }
 
 // serversStopped are the profiles whose owner said yes to their MCP servers and

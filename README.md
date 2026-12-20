@@ -516,12 +516,14 @@ content in each: those files stay in the profile's own folder, and a rewind in
 one of these sessions to a point made in the other profile may put back the
 other's. Sessions whose conversation is gone stay aside too.
 
-Nothing is moved while Claude Code runs. One yes is enough: what cannot be done
-at once is done by the first scheduled cycle that finds none open, as right after
-Windows starts. One stopped midway is taken up by the next. `projects`,
-`sessions` and `skills` are never joined so. `--apart <id>` puts a profile's
-folders back as they were; what was written since stays in the shared ones.
-Nothing is deleted: what was moved aside is yours to remove.
+Nothing is moved while Claude Code runs (one run through Node is not seen: close
+it first). One yes is enough: what cannot be done at once is done by the first
+scheduled cycle that finds none open, as right after Windows starts. One stopped
+midway, of either, is taken up by the next. `projects`, `sessions` and `skills`
+are never joined so. `--apart <id>` puts a profile's folders back with the files
+that they had, and takes the yes back, for any folder still to be joined; what was
+written since stays in the shared ones. Nothing is deleted: what was moved aside
+is yours to remove, and with it goes the way back.
 
 ```
 ruki-station config profiles --create <id> [--like <id>] [--preview]
@@ -685,6 +687,31 @@ no network. The rest is yours to ask:
   word, or where no session of the profile has met it yet: it says so.
 - `--remove` takes one out of every profile on every machine. Its files and its
   data stay on the disk, not loaded.
+
+### Files that a profile carries
+
+```
+ruki-station config files [--json]
+ruki-station config files --preview <profile> | --apply <profile> | --disable <profile>
+ruki-station config files --take <code>=mine|group|apart
+```
+
+`config files` keeps alike, on every machine, the files that a profile carries: its
+`CLAUDE.md`, `rules`, `commands`, `agents`, `output-styles`, `workflows`, `themes` and
+`keybindings.json`. `--apply` begins it for one profile, and every scheduled cycle
+goes on with it. What changes on one side goes to the other; changes of other lines
+on two machines are joined by the group; what cannot be joined, or looks like a
+secret, or is gone with others at once, waits for a word: `--take` with `mine`,
+`group`, or `apart` for each to keep its own until you say otherwise. The `CLAUDE.md` and `rules` of the
+default profile go by its yes, and reach every profile of the machine.
+
+Nothing is written over or taken away before a copy of it is kept, in `files-aside`
+below what Ruki remembers of the profile: the command and the log say where. What
+the group's folder loses on one machine is put back, and is nobody's deletion. A link
+is not followed, what is no text is not carried, and what agents remember, in
+`agent-memory`, stays on each machine. Every machine of the group is to run a
+release that has this command before the first yes: an older one takes a file that
+its folder lost for one that somebody deleted.
 
 ### MCP servers
 

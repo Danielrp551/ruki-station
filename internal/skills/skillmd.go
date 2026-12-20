@@ -105,6 +105,18 @@ func oddFront(front string) bool {
 // runs tells whether a skill with these may run programs with no question.
 func (f features) runs() bool { return f.Hooks != "" || len(f.Inject) > 0 || f.shell() || f.Odd }
 
+// RunsPrograms tells whether a file with a frontmatter, as a command or an agent,
+// may run programs with no question, as a skill may, or names one of keys there,
+// in lower case.
+func RunsPrograms(data []byte, keys ...string) bool {
+	f := featuresOf(data)
+	if f.runs() {
+		return true
+	}
+	has := frontKeys(f.Front)
+	return slices.ContainsFunc(keys, func(key string) bool { _, ok := has[key]; return ok })
+}
+
 // shell tells whether its allowed tools let Claude run any command of a shell.
 func (f features) shell() bool { return shell.MatchString(f.Allowed) }
 

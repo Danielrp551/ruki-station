@@ -51,9 +51,25 @@ var MachineKeys = []string{"model", "effortLevel", "modelSettings", "fastMode", 
 
 // profileFiles are the files and folders of a profile that are carried as
 // files (design, milestone 4, R13); in the default profile, CLAUDE.md and
-// rules/ are the global layer every profile reads (decision M4-2).
-var profileFiles = []string{"CLAUDE.md", "rules", "commands", "agents", "output-styles", "workflows", "themes",
-	"agent-memory", "keybindings.json"}
+// rules/ are the global layer every profile reads (decision M4-2). What agents
+// remember, in agent-memory, is not: sessions write it all the time, on each
+// machine its own (design 61).
+var profileFiles = []string{"CLAUDE.md", "rules", "commands", "agents", "output-styles", "workflows", "themes", "keybindings.json"}
+
+// Carried are the files and folders of a profile that are carried as files: those
+// that every profile reads, which the default one alone has, and its own.
+func Carried(isDefault bool) (global, own []string) {
+	for _, name := range profileFiles {
+		if isDefault && globalFile(name) {
+			global = append(global, name)
+		} else {
+			own = append(own, name)
+		}
+	}
+	return global, own
+}
+
+func globalFile(name string) bool { return name == "CLAUDE.md" || name == "rules" }
 
 // neverShared are the settings adoption never proposes for the shared layer
 // (R4): they widen or name what a profile may do, run, reach or log in as.
@@ -307,11 +323,14 @@ func (a *adopter) profile(p claudestate.Profile) (ProfileDecl, error) {
 			warn("%s is a link: what it points to is not carried", l)
 		}
 		mine = append(mine, files...)
-		if pd.Default && (name == "CLAUDE.md" || name == "rules") {
+		if pd.Default && globalFile(name) {
 			a.d.Global = append(a.d.Global, files...)
 			continue
 		}
 		pd.Files = append(pd.Files, files...)
+	}
+	if files, _ := walkFiles(filepath.Join(p.ConfigDir, "agent-memory"), "agent-memory"); len(files) > 0 {
+		warn("agent-memory is not carried: what its agents remember stays on each machine")
 	}
 	for _, f := range mine {
 		data, err := readLimited(filepath.Join(p.ConfigDir, filepath.FromSlash(f.Path)), maxFile)

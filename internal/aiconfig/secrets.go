@@ -351,6 +351,9 @@ func secretsIn(text string) []string {
 	return found
 }
 
+// LooksSecret tells whether text holds a secret by its look.
+func LooksSecret(text string) bool { return looksSecret(text) }
+
 // looksSecret tells whether text holds a secret by its look.
 func looksSecret(text string) bool { return len(secretsIn(text)) > 0 }
 

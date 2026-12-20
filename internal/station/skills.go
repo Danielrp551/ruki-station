@@ -268,7 +268,13 @@ func (s Station) ConfigSync(ctx context.Context, o WorkspaceOptions, began time.
 
 func (s Station) configSync(ctx context.Context, o WorkspaceOptions, began time.Time, w skillsWords) (r reconcile.WorkspaceReport, did Skilled, err error) {
 	c := s.Config()
-	cycle := func() (reconcile.WorkspaceReport, error) { return c.WorkspaceSync(ctx, o) }
+	cycle := func() (reconcile.WorkspaceReport, error) {
+		r, err := c.WorkspaceSync(ctx, o)
+		if err == nil {
+			s.mendFiles(ctx, r.Lost)
+		}
+		return r, err
+	}
 	on, err := s.SkillsOn()
 	if err != nil || !on {
 		// Not a member, or not on: the cycle says what is wrong, if anything is.

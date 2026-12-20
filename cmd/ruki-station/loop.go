@@ -44,16 +44,20 @@ func settingsLoop(ctx context.Context, g rootedCmd, st station.Station, o statio
 	}
 	// First, while none was started by this: the folders that wait for a moment
 	// with no Claude Code.
-	if _, waits, err := st.JoinWaits(); err != nil || waits {
+	if w, err := st.JoinWaits(); err != nil || w.Any() {
 		var did, notes []string
+		var left station.JoinLeft
 		if err == nil {
-			err = st.JoinFolders(ctx, func(o join.Outcome) { did = append(did, joinSaid(o, false)...) })
+			left, err = st.JoinFolders(ctx, began, func(o join.Outcome) { did = append(did, joinSaid(o, false)...) })
 		}
-		switch {
-		case errors.Is(err, join.ErrRunning):
-			notes = []string{"they wait for a moment with no Claude Code open"}
-		case err != nil:
-			notes = []string{"not all could be joined now: " + oneLine(err)}
+		if left.Running {
+			notes = append(notes, "they wait for a moment with no Claude Code open")
+		}
+		if left.Time || left.Stopped {
+			notes = append(notes, "the time ended: the next cycle goes on")
+		}
+		if err != nil && !errors.Is(err, station.ErrJoining) { // a person's command is at them
+			notes = append(notes, "not all could be joined now: "+oneLine(err))
 		}
 		say("folders of the profiles", did, notes)
 	}
@@ -91,6 +95,15 @@ func settingsLoop(ctx context.Context, g rootedCmd, st station.Station, o statio
 		notes = append(notes, "nothing more is done of them now: "+oneLine(err))
 	}
 	say("MCP servers of the profiles", done, notes)
+	// So do the files that they carry.
+	filesErr := st.FilesLoop(ctx, began, func(f station.Files) {
+		done, notes := saidFiles(f)
+		say("files of "+f.ID, done, notes)
+	})
+	if notes = nil; filesErr != nil {
+		notes = []string{"which to bring together is not known: " + oneLine(filesErr)}
+	}
+	say("files of the profiles", nil, notes)
 	if unknown {
 		return
 	}

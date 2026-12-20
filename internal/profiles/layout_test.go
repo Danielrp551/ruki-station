@@ -245,7 +245,13 @@ func TestCountCountsEachClaudeCodeOnce(t *testing.T) {
 		}
 		return "", errors.New("not read")
 	}
-	if n := count(snap, image); n != 3 {
-		t.Errorf("counted %d with the desktop application open, want 3", n)
+	if n := count(snap, image); n != 4 { // its own, 11, counts too
+		t.Errorf("counted %d with the desktop application open, want 4", n)
+	}
+	desktop := proc.Snapshot{{PID: 10, PPID: 2, Name: "claude.exe"}, {PID: 11, PPID: 10, Name: "claude.exe"}}
+	if n := count(desktop, func(int) (string, error) {
+		return `C:\Program Files\WindowsApps\Claude_1.2.3.0_x64__abc\app\Claude.exe`, nil
+	}); n != 0 {
+		t.Errorf("counted %d with the desktop application alone, want 0", n)
 	}
 }

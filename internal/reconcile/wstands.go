@@ -146,9 +146,15 @@ func (s *session) asBefore(id string, parents []string) bool {
 
 // overruled tells whether content, which path held here, lost to another made
 // apart: going up from the version that this machine has, a merge that kept
-// another content comes before any version that holds it. Not so where that was
-// no change: one made and undone, or a file deleted and brought back.
+// another content comes before any version that holds it, and this one was kept
+// beside, whatever became of that copy since. Not so where that was no change: one
+// made and undone, or a file deleted and brought back; nor where the merge joined
+// the two, has both between its marks, or kept one that had the other's change: it
+// lost nothing, and put nothing beside.
 func (s *session) overruled(path, content string) bool {
+	if len(s.graph.byPath[workspace.CopyName(path, content)]) == 0 {
+		return false
+	}
 	seen, queue := map[string]bool{}, []string{s.state.Local[path]}
 	for len(queue) > 0 {
 		id := queue[0]

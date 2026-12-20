@@ -8,9 +8,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/Danielrp551/ruki-station/internal/atomicfile"
+	"github.com/Danielrp551/ruki-station/internal/carried"
 	"github.com/Danielrp551/ruki-station/internal/lockfile"
 	"github.com/Danielrp551/ruki-station/internal/reconcile"
 )
@@ -298,7 +300,8 @@ func (s Station) moveAside(mark leaving) (string, error) {
 func (s Station) letRunsEnd() {
 	locks, _ := filepath.Glob(filepath.Join(s.appliedPath(), "*", "lock"))
 	servers, _ := filepath.Glob(filepath.Join(s.appliedPath(), "*", "servers.lock"))
-	locks = append(locks, servers...)
+	files, _ := filepath.Glob(filepath.Join(s.appliedPath(), "*", carried.LockFile))
+	locks = slices.Concat(locks, servers, files)
 	until := time.Now().Add(applyPatience + doctorTimeout)
 	for _, lock := range locks {
 		l, err := lockfile.Acquire(lock)

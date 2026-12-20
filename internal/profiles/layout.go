@@ -144,22 +144,22 @@ func Running() int { return running() }
 // program has the same name and is no Claude Code: it is told by its path, where
 // Windows keeps the applications of its store, and one whose path cannot be read
 // is counted. Any other is one, wherever it is: an editor's extension brings its
-// own.
+// own, and so does that application, which stands for none that it starts.
 func count(snap proc.Snapshot, image func(pid int) (string, error)) int {
 	claude := func(name string) bool { return strings.EqualFold(name, "claude.exe") || name == "claude" }
-	names := map[int]string{}
+	code := map[int]bool{}
 	for _, p := range snap {
-		names[p.PID] = p.Name
+		if !claude(p.Name) {
+			continue
+		}
+		path, err := image(p.PID)
+		code[p.PID] = err != nil || !strings.Contains(strings.ToLower(strings.ReplaceAll(path, `\`, "/")), "/windowsapps/claude_")
 	}
 	n := 0
 	for _, p := range snap {
-		if !claude(p.Name) || claude(names[p.PPID]) {
-			continue
+		if code[p.PID] && !code[p.PPID] {
+			n++
 		}
-		if path, err := image(p.PID); err == nil && strings.Contains(strings.ToLower(filepath.ToSlash(path)), "/windowsapps/claude_") {
-			continue
-		}
-		n++
 	}
 	return n
 }

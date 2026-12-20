@@ -68,7 +68,7 @@ func TestTheProfilesFoldersAreJoined(t *testing.T) {
 	}
 	has(t, "--join again", does("--join"), "there is nothing to join")
 
-	has(t, "--apart", does("--apart", "work"), "file-history of work is its own again, as it was", "as a point made since to go back to")
+	has(t, "--apart", does("--apart", "work"), "file-history of work is its own again, with the files that it had", "as a point made since to go back to")
 	if data, err := os.ReadFile(at(".claude-work/file-history/both/a@v1")); err != nil || string(data) != "work's" {
 		t.Errorf("%s, %v", data, err)
 	}

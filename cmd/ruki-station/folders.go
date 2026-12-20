@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Danielrp551/ruki-station/internal/join"
 	"github.com/Danielrp551/ruki-station/internal/station"
@@ -50,18 +51,30 @@ func foldersJoin(st station.Station, preview bool, stdout, stderr io.Writer) int
 		return fail(stderr, err)
 	}
 	fmt.Fprintln(stdout)
-	err = st.JoinFolders(ctx, func(o join.Outcome) {
+	left, err := st.JoinFolders(ctx, time.Time{}, func(o join.Outcome) {
 		for _, line := range joinSaid(o, false) {
 			fmt.Fprintln(stdout, line)
 		}
 	})
-	if errors.Is(err, join.ErrRunning) {
+	if left.Running {
 		fmt.Fprintln(stdout, "Claude Code runs now, and a folder in use is not moved: the first scheduled cycle that finds none open does the rest, as the one at the start of Windows.")
+	}
+	if left.Time {
+		fmt.Fprintln(stdout, "The time of this run ended: the next scheduled cycle goes on from there.")
+	}
+	if left.Stopped {
+		fmt.Fprintln(stdout, "Stopped: the next scheduled cycle goes on from there, as the yes stands. To take it back: config profiles --apart <id>")
+	}
+	if errors.Is(err, station.ErrJoining) {
+		fmt.Fprintln(stdout, "The scheduled cycle, or another command, is at them now, and goes on.")
 		return 0
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, "ruki-station: the next scheduled cycle tries again what could not be done:", oneLine(err))
 		return 1
+	}
+	if left.Any() {
+		return 0
 	}
 	fmt.Fprintln(stdout, "The profiles' folders are one. To put a profile's back as they were: config profiles --apart <id>")
 	return 0
@@ -80,6 +93,9 @@ func joinSaid(o join.Outcome, would bool) []string {
 	if o.Path == "" {
 		return nil
 	}
+	if o.Back {
+		return []string{of + ": put back, as a command before was doing" + besideSaid(o.Aside)}
+	}
 	if len(o.Aside) == 0 && !would {
 		return []string{of + ": linked to the one that the others share"}
 	}
@@ -91,7 +107,7 @@ func joinSaid(o join.Outcome, would bool) []string {
 			files += some
 		}
 		names := slices.Sorted(maps.Keys(o.Apart))
-		out = append(out, fmt.Sprintf("  %d files of %d sessions have other content there and stay in the profile's own folder; a rewind in one of these to a point made in the other profile may put back the other's: %s", files, n, reasonSaid(strings.Join(names, ", "))))
+		out = append(out, fmt.Sprintf("  %d files of %d sessions have other content there and stay in the profile's own folder; a rewind in one of these to a point made in the other profile may put back the other's: %s", files, n, printable(strings.Join(names, ", "))))
 	}
 	if o.Idle > 0 {
 		out = append(out, fmt.Sprintf("  %d sessions have no conversation any more, and stay in the profile's own folder", o.Idle))
@@ -105,18 +121,35 @@ func joinSaid(o join.Outcome, would bool) []string {
 	return out
 }
 
+// besideSaid names what stays beside a folder that was put back.
+func besideSaid(left []string) string {
+	if len(left) == 0 {
+		return ""
+	}
+	return "; what a session wrote meanwhile is in it, but for what has another content of a name, which is at " + printable(strings.Join(left, ", "))
+}
+
 func foldersApart(st station.Station, id string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	back, err := st.FoldersApart(ctx, id)
+	back, stopped, err := st.FoldersApart(ctx, id)
+	if stopped {
+		fmt.Fprintln(stdout, "What was still to be joined, of any profile, is not joined any more: at the owner's word again, config profiles --join.")
+	}
 	for _, d := range back {
 		if len(d.Aside) == 0 {
 			fmt.Fprintf(stdout, "%s of %s: it had none of its own, and has none again.\n", d.Name, id)
 			continue
 		}
-		fmt.Fprintf(stdout, "%s of %s is its own again, as it was. What was written since is in the folder that the others share, and is not found from this profile, as a point made since to go back to.\n", d.Name, id)
+		fmt.Fprintf(stdout, "%s of %s is its own again, with the files that it had. What was written since is in the folder that the others share, and is not found from this profile, as a point made since to go back to.\n", d.Name, id)
+		if left := besideSaid(d.Aside[1:]); left != "" {
+			fmt.Fprintf(stdout, "  %s of %s%s\n", d.Name, id, left)
+		}
 	}
 	switch {
+	case errors.Is(err, station.ErrJoining):
+		fmt.Fprintln(stderr, "ruki-station: the scheduled cycle, or another command, is at the folders: run this again in a while")
+		return 1
 	case errors.Is(err, join.ErrRunning):
 		fmt.Fprintln(stderr, "ruki-station: Claude Code runs: close it, and run this again")
 		return 1

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"github.com/Danielrp551/ruki-station/internal/atomicfile"
 	"github.com/Danielrp551/ruki-station/internal/decl"
 	"github.com/Danielrp551/ruki-station/internal/join"
+	"github.com/Danielrp551/ruki-station/internal/lockfile"
 	"github.com/Danielrp551/ruki-station/internal/profiles"
 )
 
@@ -30,6 +32,28 @@ const joinTime = 5 * time.Minute
 // folders that nothing was done of yet. It ends with the last one.
 type joinYes struct {
 	At time.Time `json:"at"`
+	// Running tells that what was not done yet waits for no Claude Code to run,
+	// and for nothing else.
+	Running bool `json:"running"`
+}
+
+// ErrJoining reports that another command, or the cycle, is at the folders.
+var ErrJoining = errors.New("station: another command is at the profiles' folders")
+
+// lockJoin keeps two runs apart: one would take the other's mark away, or move
+// aside the link that the other made.
+func (s Station) lockJoin() (release func(), err error) {
+	if err := os.MkdirAll(s.joinDir(), 0o700); err != nil {
+		return nil, fmt.Errorf("station: %w", err)
+	}
+	l, err := lockfile.Acquire(filepath.Join(s.joinDir(), "lock"))
+	if errors.Is(err, lockfile.ErrHeld) {
+		return nil, ErrJoining
+	}
+	if err != nil {
+		return nil, fmt.Errorf("station: %w", err)
+	}
+	return func() { _ = l.Release() }, nil
 }
 
 func (s Station) joinDir() string     { return filepath.Join(s.Config().syncDir(), "folders") }
@@ -46,8 +70,9 @@ func ClaudeRuns(is func() bool) (back func()) {
 	return func() { noClaude = was }
 }
 
-// joiner joins folders on this machine, with the conversations that stores has.
-func (s Station) joiner(projects string) (join.Joiner, error) {
+// joiner joins folders on this machine, with the conversations that the projects
+// folders have.
+func (s Station) joiner(projects []string) (join.Joiner, error) {
 	talks, err := conversations(projects)
 	if err != nil {
 		return join.Joiner{}, err
@@ -55,25 +80,32 @@ func (s Station) joiner(projects string) (join.Joiner, error) {
 	return join.Joiner{Dir: s.joinDir(), None: noClaude, Talks: func(id string) bool { return talks[id] }}, nil
 }
 
-// conversations are the ids of the sessions whose conversation is in the
-// projects folder still: each is a file of its project's, named by its id.
-func conversations(projects string) (map[string]bool, error) {
+// conversations are the ids of the sessions whose conversation is in one of the
+// projects folders still: each is a file of its project's, named by its id.
+func conversations(projects []string) (map[string]bool, error) {
 	out := map[string]bool{}
-	if projects == "" {
+	if len(projects) == 0 {
 		return nil, errors.New("station: no profile here has a projects folder: which sessions have their conversation still cannot be told")
 	}
-	folders, err := os.ReadDir(projects)
-	if err != nil {
-		return nil, fmt.Errorf("station: %w", err)
-	}
-	for _, f := range folders {
-		files, err := os.ReadDir(filepath.Join(projects, f.Name()))
+	for _, folder := range projects {
+		all, err := os.ReadDir(folder)
 		if err != nil {
-			continue // a file, or a project that goes meanwhile
+			return nil, fmt.Errorf("station: %w", err)
 		}
-		for _, e := range files {
-			if id, is := strings.CutSuffix(e.Name(), ".jsonl"); is {
-				out[id] = true
+		for _, p := range all {
+			path := filepath.Join(folder, p.Name())
+			files, err := os.ReadDir(path)
+			if err != nil {
+				if info, serr := os.Stat(path); errors.Is(serr, fs.ErrNotExist) || serr == nil && !info.IsDir() {
+					continue // a project that goes meanwhile, or a file
+				}
+				// Its sessions would be taken for silent.
+				return nil, fmt.Errorf("station: which sessions have their conversation still cannot be told: %w", err)
+			}
+			for _, e := range files {
+				if id, is := strings.CutSuffix(e.Name(), ".jsonl"); is {
+					out[id] = true
+				}
 			}
 		}
 	}
@@ -87,13 +119,12 @@ func conversations(projects string) (map[string]bool, error) {
 type FoldersToJoin struct {
 	Own, Missing []join.Folder
 	Odd          []string
-	projects     string
+	projects     []string
 }
 
 // ToJoin reads them, and changes nothing. A store that no profile has (the PC's
 // tasks) is to be the default profile's own folder.
-func (s Station) ToJoin() (FoldersToJoin, error) {
-	var out FoldersToJoin
+func (s Station) ToJoin() (out FoldersToJoin, err error) {
 	root, machine, err := s.ConfigDeclarations()
 	if err != nil {
 		return out, err
@@ -110,12 +141,19 @@ func (s Station) ToJoin() (FoldersToJoin, error) {
 	for _, st := range l.Stores {
 		store[st.Name] = st.Folder
 	}
-	out.projects = store["projects"]
+	projects := map[string]bool{}
+	if p := store["projects"]; p != "" {
+		projects[p] = true
+	}
+	defer func() { out.projects = slices.Sorted(maps.Keys(projects)) }()
 	for _, p := range l.Profiles {
 		if p.ID == "codex" || !p.Exists {
 			continue // Codex's profile stays as it is (M4-8)
 		}
 		for _, sh := range p.Shared {
+			if sh.Name == "projects" && sh.Real != "" && sh.Kind != profiles.NotAFolder {
+				projects[sh.Real] = true // its conversations are there, wherever it is
+			}
 			to := store[sh.Name]
 			if to == "" {
 				to = filepath.Join(s.UserHome, ".claude", sh.Name)
@@ -162,11 +200,13 @@ func (s Station) PreviewJoin(ctx context.Context) ([]join.Outcome, FoldersToJoin
 
 // JoinYes remembers the owner's yes, so that what cannot be done now is done by
 // the first cycle that can.
-func (s Station) JoinYes() error {
+func (s Station) JoinYes() error { return s.keepJoinYes(joinYes{At: time.Now()}) }
+
+func (s Station) keepJoinYes(y joinYes) error {
 	if err := os.MkdirAll(s.joinDir(), 0o700); err != nil {
 		return fmt.Errorf("station: %w", err)
 	}
-	data, err := json.Marshal(joinYes{At: time.Now()})
+	data, err := json.Marshal(y)
 	if err != nil {
 		return fmt.Errorf("station: %w", err)
 	}
@@ -176,83 +216,143 @@ func (s Station) JoinYes() error {
 	return nil
 }
 
-// JoinWaits tells whether the owner said yes and something is still to be done.
-func (s Station) JoinWaits() (since time.Time, waits bool, err error) {
+func (s Station) joinSaidYes() (y joinYes, said bool, err error) {
 	data, err := atomicfile.ReadFileLimit(s.joinYesPath(), maxDeclaration)
 	if errors.Is(err, fs.ErrNotExist) {
-		return time.Time{}, false, nil
+		return y, false, nil
 	}
 	if err != nil {
-		return time.Time{}, false, fmt.Errorf("station: %w", err)
+		return y, false, fmt.Errorf("station: %w", err)
 	}
-	var y joinYes
 	if err := json.Unmarshal(data, &y); err != nil {
-		return time.Time{}, false, fmt.Errorf("station: %s does not read: %w", s.joinYesPath(), err)
+		return y, false, fmt.Errorf("station: %s does not read: %w", s.joinYesPath(), err)
 	}
-	return y.At, true, nil
+	return y, true, nil
 }
 
-// JoinFolders does what the owner said yes to, as far as it can now: what a run
-// before left under way first, then each folder. each is told of one as it ends.
-// It returns join.ErrRunning when some wait for a moment with no Claude Code.
-func (s Station) JoinFolders(ctx context.Context, each func(join.Outcome)) error {
-	if _, waits, err := s.JoinWaits(); err != nil || !waits {
-		return err
+func (s Station) joinNoMore() error {
+	if err := os.Remove(s.joinYesPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("station: %w", err)
 	}
-	ctx, stop := context.WithTimeout(ctx, joinTime)
+	return nil
+}
+
+// JoinWait is what is still to be done of the folders.
+type JoinWait struct {
+	// Yes tells that the owner said yes and something is still to be joined, since
+	// Since, and Running that it waits for no Claude Code to run alone. Under
+	// tells that a run was cut in the middle, of a joining or of a way back.
+	Yes, Running, Under bool
+	Since               time.Time
+}
+
+// Any tells whether there is anything for a cycle to do.
+func (w JoinWait) Any() bool { return w.Yes || w.Under }
+
+// JoinWaits tells what is still to be done of the folders.
+func (s Station) JoinWaits() (JoinWait, error) {
+	y, said, err := s.joinSaidYes()
+	if err != nil {
+		return JoinWait{}, err
+	}
+	under, err := join.Joiner{Dir: s.joinDir()}.Under()
+	return JoinWait{Yes: said, Running: y.Running, Under: under, Since: y.At}, err
+}
+
+// JoinLeft is why some folders were left for a next run: Claude Code runs, the time
+// of this one ended, or a person stopped it.
+type JoinLeft struct{ Running, Time, Stopped bool }
+
+// Any tells whether some were.
+func (l JoinLeft) Any() bool { return l.Running || l.Time || l.Stopped }
+
+// JoinFolders does what the owner said yes to, as far as it can now: what a run
+// before left under way first, then each folder. began is when the cycle that it is
+// a part of did, zero for none: both end by the time of its task. each is told of
+// one as it ends.
+func (s Station) JoinFolders(ctx context.Context, began time.Time, each func(join.Outcome)) (left JoinLeft, err error) {
+	w, err := s.JoinWaits()
+	if err != nil || !w.Any() {
+		return left, err
+	}
+	release, err := s.lockJoin()
+	if err != nil {
+		return left, err
+	}
+	defer release()
+	until := time.Now().Add(joinTime)
+	if last := began.Add(taskTime); !began.IsZero() && last.Before(until) {
+		until = last
+	}
+	whole := ctx
+	ctx, stop := context.WithDeadline(ctx, until)
 	defer stop()
+	ended := func() bool {
+		left.Stopped = whole.Err() != nil
+		left.Time = !left.Stopped && ctx.Err() != nil
+		return left.Stopped || left.Time
+	}
+	defer func() {
+		if y, said, rerr := s.joinSaidYes(); rerr == nil && said {
+			y.Running = left.Running && err == nil
+			err = errors.Join(err, s.keepJoinYes(y))
+		}
+	}()
 	all, err := s.ToJoin()
 	if err != nil {
-		return err
+		return left, err
 	}
 	// What a run before left under way goes first: nothing else begins over it.
 	j, err := s.joiner(all.projects)
 	if err != nil {
-		return err
+		return left, err
+	}
+	// tell keeps apart why one was left from what went wrong.
+	tell := func(err error) (bad error) {
+		switch {
+		case err == nil:
+		case ended():
+		case errors.Is(err, join.ErrRunning):
+			left.Running = true
+		default:
+			return err
+		}
+		return nil
 	}
 	if o, err := j.Resume(ctx); err != nil {
-		return err
+		return left, tell(err)
 	} else if o != nil {
 		each(*o)
 		if all, err = s.ToJoin(); err != nil { // as it is now
-			return err
+			return left, err
 		}
 	}
+	// The yes as it is now: a way back took it away, and may have been waited for.
+	if _, said, err := s.joinSaidYes(); err != nil || !said {
+		return left, err
+	}
 	var bad error
-	waits := false
 	for _, f := range slices.Concat(all.Missing, all.Own) {
-		if ctx.Err() != nil {
-			waits = true
-			break
+		if left.Running || ended() {
+			break // the links come first, and need nothing to wait for
 		}
 		// The store that no profile had yet, as the default's own.
 		if err := os.MkdirAll(f.Store, 0o700); err != nil {
 			bad = errors.Join(bad, fmt.Errorf("station: %w", err))
 			continue
 		}
-		switch o, err := j.Join(ctx, f); {
-		case errors.Is(err, join.ErrRunning):
-			waits = true
-		case err != nil:
-			bad = errors.Join(bad, fmt.Errorf("%s of %s: %w", f.Name, f.Profile, err))
-		default:
+		o, err := j.Join(ctx, f)
+		if err == nil {
 			each(o)
-		}
-		if waits {
-			break // the links come first, and need nothing to wait for
+		} else if err := tell(err); err != nil {
+			bad = errors.Join(bad, fmt.Errorf("%s of %s: %w", f.Name, f.Profile, err))
 		}
 	}
 	bad = errors.Join(bad, s.declareJoined(ctx, j))
-	switch {
-	case waits:
-		return errors.Join(bad, join.ErrRunning)
-	case bad != nil:
-		return bad // the next cycle tries what could not be done
+	if bad != nil || left.Any() {
+		return left, bad // the next cycle tries what could not be done
 	}
-	if err := os.Remove(s.joinYesPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("station: %w", err)
-	}
-	return nil
+	return left, s.joinNoMore()
 }
 
 // declareJoined says, in the declaration of each profile, that it shares each
@@ -286,26 +386,55 @@ func (s Station) declareJoined(ctx context.Context, j join.Joiner) error {
 	})
 }
 
-// FoldersApart puts the folders of the profile id that were joined here back as
-// they were, and gives them, also those before one that could not be. The
-// declaration stays, as the profile shares them on the other machines.
-func (s Station) FoldersApart(ctx context.Context, id string) (back []join.Joined, err error) {
+// FoldersApart puts the folders of the profile id that were joined here back with
+// the files that they had, and gives them, also those before one that could not
+// be: the first of Aside is what was put back, and the others stay beside, with
+// what a session wrote there alone. The owner's yes goes first, told by stopped: a
+// cycle would join them again.
+// The declaration stays, as the profile shares them on the other machines.
+func (s Station) FoldersApart(ctx context.Context, id string) (back []join.Joined, stopped bool, err error) {
+	release, err := s.lockJoin()
+	if err != nil {
+		return nil, false, err
+	}
+	defer release()
+	if _, stopped, err = s.joinSaidYes(); stopped || err != nil { // one that does not read, too
+		if err := s.joinNoMore(); err != nil {
+			return nil, false, err
+		}
+	}
 	j := join.Joiner{Dir: s.joinDir(), None: noClaude}
-	if _, err := j.Resume(ctx); err != nil {
-		return nil, err
+	if under, err := j.Under(); err != nil {
+		return nil, stopped, err
+	} else if under {
+		// A joining that was cut is ended by the same rule that it was begun with.
+		all, err := s.ToJoin()
+		if err != nil {
+			return nil, stopped, err
+		}
+		if j, err = s.joiner(all.projects); err != nil {
+			return nil, stopped, err
+		}
+		if _, err := j.Resume(ctx); err != nil {
+			return nil, stopped, err
+		}
 	}
 	done, err := j.Done()
 	if err != nil {
-		return nil, err
+		return nil, stopped, err
 	}
 	for _, d := range done {
 		if d.Profile != id {
 			continue
 		}
-		if err := j.Back(ctx, id, d.Name); err != nil {
-			return back, fmt.Errorf("station: %s: %w", d.Name, err)
+		beside, err := j.Back(ctx, id, d.Name)
+		if err != nil {
+			return back, stopped, fmt.Errorf("station: %s: %w", d.Name, err)
+		}
+		if len(d.Aside) > 0 {
+			d.Aside = slices.Concat(d.Aside[:1], beside)
 		}
 		back = append(back, d)
 	}
-	return back, nil
+	return back, stopped, nil
 }

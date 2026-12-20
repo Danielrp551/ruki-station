@@ -2,6 +2,7 @@ package station
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Danielrp551/ruki-station/internal/atomicfile"
+	"github.com/Danielrp551/ruki-station/internal/carried"
 	"github.com/Danielrp551/ruki-station/internal/lockfile"
 	"github.com/Danielrp551/ruki-station/internal/reconcile"
 	"github.com/Danielrp551/ruki-station/internal/skills"
@@ -57,7 +59,15 @@ func (s Station) policy(root string, o WorkspaceOptions) reconcile.WorkspacePoli
 		if on, err := s.SkillsOn(); err == nil && on {
 			memory = s.skillsMemory() // where they are off, nobody deletes one
 		}
-		p.Deletes, p.Puts = skills.Deletes(memory), skills.Puts(root)
+		zipGoes, zipPut := skills.Deletes(memory), skills.Puts(root)
+		// So are the files that a profile carries: one that the root lost is
+		// nobody's deletion (design 61).
+		of := func(id string) string { return filepath.Join(s.appliedPath(), id) }
+		fileGoes, filePut := carried.Deletes(of), carried.Puts(root, of)
+		p.Deletes = func(path string, holds func(sum [sha256.Size]byte) bool) bool {
+			return zipGoes(path, holds) && fileGoes(path, holds)
+		}
+		p.Puts = func(path string) bool { return zipPut(path) && filePut(path) }
 	}
 	return p
 }

@@ -342,3 +342,32 @@ func TestWhatIsBeingDeleted(t *testing.T) {
 		t.Error("a hash that is none was taken")
 	}
 }
+
+// A merge that joined two changes overrules neither: what each had is in it.
+func TestWhatAMergeJoinedIsNotOverruled(t *testing.T) {
+	t.Parallel()
+	laptop, pc := skillStations(t)
+	const p = "global/files/a.md"
+	base, one, two := "a\nb\nc\nd\ne\n", "A\nb\nc\nd\ne\n", "a\nb\nc\nd\nE\n"
+	laptop.put(t, p, base)
+	laptop.cycle(t)
+	pc.cycle(t)
+	laptop.put(t, p, one)
+	pc.put(t, p, two)
+	for range 2 {
+		laptop.cycle(t)
+		pc.cycle(t)
+	}
+	if got := laptop.files(t)[p]; got != "A\nb\nc\nd\nE\n" || pc.files(t)[p] != got {
+		t.Fatalf("%q, %q", got, pc.files(t)[p])
+	}
+	hash := func(text string) string { sum := sha256.Sum256([]byte(text)); return hex.EncodeToString(sum[:]) }
+	for _, w := range []wstation{laptop, pc} {
+		for _, had := range []string{one, two, base} {
+			got, err := Stands(w.Identity, w.State, "global/files", map[string]string{p: hash(w.files(t)[p])}, map[string]Known{p: {Alike: hash(had)}})
+			if err != nil || got[p].Overruled || !got[p].Settled {
+				t.Errorf("%q: %+v, %v", had, got[p], err)
+			}
+		}
+	}
+}

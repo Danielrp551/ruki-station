@@ -36,9 +36,13 @@ type Waiting struct {
 	Stopped []string
 	// ServersStopped are those whose MCP servers it has not.
 	ServersStopped []string
+	// FilesStopped are those whose files it has not.
+	FilesStopped []string
 	// JoinWaits is set when the profiles' folders wait, for a day or more after
 	// their owner's yes, for a moment with no Claude Code open.
 	JoinWaits bool
+	// JoinStuck is set when they were not joined for as long, for another reason.
+	JoinStuck bool
 	// Widened are the profiles for which the group published, since it was
 	// last said, what widens what they may do.
 	Widened []Widened
@@ -55,6 +59,8 @@ type Waiting struct {
 	Skills Skills
 	// Servers are the MCP servers that something is said of.
 	Servers Servers
+	// Files are the files of the profiles that something is said of.
+	Files Files
 	// WidenedUnknown is set when what was last said of it does not read: what
 	// is new cannot be told.
 	WidenedUnknown bool
@@ -329,8 +335,14 @@ func Lines(w Waiting) (lines []Line, all bool) {
 	if w.JoinWaits {
 		add("ruki-station config profiles --preview", "the folders that the profiles are to share wait for a moment with no Claude Code open: they are joined by the scheduled cycle, as right after Windows starts")
 	}
+	if w.JoinStuck {
+		add("ruki-station config profiles --join", "the folders that the profiles are to share are not joined yet, a day or more after your yes: doing it now says why")
+	}
 	for _, p := range w.ServersStopped {
 		add(lookServers, "the scheduled cycle has not brought together the MCP servers of %s for a day or more", the(p))
+	}
+	for _, p := range w.FilesStopped {
+		add(lookFiles, "the scheduled cycle has not brought together the files of %s for a day or more", the(p))
 	}
 	if w.NoCheck {
 		add("ruki-station config status", "the Claude Code installed here cannot check a settings file, so nothing is written into one")
@@ -340,6 +352,9 @@ func Lines(w Waiting) (lines []Line, all bool) {
 	}
 	for _, l := range w.Servers.waiting() {
 		add(lookServers, "%s", l)
+	}
+	for _, l := range w.Files.waiting() {
+		add(lookFiles, "%s", l)
 	}
 	once := len(out)
 	for _, c := range w.Came {
@@ -377,6 +392,9 @@ func Lines(w Waiting) (lines []Line, all bool) {
 	}
 	for _, l := range w.Servers.told() {
 		add(lookServers, "%s", l)
+	}
+	for _, l := range w.Files.told() {
+		add(lookFiles, "%s", l)
 	}
 	for _, v := range w.Widened {
 		add("ruki-station config versions profiles/"+v.Profile+"/settings.json", "what %s may do grew since this was last said: %s", the(v.Profile), counted(v.Kinds))

@@ -31,6 +31,7 @@ The AI tools' configuration (milestone 4):
   ruki-station config launchers --preview | --apply [--claude <claude.exe>] | --renew
   ruki-station config profiles --preview [--json]
   ruki-station config profiles --create <id> [--like <id>] [--preview]
+  ruki-station config profiles --join [--preview] | --apart <id>
   ruki-station config apply --profile <id> [--preview] [--json] [--take <name>=live|declared|keep]...
   ruki-station config apply --profile <id> --show <name> | --log | --widens | --undo <capture> | --repair
   ruki-station config apply --enable <id> | --disable <id>
@@ -39,6 +40,8 @@ The AI tools' configuration (milestone 4):
   ruki-station config plugins --remove <plugin>@<marketplace>
   ruki-station config skills [--json] | --on [--preview] | --off
   ruki-station config skills --keep <skill> --here|--group | --restore <skill> | --let-go
+  ruki-station config files [--json] | --preview <id> | --apply <id> | --disable <id>
+  ruki-station config files --take <code>=mine|group|apart
   ruki-station config mcp [--json] | --preview <id> | --apply <id> | --check <server>
   ruki-station config mcp --take <code>=live|declared|here | --allow <code> | --everywhere <code>
   ruki-station config mcp --key <server> [--profile <id>] | --forget <key id> | --give-back <id>
@@ -152,6 +155,13 @@ machine's approval taken back, with the commands that give a new one.
 --preview says it all and changes nothing. Its output ends with the commands
 that come next.
 
+config profiles --join makes the history folders that each profile has of its own
+one with those that the others share, so that a rewind finds its points from any
+of them. Nothing of the shared ones is written over, and each profile's own is
+kept beside, whole. It is done when no Claude Code runs: at once, or by the first
+scheduled cycle that finds none. --preview says what it would do, and --apart <id>
+puts a profile's back and takes that yes away.
+
 config apply brings one profile's settings.json and what the config group
 declares of it together. What the group changed goes into the file, keeping
 every byte it does not change, once Claude Code has checked the result over a
@@ -204,6 +214,14 @@ where it is on and missing, its marketplace fetched again first; --remove takes
 one out of every profile on every machine, and leaves its files. The last five
 are the owner's to ask.
 
+config files says how the files that each profile carries (CLAUDE.md, rules,
+commands, agents, output-styles, workflows, themes, keybindings.json) stand with
+the group's. With --apply <id>, a person's word, each config cycle keeps that
+profile's alike, both ways. What two machines changed and cannot be joined, what
+looks like a secret, and what is gone with others at once wait for --take: mine,
+group, or apart for each to keep its own. What is written over or taken away is
+kept first, and it is said where. --disable keeps them alike no more.
+
 config skills says how each skill in the folder that this machine's Claude
 profiles read stands with the group's. With --on, a person's word, each config
 cycle keeps them alike: one made, changed or deleted here is so on every
@@ -252,6 +270,8 @@ func configRun(args []string, stdout, stderr io.Writer) int {
 			return skillsRun(args[1:], stdout, stderr)
 		case "mcp":
 			return serversRun(args[1:], stdout, stderr)
+		case "files":
+			return filesRun(args[1:], stdout, stderr)
 		}
 		if code, ok := rootedRun(configCmd, args, stdout, stderr); ok {
 			return code

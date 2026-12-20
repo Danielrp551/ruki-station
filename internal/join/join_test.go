@@ -157,7 +157,7 @@ func TestAFolderThatIsNotThere(t *testing.T) {
 		t.Fatalf("%+v, %v; a link %v", o, err, is)
 	}
 	p.j.None = func() bool { return true }
-	if err := p.j.Back(ctx, "work", "tasks"); err != nil {
+	if _, err := p.j.Back(ctx, "work", "tasks"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Lstat(p.f.Path); !errors.Is(err, os.ErrNotExist) || len(p.tree(p.f.Store)) == 0 {
@@ -233,7 +233,7 @@ func TestAStopAnywhereIsTakenUp(t *testing.T) {
 				t.Fatal(err)
 			}
 			p.j.at = stopAt(at, 0)
-			if err := p.j.Back(ctx, "work", "file-history"); !errors.Is(err, errStop) {
+			if _, err := p.j.Back(ctx, "work", "file-history"); !errors.Is(err, errStop) {
 				t.Fatalf("%v", err)
 			}
 			p.j.at = nil
@@ -272,7 +272,7 @@ func TestAFolderMadeAgainMeanwhile(t *testing.T) {
 	}
 	p.isJoined(map[string]string{"new/n@v1": "new", "new/n@v2": "new"})
 	p.j.at = nil
-	if err := p.j.Back(ctx, "work", "file-history"); err != nil {
+	if _, err := p.j.Back(ctx, "work", "file-history"); err != nil {
 		t.Fatal(err)
 	}
 	want := maps.Clone(mine)
@@ -373,7 +373,7 @@ func TestWhatIsNotJoined(t *testing.T) {
 	if !maps.Equal(p.tree(p.f.Path), mine) {
 		t.Errorf("%v", p.tree(p.f.Path))
 	}
-	if err := p.j.Back(ctx, "work", "file-history"); err == nil {
+	if _, err := p.j.Back(ctx, "work", "file-history"); err == nil {
 		t.Error("one never joined was put back")
 	}
 	// A mark that does not read stops everything: what was moved is not known.
@@ -421,7 +421,7 @@ func TestTwoProfilesInOneStore(t *testing.T) {
 	if err != nil || len(done) != 2 || !slices.ContainsFunc(done, func(d Joined) bool { return d.Profile == "work" }) {
 		t.Errorf("%+v, %v", done, err)
 	}
-	if err := q.j.Back(ctx, "work-2", "file-history"); err != nil || !maps.Equal(q.tree(q.f.Path), second) {
+	if _, err := q.j.Back(ctx, "work-2", "file-history"); err != nil || !maps.Equal(q.tree(q.f.Path), second) {
 		t.Errorf("%v: %v", err, q.tree(q.f.Path))
 	}
 }
@@ -469,12 +469,12 @@ func TestAFolderJoinedTwice(t *testing.T) {
 		t.Fatalf("%+v, %v", done, err)
 	}
 	p.j.None = func() bool { return false }
-	if err := p.j.Back(ctx, "work", "file-history"); !errors.Is(err, ErrRunning) {
+	if _, err := p.j.Back(ctx, "work", "file-history"); !errors.Is(err, ErrRunning) {
 		t.Errorf("%v", err)
 	}
 	p.isJoined(map[string]string{"again/r@v1": "r"})
 	p.j.None = func() bool { return true }
-	if err := p.j.Back(ctx, "work", "file-history"); err != nil {
+	if _, err := p.j.Back(ctx, "work", "file-history"); err != nil {
 		t.Fatal(err)
 	}
 	if got := p.tree(p.f.Path); got["again/r@v1"] != "r" || got["both/a@v2"] != "the profile's" {
@@ -519,5 +519,144 @@ func TestAFolderWhereTheStoreHasNone(t *testing.T) {
 	}
 	if got := p.tree(other); len(got) != 1 {
 		t.Errorf("the link was followed: %v", got)
+	}
+}
+
+// With nothing aside to put back the link stays, and that is said.
+func TestBackWithTheFolderAsideRemoved(t *testing.T) {
+	p := newPlace(t, "file-history")
+	o, err := p.j.Join(ctx, p.f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done, err := p.j.Done(); err != nil || len(done) != 1 || !maps.Equal(done[0].Apart, map[string]int{"both": 1}) {
+		t.Errorf("which have other content is not kept: %+v, %v", done, err)
+	}
+	if err := os.RemoveAll(o.Aside[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.j.Back(ctx, "work", "file-history"); !errors.Is(err, ErrGone) {
+		t.Errorf("%v", err)
+	}
+	if _, is := link.Read(p.f.Path); !is || len(p.tree(p.f.Path)) == 0 {
+		t.Error("the profile has no folder at all")
+	}
+	if under, err := p.j.Under(); under || err != nil {
+		t.Errorf("under way: %v, %v", under, err)
+	}
+}
+
+// A way back that was cut, and a session that made the folder again: what it has
+// is brought, and nothing stays in the way of the others.
+func TestBackWithTheFolderMadeAgain(t *testing.T) {
+	p := newPlace(t, "file-history")
+	if _, err := p.j.Join(ctx, p.f); err != nil {
+		t.Fatal(err)
+	}
+	stopped := errors.New("stopped")
+	p.j.at = func(step string) error {
+		if step == "put back" {
+			return stopped
+		}
+		return nil
+	}
+	if _, err := p.j.Back(ctx, "work", "file-history"); !errors.Is(err, stopped) {
+		t.Fatal(err)
+	}
+	p.j.at = nil
+	p.write(p.f.Path, map[string]string{"new/z@v1": "z", "both/a@v2": "another's"})
+	runs := p.j
+	runs.None = func() bool { return false }
+	if _, err := runs.Resume(ctx); !errors.Is(err, ErrRunning) {
+		t.Errorf("with Claude Code open: %v", err)
+	}
+	o, err := p.j.Resume(ctx)
+	if err != nil || o == nil || !o.Back {
+		t.Fatalf("%+v, %v", o, err)
+	}
+	if len(o.Aside) != 1 || p.tree(o.Aside[0])["both/a@v2"] != "another's" { // what is there alone
+		t.Errorf("the one that the session made is not named: %v", o.Aside)
+	}
+	want := maps.Clone(mine)
+	want["new/z@v1"] = "z"
+	if got := p.tree(p.f.Path); !maps.Equal(got, want) {
+		t.Errorf("%v", got)
+	}
+	if done, err := p.j.Done(); err != nil || len(done) != 0 {
+		t.Errorf("%+v, %v", done, err)
+	}
+	if under, err := p.j.Under(); under || err != nil {
+		t.Errorf("under way: %v, %v", under, err)
+	}
+}
+
+// One that cannot be moved back leaves the link as it was, and nothing under way.
+func TestBackInUse(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("only Windows refuses to move a folder in use")
+	}
+	p := newPlace(t, "file-history")
+	o, err := p.j.Join(ctx, p.f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(filepath.Join(o.Aside[0], "mine", "b@v1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.j.Back(ctx, "work", "file-history"); !errors.Is(err, ErrUse) {
+		t.Errorf("%v", err)
+	}
+	p.isJoined(nil)
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.j.Back(ctx, "work", "file-history"); err != nil || !maps.Equal(p.tree(p.f.Path), mine) {
+		t.Errorf("%v: %v", err, p.tree(p.f.Path))
+	}
+}
+
+// A run that another got ahead of never takes the link for the profile's folder.
+func TestALinkIsNotMovedAside(t *testing.T) {
+	p := newPlace(t, "file-history")
+	other, did := p.j, false
+	other.Now = func() time.Time { return time.Date(2026, 12, 20, 1, 2, 9, 0, time.UTC) }
+	p.j.at = func(step string) error {
+		if step == "move" && !did {
+			did = true
+			if _, err := other.Resume(ctx); err != nil {
+				t.Errorf("the other: %v", err)
+			}
+		}
+		return nil
+	}
+	o, err := p.j.Join(ctx, p.f)
+	if !errors.Is(err, ErrUse) {
+		t.Errorf("%+v, %v", o, err)
+	}
+	p.isJoined(nil)
+	if found, err := filepath.Glob(p.f.Path + ".apart-*"); err != nil || len(found) != 1 {
+		t.Errorf("%v, %v", found, err)
+	}
+}
+
+// A link that its owner made again by hand, to another folder, is told before
+// anything is begun: nothing else waits for it.
+func TestBackOverALinkOfItsOwners(t *testing.T) {
+	p := newPlace(t, "file-history")
+	if _, err := p.j.Join(ctx, p.f); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(p.f.Path); err != nil {
+		t.Fatal(err)
+	}
+	if err := link.Dir(p.f.Path, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.j.Back(ctx, "work", "file-history"); err == nil || !strings.Contains(err.Error(), "leads elsewhere") {
+		t.Errorf("%v", err)
+	}
+	if under, err := p.j.Under(); under || err != nil {
+		t.Errorf("under way: %v, %v", under, err)
 	}
 }

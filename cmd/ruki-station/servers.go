@@ -176,7 +176,11 @@ func (c serversCmd) profile(n station.ServersNow) {
 		c.say("%s: its servers are not kept alike with the group's yet. To see what that would do: config mcp --preview %[1]s", n.ID)
 		return
 	}
-	c.say("%s: kept alike with the group's, %d:", n.ID, len(n.Result.Steps))
+	if len(n.Result.Steps) == 0 {
+		c.say("%s: kept alike with the group's, and neither has any.", n.ID)
+	} else {
+		c.say("%s: kept alike with the group's, %d:", n.ID, len(n.Result.Steps))
+	}
 	for _, d := range n.Result.Steps {
 		c.say("  %s: %s", serverName(d.Name), standing(n, d))
 	}

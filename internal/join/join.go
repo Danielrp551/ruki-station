@@ -42,6 +42,8 @@ type Joined struct {
 	// one when a session made it again meanwhile.
 	Aside []string  `json:"aside"`
 	At    time.Time `json:"at,omitzero"`
+	// Apart are the files of other content that stayed there, by session.
+	Apart map[string]int `json:"apart,omitempty"`
 	// Back is set in a mark of one that is being put back as it was.
 	Back bool `json:"back,omitempty"`
 }
@@ -58,8 +60,10 @@ type Outcome struct {
 	// Idle are the sessions with no conversation left, whose files stay aside
 	// too, and Skipped the links and other things that are no files.
 	Idle, Skipped int
-	// Aside are where the profile's own is.
+	// Aside are where the profile's own is; of one put back, what stays beside.
 	Aside []string
+	// Back tells that it was put back, and not joined: a run before was cut at it.
+	Back bool
 }
 
 // errors of a joining.
@@ -68,6 +72,9 @@ var (
 	ErrRunning = errors.New("join: Claude Code runs, or it is not known whether it does")
 	// ErrUse reports a folder that something has open: Windows moves none.
 	ErrUse = errors.New("join: something has the folder open")
+	// ErrGone reports a folder that was moved aside, and is not there any more:
+	// there is none to put back.
+	ErrGone = errors.New("join: the folder that was moved aside is not there")
 	// ErrMark reports a mark that does not read: what was under way is not known,
 	// so nothing is begun.
 	ErrMark = errors.New("join: what was under way does not read")
@@ -155,9 +162,9 @@ func (j Joiner) Resume(ctx context.Context) (*Outcome, error) {
 	if err != nil || pending == nil {
 		return nil, err
 	}
-	out := Outcome{Folder: pending.Folder}
+	out := Outcome{Folder: pending.Folder, Back: pending.Back}
 	if pending.Back {
-		err = j.back(ctx, *pending)
+		out.Aside, err = j.back(ctx, *pending)
 	} else {
 		out, err = j.join(ctx, *pending)
 	}
@@ -167,81 +174,134 @@ func (j Joiner) Resume(ctx context.Context) (*Outcome, error) {
 // Back puts a folder that was joined back as the profile had it: the link goes
 // and the first one moved aside takes its place, with what the later ones have
 // that it lacks. What was written since is in the store, and stays there. One
-// that the profile lacked is left with none.
-func (j Joiner) Back(ctx context.Context, profile, name string) error {
+// that the profile lacked is left with none. left are the later ones, which stay
+// beside, each with what it has of its own.
+func (j Joiner) Back(ctx context.Context, profile, name string) (left []string, err error) {
 	if err := j.free(); err != nil {
-		return err
+		return nil, err
 	}
 	all, err := j.Done()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	i := slices.IndexFunc(all, func(d Joined) bool { return d.Profile == profile && d.Name == name })
 	if i < 0 {
-		return fmt.Errorf("join: %s of %s was not joined here", name, profile)
-	}
-	if j.None == nil || !j.None() {
-		return ErrRunning
+		return nil, fmt.Errorf("join: %s of %s was not joined here", name, profile)
 	}
 	m := all[i]
+	if len(m.Aside) > 0 {
+		if _, err := os.Lstat(m.Aside[0]); err != nil {
+			return nil, fmt.Errorf("%w: %s", ErrGone, m.Aside[0]) // the link stays
+		}
+	}
+	// Before the mark, as all would wait for it: a link made again by hand.
+	if _, is := link.Read(m.Path); is && !same(m.Path, m.Store) {
+		return nil, fmt.Errorf("join: %s leads elsewhere than to %s", m.Path, m.Store)
+	}
+	if j.None == nil || !j.None() {
+		return nil, ErrRunning
+	}
 	m.Back = true
 	if err := j.keep(markFile, m); err != nil {
-		return err
+		return nil, err
 	}
 	return j.back(ctx, m)
 }
 
+// Under tells whether a run before left something under way.
+func (j Joiner) Under() (bool, error) {
+	pending, err := j.pending()
+	return pending != nil, err
+}
+
 // back goes on from wherever a run before left it: each step looks at what there
 // is.
-func (j Joiner) back(ctx context.Context, m Joined) error {
+func (j Joiner) back(ctx context.Context, m Joined) (left []string, err error) {
+	if j.None == nil || !j.None() {
+		return nil, ErrRunning
+	}
 	if err := j.step("unlink"); err != nil {
-		return err
+		return nil, err
 	}
 	if _, is := link.Read(m.Path); is {
 		if !same(m.Path, m.Store) {
-			return fmt.Errorf("join: %s leads elsewhere than to %s", m.Path, m.Store)
+			return nil, fmt.Errorf("join: %s leads elsewhere than to %s", m.Path, m.Store)
 		}
 		// The link alone: what it leads to is never entered.
 		if err := os.Remove(m.Path); err != nil {
-			return fmt.Errorf("join: %w", err)
+			return nil, fmt.Errorf("join: %w", err)
 		}
 	}
 	if err := j.step("put back"); err != nil {
-		return err
+		return nil, err
 	}
 	if len(m.Aside) > 0 {
 		_, there := os.Lstat(m.Path)
 		_, moved := os.Lstat(m.Aside[0])
-		switch {
-		case moved != nil: // it is back already
-		case there == nil:
-			return fmt.Errorf("join: %s was made again: the one moved aside is at %s", m.Path, m.Aside[0])
-		default:
-			if err := os.Rename(m.Aside[0], m.Path); err != nil {
-				return fmt.Errorf("%w: %w", ErrUse, err)
+		if moved == nil && there == nil {
+			// A session made it again: it goes aside with the others, and what it
+			// has that the first lacks is brought.
+			again, err := j.name(m)
+			if err != nil {
+				return nil, err
+			}
+			m.Aside = append(m.Aside, again)
+			if err := j.keep(markFile, m); err != nil {
+				return nil, err
+			}
+			if err := os.Rename(m.Path, again); err != nil {
+				return nil, errors.Join(fmt.Errorf("%w: %w", ErrUse, err), j.forgetName(&m, again))
 			}
 		}
+		switch {
+		case moved == nil:
+			if err := os.Rename(m.Aside[0], m.Path); err != nil {
+				// Nothing happened: the link again, and no mark, or all would wait
+				// for this.
+				return nil, errors.Join(fmt.Errorf("%w: %w", ErrUse, err), j.linkAgain(m))
+			}
+		case there != nil:
+			// Taken away meanwhile: there is nothing to go on with.
+			return nil, errors.Join(fmt.Errorf("%w: %s", ErrGone, m.Aside[0]), j.linkAgain(m))
+		}
 		for _, later := range m.Aside[1:] {
+			if _, err := os.Lstat(later); errors.Is(err, fs.ErrNotExist) {
+				continue // marked and never moved, or its owner's doing
+			}
+			left = append(left, later)
 			whole := j
 			whole.Talks = nil
 			to := Folder{Profile: m.Profile, Name: m.Name, Path: later, Store: m.Path}
 			if err := whole.bring(ctx, to, later, &Outcome{Apart: map[string]int{}}, nil); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
 	if err := j.step("end back"); err != nil {
-		return err
+		return nil, err
 	}
 	all, err := j.Done()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	all = slices.DeleteFunc(all, func(d Joined) bool { return d.Profile == m.Profile && d.Name == m.Name })
 	if err := j.keep(joinedFile, all); err != nil {
-		return err
+		return nil, err
 	}
-	return j.unmark()
+	return left, j.unmark()
+}
+
+// linkAgain leaves the profile with the link to the store, as before a way back,
+// and nothing under way.
+func (j Joiner) linkAgain(m Joined) error {
+	if _, err := os.Lstat(m.Path); errors.Is(err, fs.ErrNotExist) {
+		if err := link.Dir(m.Path, m.Store); err != nil {
+			return fmt.Errorf("join: %w", err)
+		}
+	}
+	// What was moved aside meanwhile is remembered with the others.
+	m.Back = false
+	return j.end(m, &Outcome{Apart: m.Apart})
 }
 
 // join goes on from m, which says what was moved already.
@@ -265,7 +325,8 @@ func (j Joiner) join(ctx context.Context, m Joined) (Outcome, error) {
 			return out, err
 		}
 		if done {
-			return out, j.end(m, &out)
+			err := j.end(m, &out)
+			return out, err
 		}
 		if err := j.once(ctx, &m, &out); err != nil {
 			return out, err
@@ -336,6 +397,11 @@ func (j Joiner) once(ctx context.Context, m *Joined, out *Outcome) error {
 	if err := j.step("move"); err != nil {
 		return err
 	}
+	// A link moved aside would be taken for the profile's own folder, and leads to
+	// the store.
+	if _, is := link.Read(m.Path); is {
+		return j.forget(m, aside, fmt.Errorf("%w: it is a link now", ErrUse))
+	}
 	if err := os.Rename(m.Path, aside); err != nil {
 		return j.forget(m, aside, fmt.Errorf("%w: %w", ErrUse, err))
 	}
@@ -355,14 +421,15 @@ func (j Joiner) once(ctx context.Context, m *Joined, out *Outcome) error {
 
 // forget takes back the mark of a move that was not done, for why.
 func (j Joiner) forget(m *Joined, aside string, why error) error {
+	return errors.Join(why, j.forgetName(m, aside))
+}
+
+func (j Joiner) forgetName(m *Joined, aside string) error {
 	m.Aside = slices.DeleteFunc(m.Aside, func(a string) bool { return a == aside })
-	var err error
 	if len(m.Aside) == 0 {
-		err = j.unmark()
-	} else {
-		err = j.keep(markFile, m)
+		return j.unmark()
 	}
-	return errors.Join(why, err)
+	return j.keep(markFile, m)
 }
 
 // name is where the folder goes: beside it, so that it is moved and never copied,
@@ -393,7 +460,7 @@ func (j Joiner) end(m Joined, out *Outcome) error {
 	if err != nil {
 		return err
 	}
-	m.At = j.now()
+	m.At, m.Apart = j.now(), out.Apart
 	all = slices.DeleteFunc(all, func(d Joined) bool { return d.Profile == m.Profile && d.Name == m.Name && len(d.Aside) == 0 })
 	if i := slices.IndexFunc(all, func(d Joined) bool { return d.Profile == m.Profile && d.Name == m.Name }); i >= 0 {
 		for _, a := range m.Aside {
@@ -401,7 +468,7 @@ func (j Joiner) end(m Joined, out *Outcome) error {
 				all[i].Aside = append(all[i].Aside, a)
 			}
 		}
-		all[i].At = m.At
+		all[i].At, all[i].Apart = m.At, m.Apart
 	} else {
 		all = append(all, m)
 	}

@@ -1,6 +1,7 @@
 package station
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -111,7 +112,7 @@ func TestTheHistoriesAreJoinedAtAYes(t *testing.T) {
 	// With no yes nothing is done, whatever runs.
 	var did []join.Outcome
 	each := func(o join.Outcome) { did = append(did, o) }
-	if err := s.JoinFolders(ctx, each); err != nil || len(did) != 0 {
+	if _, err := s.JoinFolders(ctx, time.Time{}, each); err != nil || len(did) != 0 {
 		t.Errorf("before a yes: %v, %v", did, err)
 	}
 	if _, _, err := s.PreviewJoin(ctx); err != nil {
@@ -120,8 +121,8 @@ func TestTheHistoriesAreJoinedAtAYes(t *testing.T) {
 	if err := s.JoinYes(); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.JoinFolders(ctx, each); !errors.Is(err, join.ErrRunning) {
-		t.Errorf("with Claude Code open: %v", err)
+	if left, err := s.JoinFolders(ctx, time.Time{}, each); err != nil || !left.Running || left.Time {
+		t.Errorf("with Claude Code open: %+v, %v", left, err)
 	}
 	work := filepath.Join(s.UserHome, ".claude-work")
 	if _, is := link.Read(filepath.Join(work, "tasks")); !is {
@@ -130,12 +131,12 @@ func TestTheHistoriesAreJoinedAtAYes(t *testing.T) {
 	if _, is := link.Read(filepath.Join(work, "file-history")); is {
 		t.Error("a folder was moved with Claude Code open")
 	}
-	if at, waits, err := s.JoinWaits(); err != nil || !waits || time.Since(at) > time.Minute {
-		t.Errorf("it waits: %v, %v, %v", at, waits, err)
+	if w, err := s.JoinWaits(); err != nil || !w.Yes || !w.Running || w.Under || time.Since(w.Since) > time.Minute {
+		t.Errorf("it waits: %+v, %v", w, err)
 	}
 	for hours, want := range map[time.Duration]bool{1: false, 25: true} {
-		if w := s.WhatWaits(ctx, "", time.Now().Add(hours*time.Hour)); w.JoinWaits != want {
-			t.Errorf("after %d hours it is told: %v", hours, w.JoinWaits)
+		if w := s.WhatWaits(ctx, "", time.Now().Add(hours*time.Hour)); w.JoinWaits != want || w.JoinStuck {
+			t.Errorf("after %d hours it is told: %v, %v", hours, w.JoinWaits, w.JoinStuck)
 		}
 	}
 
@@ -145,8 +146,11 @@ func TestTheHistoriesAreJoinedAtAYes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.JoinFolders(ctx, each); err == nil || len(did) != 2 {
+	if _, err := s.JoinFolders(ctx, time.Time{}, each); err == nil || len(did) != 2 {
 		t.Errorf("with the group in use: %v, %+v", err, did)
+	}
+	if w := s.WhatWaits(ctx, "", time.Now().Add(25*time.Hour)); w.JoinWaits || !w.JoinStuck {
+		t.Errorf("for another reason than Claude Code: %v, %v", w.JoinWaits, w.JoinStuck)
 	}
 	if err := l.Release(); err != nil {
 		t.Fatal(err)
@@ -155,11 +159,11 @@ func TestTheHistoriesAreJoinedAtAYes(t *testing.T) {
 		t.Errorf("the test does not hold the group: %s", got)
 	}
 	did = nil
-	if err := s.JoinFolders(ctx, each); err != nil || len(did) != 0 {
+	if _, err := s.JoinFolders(ctx, time.Time{}, each); err != nil || len(did) != 0 {
 		t.Errorf("the next run: %v, %+v", err, did)
 	}
-	if _, waits, err := s.JoinWaits(); err != nil || waits {
-		t.Errorf("the yes is there still: %v", err)
+	if w, err := s.JoinWaits(); err != nil || w.Any() {
+		t.Errorf("there is something still: %+v, %v", w, err)
 	}
 	for _, id := range []string{"work", "default"} {
 		if got := readRoot(t, s, "profiles/"+id+"/profile.json"); !strings.Contains(got, "file-history") {
@@ -188,18 +192,18 @@ func TestTheHistoriesAreJoinedAtAYes(t *testing.T) {
 
 	// And back, one profile alone.
 	open = true
-	if _, err := s.FoldersApart(ctx, "default"); !errors.Is(err, join.ErrRunning) {
+	if _, _, err := s.FoldersApart(ctx, "default"); !errors.Is(err, join.ErrRunning) {
 		t.Errorf("back with Claude Code open: %v", err)
 	}
 	open = false
-	back, err := s.FoldersApart(ctx, "default")
-	if err != nil || !slices.ContainsFunc(back, func(d join.Joined) bool { return d.Name == "file-history" && len(d.Aside) == 1 }) || read(".claude/file-history/one/a@v1") != "the default's" || read(".claude/file-history/gone/c@v1") != "c" {
+	back, stopped, err := s.FoldersApart(ctx, "default")
+	if err != nil || stopped || !slices.ContainsFunc(back, func(d join.Joined) bool { return d.Name == "file-history" && len(d.Aside) == 1 }) || read(".claude/file-history/one/a@v1") != "the default's" || read(".claude/file-history/gone/c@v1") != "c" {
 		t.Errorf("%v, %v: %s", back, err, read(".claude/file-history/one/a@v1"))
 	}
 	if read(".claude-work/file-history/two/b@v1") != "b" {
 		t.Error("the other profile lost what was brought")
 	}
-	if back, err = s.FoldersApart(ctx, "none"); err != nil || len(back) != 0 {
+	if back, _, err = s.FoldersApart(ctx, "none"); err != nil || len(back) != 0 {
 		t.Errorf("%v, %v", back, err)
 	}
 }
@@ -223,13 +227,13 @@ func TestAJoiningCutIsEndedFirst(t *testing.T) {
 	if err := os.Rename(path, aside); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.JoinFolders(ctx, func(join.Outcome) {}); err != nil {
+	if _, err := s.JoinFolders(ctx, time.Time{}, func(join.Outcome) {}); err != nil {
 		t.Fatal(err)
 	}
 	if data, err := os.ReadFile(filepath.Join(path, "two", "d@v1")); err != nil || string(data) != "d" {
 		t.Errorf("%q, %v", data, err)
 	}
-	back, err := s.FoldersApart(ctx, "work")
+	back, _, err := s.FoldersApart(ctx, "work")
 	if err != nil || !slices.ContainsFunc(back, func(d join.Joined) bool { return d.Name == "file-history" && slices.Equal(d.Aside, []string{aside}) }) {
 		t.Errorf("%+v, %v", back, err)
 	}
@@ -238,10 +242,208 @@ func TestAJoiningCutIsEndedFirst(t *testing.T) {
 // A machine with no conversations' folder tells nothing of which sessions have
 // theirs, and so joins no history.
 func TestHistoriesWithNoConversations(t *testing.T) {
-	if _, err := conversations(""); err == nil || !strings.Contains(err.Error(), "no profile here has a projects folder") {
+	if _, err := conversations(nil); err == nil || !strings.Contains(err.Error(), "no profile here has a projects folder") {
 		t.Errorf("all sessions would be taken for silent: %v", err)
 	}
-	if _, err := conversations(filepath.Join(t.TempDir(), "none")); err == nil {
+	if _, err := conversations([]string{filepath.Join(t.TempDir(), "none")}); err == nil {
 		t.Error("a folder that is not there has none")
+	}
+}
+
+// What its owner puts back stays so: the yes goes with it, whatever was still to
+// be joined.
+func TestWhatIsPutBackIsNotJoinedAgain(t *testing.T) {
+	s := withHistories(t)
+	open := false
+	runs(t, &open)
+	if err := s.JoinYes(); err != nil {
+		t.Fatal(err)
+	}
+	// The group is in use when it ends, so the yes stands.
+	l, err := lockfile.Acquire(filepath.Join(s.Config().stateDir(), "lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.JoinFolders(ctx, time.Time{}, func(join.Outcome) {}); err == nil {
+		t.Error("the test does not hold the group")
+	}
+	if err := l.Release(); err != nil {
+		t.Fatal(err)
+	}
+	back, stopped, err := s.FoldersApart(ctx, "work")
+	if err != nil || !stopped || len(back) == 0 {
+		t.Fatalf("%v, %v, %v", back, stopped, err)
+	}
+	if _, err := s.JoinFolders(ctx, time.Time{}, func(o join.Outcome) { t.Errorf("joined again: %+v", o) }); err != nil {
+		t.Error(err)
+	}
+	if _, is := link.Read(filepath.Join(s.UserHome, ".claude-work", "file-history")); is {
+		t.Error("the next cycle joined again what its owner put back")
+	}
+}
+
+// A yes whose folders wait can be taken back before anything is joined.
+func TestAYesTakenBack(t *testing.T) {
+	s := withHistories(t)
+	if err := s.JoinYes(); err != nil {
+		t.Fatal(err)
+	}
+	if back, stopped, err := s.FoldersApart(ctx, "work"); err != nil || !stopped || len(back) != 0 {
+		t.Errorf("%v, %v, %v", back, stopped, err)
+	}
+	if w, err := s.JoinWaits(); err != nil || w.Any() {
+		t.Errorf("%+v, %v", w, err)
+	}
+}
+
+// A way back that was cut is ended by the next cycle, with no yes.
+func TestAWayBackCutIsEnded(t *testing.T) {
+	s := withHistories(t)
+	open := false
+	runs(t, &open)
+	if err := s.JoinYes(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.JoinFolders(ctx, time.Time{}, func(join.Outcome) {}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(s.UserHome, ".claude-work", "file-history")
+	done, err := join.Joiner{Dir: s.joinDir()}.Done()
+	i := slices.IndexFunc(done, func(d join.Joined) bool { return d.Path == path })
+	if err != nil || i < 0 {
+		t.Fatalf("%+v, %v", done, err)
+	}
+	done[i].Back = true
+	mark, err := json.Marshal(done[i])
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAt(t, filepath.Join(s.joinDir(), "joining.json"), string(mark))
+	if err := os.Remove(path); err != nil { // the link, and cut
+		t.Fatal(err)
+	}
+	if w, err := s.JoinWaits(); err != nil || w.Yes || !w.Under || !w.Any() {
+		t.Fatalf("%+v, %v", w, err)
+	}
+	var did []join.Outcome
+	if _, err := s.JoinFolders(ctx, time.Time{}, func(o join.Outcome) { did = append(did, o) }); err != nil || len(did) != 1 || !did[0].Back {
+		t.Errorf("%+v, %v", did, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(path, "two", "d@v1")); err != nil || string(data) != "d" {
+		t.Errorf("%q, %v", data, err)
+	}
+	if _, is := link.Read(path); is {
+		t.Error("it is a link still")
+	}
+}
+
+// Two commands are kept apart, a run ends by the time of the cycle's task, and
+// neither is taken for Claude Code running.
+func TestAJoiningLeftForTheNextRun(t *testing.T) {
+	s := withHistories(t)
+	open := false
+	runs(t, &open)
+	if err := s.JoinYes(); err != nil {
+		t.Fatal(err)
+	}
+	none := func(o join.Outcome) { t.Errorf("joined %+v", o) }
+	release, err := s.lockJoin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.JoinFolders(ctx, time.Time{}, none); !errors.Is(err, ErrJoining) {
+		t.Errorf("with another at them: %v", err)
+	}
+	if _, _, err := s.FoldersApart(ctx, "work"); !errors.Is(err, ErrJoining) {
+		t.Errorf("back, with another at them: %v", err)
+	}
+	release()
+	stopped, stop := context.WithCancel(ctx)
+	stop()
+	if l, err := s.JoinFolders(stopped, time.Time{}, none); err != nil || l != (JoinLeft{Stopped: true}) {
+		t.Errorf("stopped: %+v, %v", l, err)
+	}
+	if l, err := s.JoinFolders(ctx, time.Now().Add(-taskTime), none); err != nil || l != (JoinLeft{Time: true}) {
+		t.Errorf("with the task ended: %+v, %v", l, err)
+	}
+	if w, err := s.JoinWaits(); err != nil || !w.Yes {
+		t.Errorf("the yes went: %+v, %v", w, err)
+	}
+
+	// The links that were lacking are done, and the time ends as a folder is
+	// brought.
+	cut, end := context.WithCancel(ctx)
+	defer end()
+	back := ClaudeRuns(func() bool { end(); return false })
+	if l, err := s.JoinFolders(cut, time.Time{}, func(join.Outcome) {}); l != (JoinLeft{Stopped: true}) {
+		t.Errorf("cut in the middle: %+v, %v", l, err)
+	}
+	back()
+
+	// Claude Code runs, and the group is in use too: that is no reason of one kind.
+	open = true
+	l, err := lockfile.Acquire(filepath.Join(s.Config().stateDir(), "lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if left, err := s.JoinFolders(ctx, time.Time{}, func(join.Outcome) {}); err == nil || !left.Running {
+		t.Errorf("both: %+v, %v", left, err)
+	}
+	if err := l.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if w, err := s.JoinWaits(); err != nil || !w.Yes || w.Running {
+		t.Errorf("it says that it waits for Claude Code alone: %+v, %v", w, err)
+	}
+}
+
+// The sessions of a profile whose conversations are in a projects folder of its
+// own have theirs: their points go to the store with the others'. A project that
+// cannot be listed is no reason to take its sessions for silent.
+func TestConversationsOfAProfilesOwn(t *testing.T) {
+	s := withHistories(t)
+	open := false
+	runs(t, &open)
+	work := filepath.Join(s.UserHome, ".claude-work")
+	if err := os.Remove(filepath.Join(work, "projects")); err != nil {
+		t.Fatal(err)
+	}
+	writeAt(t, filepath.Join(work, "projects", "C--y", "three.jsonl"), "{}")
+	writeAt(t, filepath.Join(work, "projects", "a file"), "x")
+	writeAt(t, filepath.Join(work, "file-history", "three", "e@v1"), "e")
+	if err := s.JoinYes(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.JoinFolders(ctx, time.Time{}, func(join.Outcome) {}); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(work, "file-history", "three", "e@v1")); err != nil || string(data) != "e" {
+		t.Errorf("a session with its conversation in the profile lost its points: %q, %v", data, err)
+	}
+}
+
+// Two profiles that share a projects folder which is not the one of the most: their
+// sessions have their conversations there.
+func TestConversationsOfALinkElsewhere(t *testing.T) {
+	s := withHistories(t)
+	open := false
+	runs(t, &open)
+	other, work := filepath.Join(s.UserHome, "others"), filepath.Join(s.UserHome, ".claude-work")
+	writeAt(t, filepath.Join(other, "C--y", "three.jsonl"), "{}")
+	if err := os.Remove(filepath.Join(work, "projects")); err != nil {
+		t.Fatal(err)
+	}
+	if err := link.Dir(filepath.Join(work, "projects"), other); err != nil {
+		t.Fatal(err)
+	}
+	writeAt(t, filepath.Join(work, "file-history", "three", "e@v1"), "e")
+	if err := s.JoinYes(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.JoinFolders(ctx, time.Time{}, func(join.Outcome) {}); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(work, "file-history", "three", "e@v1")); err != nil || string(data) != "e" {
+		t.Errorf("%q, %v", data, err)
 	}
 }

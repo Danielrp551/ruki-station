@@ -85,6 +85,10 @@ All notable changes to this project are recorded here. The format follows
   server at the moment it connects. `--preview` and `--apply` begin it for a
   profile, and every scheduled cycle goes on with it until `--give-back`. Several
   servers that are gone at once each wait for a word of their own.
+- `config files` keeps the files that a profile carries, as its `CLAUDE.md` and its
+  agents, the same on every machine, from one yes for each profile. Two changes
+  that cannot be joined wait for a word, nothing is written over with no copy of it
+  kept, and what the group's folder loses is put back and deleted nowhere.
 - `config profiles --join` makes the history folders of each Claude Code profile
   one with those that the others share, when no Claude Code runs, and `--apart`
   puts them back. Nothing is written over or deleted, and a stop anywhere is
