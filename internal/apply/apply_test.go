@@ -672,7 +672,7 @@ func TestAdopted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.run.Adopted = func() (*render.Sources, error) { return &layers, nil }
+	p.run.Adopted = func(context.Context) (*render.Sources, error) { return &layers, nil }
 	p.run.Policy.HoldWidening = true
 	p.app(`{"language":"fr","x":1,"permissions":{"allow":["Bash(rm:*)"]}}`)
 	r := p.apply()
@@ -690,13 +690,13 @@ func TestAdopted(t *testing.T) {
 	}
 	// One that cannot be told stops, said.
 	q := newPlace(t, "", layer, "")
-	q.run.Adopted = func() (*render.Sources, error) { return nil, ErrState }
+	q.run.Adopted = func(context.Context) (*render.Sources, error) { return nil, ErrState }
 	if _, err := q.run.Apply(t.Context()); !errors.Is(err, ErrState) {
 		t.Errorf("adopted, and not told: %v", err)
 	}
 	// An answer on that first look is not lost to a pass that starts over.
 	q = newPlace(t, "", `{"language":"es","x":2}`, "")
-	q.run.Adopted = func() (*render.Sources, error) { return &layers, nil }
+	q.run.Adopted = func(context.Context) (*render.Sources, error) { return &layers, nil }
 	q.app(`{"language":"es","x":3,"y":1}`)
 	v, err := q.run.Preview(t.Context())
 	if err != nil || len(v.Plan.Held) != 1 {

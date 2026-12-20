@@ -21,6 +21,7 @@ import (
 	"github.com/Danielrp551/ruki-station/internal/notices"
 	"github.com/Danielrp551/ruki-station/internal/plugins"
 	"github.com/Danielrp551/ruki-station/internal/profiles"
+	"github.com/Danielrp551/ruki-station/internal/reconcile"
 	"github.com/Danielrp551/ruki-station/internal/render"
 )
 
@@ -89,7 +90,10 @@ func (s Station) profileRuns(claude string) (of func(id string) (apply.Run, erro
 	return func(id string) (apply.Run, error) { return s.profileRun(id, claude, root, machine, declared, policy) }, declared, nil
 }
 
-func (s Station) profileRun(id, claude, root, machine string, declared []profiles.Profile, policyOf func() (render.Policy, error)) (apply.Run, error) {
+// plainRun is the profile id's run with what is declared of the profile itself,
+// and nothing of how its settings are applied, which may not read: it is all that
+// the turn of its MCP servers needs.
+func (s Station) plainRun(id, root, machine string, declared []profiles.Profile) (apply.Run, error) {
 	i := slices.IndexFunc(declared, func(p profiles.Profile) bool { return p.ID == id })
 	switch {
 	case id == "codex":
@@ -103,6 +107,20 @@ func (s Station) profileRun(id, claude, root, machine string, declared []profile
 		// write one's settings into the other's file.
 		return apply.Run{}, fmt.Errorf("%w: %s gives %s a folder that is another profile's, or none's", ErrNotApplied, "machines/"+machine+"/profiles.json", id)
 	}
+	return apply.Run{
+		ID: id, File: filepath.Join(s.UserHome, declared[i].Folder, "settings.json"), Dir: filepath.Join(s.Config().appliedPath(), id),
+		Root: root, Machine: machine,
+		Locked: func(ctx context.Context, do func() error) error {
+			return s.asPersonLocked(ctx, func(string) error { return do() })
+		},
+	}, nil
+}
+
+func (s Station) profileRun(id, claude, root, machine string, declared []profiles.Profile, policyOf func() (render.Policy, error)) (apply.Run, error) {
+	r, err := s.plainRun(id, root, machine, declared)
+	if err != nil {
+		return apply.Run{}, err
+	}
 	policy, err := policyOf()
 	if err != nil {
 		return apply.Run{}, err
@@ -111,17 +129,75 @@ func (s Station) profileRun(id, claude, root, machine string, declared []profile
 	if err != nil {
 		return apply.Run{}, err
 	}
-	applied := s.Config().appliedPath()
-	return apply.Run{
-		Entry: entry,
-		ID:    id, File: filepath.Join(s.UserHome, declared[i].Folder, "settings.json"), Dir: filepath.Join(applied, id),
-		Root: root, Machine: machine, Home: aiconfig.HomeOf(s.UserHome), Policy: policy,
-		Quiet: applyQuiet, Patience: applyPatience, Plugins: s.pluginRecords(filepath.Join(s.UserHome, declared[i].Folder)),
-		Doctor: apply.Claude{Exe: claude, Dir: filepath.Join(applied, ".claude-code"), Timeout: doctorTimeout},
-		Locked: func(ctx context.Context, do func() error) error {
-			return s.asPersonLocked(ctx, func(string) error { return do() })
-		},
-	}, nil
+	r.Entry, r.Adopted, r.Policy, r.Home = entry, s.adopted(id, machine), policy, aiconfig.HomeOf(s.UserHome)
+	r.Quiet, r.Patience, r.Plugins = applyQuiet, applyPatience, s.pluginRecords(filepath.Dir(r.File))
+	r.Doctor = apply.Claude{Exe: claude, Dir: filepath.Join(s.Config().appliedPath(), ".claude-code"), Timeout: doctorTimeout}
+	return r, nil
+}
+
+// adoptionTime is how long what an adoption published is waited for.
+const adoptionTime = time.Minute
+
+// adoption is what this machine published when it adopted the profile id, false
+// when it did not: it joined it, or made it. An adoption writes the profile's
+// layer and this machine's of it in one go, from a file that held what they say;
+// a profile made here has no layer of the machine, as its file held nothing. The
+// shared layer is of it only as the first one that a whole adoption wrote: of a
+// profile adopted later, the file never had what the others share by then, and
+// would be taken to have lost it.
+func (s Station) adoption(id, machine string) (reconcile.First, [3]string, bool, error) {
+	paths := [3]string{"shared/settings.json", "profiles/" + id + "/settings.json", "machines/" + machine + "/" + id + "/settings.json"}
+	c := s.Config()
+	self, err := c.identity(false)
+	if err != nil {
+		return reconcile.First{}, paths, false, err
+	}
+	first, ok, err := reconcile.FirstTogether(self, c.stateDir(), paths[1:], paths[:1])
+	return first, paths, ok, err
+}
+
+// AdoptedOn is when this machine adopted the profile id, and false for one that
+// it joined or made.
+func (s Station) AdoptedOn(id string) (time.Time, bool, error) {
+	_, machine, err := s.ConfigDeclarations()
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	first, _, ok, err := s.adoption(id, machine)
+	if err != nil || !ok {
+		return time.Time{}, false, err
+	}
+	return first.At(), true, nil
+}
+
+// adopted gives a first look the layers as the adoption published them.
+func (s Station) adopted(id, machine string) func(ctx context.Context) (*render.Sources, error) {
+	return func(ctx context.Context) (*render.Sources, error) {
+		first, paths, ok, err := s.adoption(id, machine)
+		if err != nil || !ok {
+			return nil, err
+		}
+		m, err := s.Config().member()
+		if err != nil {
+			return nil, err
+		}
+		ctx, stop := context.WithTimeout(ctx, adoptionTime)
+		defer stop()
+		had, err := first.Read(ctx, m, maxDeclaration)
+		if err != nil {
+			return nil, fmt.Errorf("station: what this machine adopted of %s is in the remote, and a first look goes by it: %w", id, err)
+		}
+		var out render.Sources
+		for l, p := range paths {
+			out[l].Path = p
+			if data, ok := had[p]; ok {
+				if out[l].Data, err = decl.Normal(p, data); err != nil {
+					return nil, fmt.Errorf("station: %s as it was adopted: %w", p, err)
+				}
+			}
+		}
+		return &out, nil
+	}
 }
 
 // pluginRecords reads what Claude Code's records say of the plugins of the

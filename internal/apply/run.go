@@ -45,9 +45,10 @@ type Run struct {
 	// nor another command, at it meanwhile.
 	Root, Machine string
 	Locked        func(ctx context.Context, do func() error) error
-	// Adopted returns the layers as this machine first published them, nil
-	// when it joined the profile: asked at the first look alone.
-	Adopted func() (*render.Sources, error)
+	// Adopted returns the layers as this machine's adoption of the profile
+	// published them, nil when it joined it, or made it: asked at the first
+	// look alone, and the remote may have to be read for it.
+	Adopted func(ctx context.Context) (*render.Sources, error)
 	Home    render.Home
 	Policy  render.Policy
 	Doctor  Doctor
@@ -385,7 +386,7 @@ func (r Run) Preview(ctx context.Context) (Result, error) {
 		return Result{}, err
 	}
 	out := Result{NoRecords: recs.err}
-	in, _, err := r.input(s, f, file, layers, recs, len(r.Policy.Take) > 0)
+	in, _, err := r.input(ctx, s, f, file, layers, recs, len(r.Policy.Take) > 0)
 	if err != nil {
 		return Result{}, err
 	}
@@ -455,9 +456,16 @@ func (r Run) pass(ctx context.Context, s store, g *progress, out *Result) error 
 	if err != nil {
 		return err
 	}
-	in, key, err := r.input(s, f, file, layers, recs, len(r.Policy.Take) > 0)
+	in, key, err := r.input(ctx, s, f, file, layers, recs, len(r.Policy.Take) > 0)
 	if err != nil {
 		return err
+	}
+	// The file as it was before any run was over it, kept for good: the copies
+	// made later are counted, and it would be forgotten.
+	if !s.known() && file.data != nil {
+		if err := s.before(file.data); err != nil {
+			return err
+		}
 	}
 	refused, err := r.refusedNow(ctx, &in, slices.Collect(maps.Keys(g.take)))
 	if err != nil {
@@ -779,7 +787,7 @@ func (r Run) refusedNow(ctx context.Context, in *render.Input, ids []string) (ou
 // answering is set when a name of what waits is to be found in it. key names
 // all that there is to write and who checks it, when what is to be written is
 // asked about whole; "" when part of it waits unasked.
-func (r Run) input(s store, f stateFile, file seen, layers render.Sources, recs records, answering bool) (in render.Input, key string, err error) {
+func (r Run) input(ctx context.Context, s store, f stateFile, file seen, layers render.Sources, recs records, answering bool) (in render.Input, key string, err error) {
 	in = render.Input{Layers: layers, Live: file.data, Home: r.Home, State: f.State, Plugins: recs.plugins, Now: r.now(), Policy: r.Policy}
 	in.Policy.Take = nil
 	in.Policy.Unfit = maps.Clone(r.Policy.Unfit)
@@ -790,7 +798,7 @@ func (r Run) input(s store, f stateFile, file seen, layers render.Sources, recs 
 	// this machine joins: what the owner chose to keep here is not known any
 	// more, and what this machine adopted is no reason to publish it.
 	if f.State.Base == nil && r.Adopted != nil && !s.known() {
-		adopted, err := r.Adopted()
+		adopted, err := r.Adopted(ctx)
 		if err != nil {
 			return render.Input{}, "", err
 		}
@@ -1025,6 +1033,16 @@ func (a *asker) culprits(ctx context.Context, in render.Input, wrote, ptrs []str
 // first.
 func (r Run) Copies() ([]Copy, error) { return r.store().kept("copies") }
 
+// Before is where the settings file is kept as it was before any run was over
+// it, "" when there was none, or when an earlier release met it.
+func (r Run) Before() string {
+	path := r.store().path(beforeFile)
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	return path
+}
+
 // Repair makes the settings file again as the last run left it, from the
 // copies kept of it, when it does not read, is gone, or lost most of what it
 // held: what it got after that stays in it. One that is none of these is left
@@ -1036,7 +1054,7 @@ func (r Run) Copies() ([]Copy, error) { return r.store().kept("copies") }
 func (r Run) Repair(ctx context.Context, alone, force, preview bool) (Result, error) {
 	var out Result
 	s := r.store()
-	if !s.known() && r.Adopted == nil {
+	if !s.known() {
 		return out, ErrNever
 	}
 	if !preview {
@@ -1060,7 +1078,7 @@ func (r Run) Repair(ctx context.Context, alone, force, preview bool) (Result, er
 	if err != nil {
 		return out, err
 	}
-	in, _, err := r.input(s, f, file, layers, recs, false)
+	in, _, err := r.input(ctx, s, f, file, layers, recs, false)
 	if err != nil {
 		return out, err
 	}

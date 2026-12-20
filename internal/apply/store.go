@@ -37,6 +37,8 @@ const (
 	copiesKept = 5
 	copiesDays = 7
 	copyTime   = "20060102T150405Z"
+	// beforeFile is the settings file as it was before any run was over it.
+	beforeFile = "before.json"
 	// maxLog is the size past which the log of captures loses its older half.
 	maxLog = 8 << 20
 )
@@ -168,6 +170,15 @@ func (s store) kept(folder string) ([]Copy, error) {
 	}
 	slices.SortFunc(out, func(a, b Copy) int { return b.n - a.n })
 	return out, nil
+}
+
+// before keeps data as the file before any run was over it: the first time, and
+// never over what is there.
+func (s store) before(data []byte) error {
+	if err := atomicfile.CreateNew(s.path(beforeFile), data); err != nil && !errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("apply: %w", err)
+	}
+	return nil
 }
 
 // keep makes a copy of data in folder, unless the newest one there is the

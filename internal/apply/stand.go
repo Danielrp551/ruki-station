@@ -24,6 +24,9 @@ type Standing struct {
 
 // Stand says how the profile stands now.
 func (r Run) Stand() (Standing, error) {
+	// It is asked as a session starts: what an adoption published is in the
+	// remote, and is looked for when a person asks of a profile never met.
+	r.Adopted = nil
 	s := r.store()
 	f, err := s.load()
 	if err != nil {
@@ -41,7 +44,7 @@ func (r Run) Stand() (Standing, error) {
 	if err != nil {
 		return out, err
 	}
-	in, _, err := r.input(s, f, file, layers, recs, false)
+	in, _, err := r.input(context.Background(), s, f, file, layers, recs, false)
 	if err != nil {
 		return out, err
 	}
@@ -101,7 +104,7 @@ func (r Run) Show(ctx context.Context, id string) (Shown, error) {
 	if err != nil {
 		return Shown{}, err
 	}
-	in, _, err := r.input(s, f, file, layers, recs, true)
+	in, _, err := r.input(ctx, s, f, file, layers, recs, true)
 	if err != nil {
 		return Shown{}, err
 	}

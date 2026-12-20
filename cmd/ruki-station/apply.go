@@ -175,6 +175,12 @@ func applyRun(args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 	if first && !a.meet {
+		if on, ok, err := st.AdoptedOn(a.profile); err != nil {
+			return fail(stderr, err)
+		} else if ok {
+			fmt.Fprintf(stderr, "ruki-station: %s was there before the config group's settings were ever applied to it. This machine adopted the profile on %s: with --meet (and --preview to see it first), what the group changed since is written, and what changed in the file since is published.\n", r.File, on.Local().Format(time.DateOnly))
+			return 1
+		}
 		fmt.Fprintf(stderr, "ruki-station: %s was there before the config group's settings were ever applied to it. With --meet (and --preview to see it first), what only it has stays its own, what it says otherwise waits for a word, and the rest of what the group declares is written.\n", r.File)
 		return 1
 	}
@@ -570,6 +576,9 @@ func applyLog(r apply.Run, asJSON bool, stdout, stderr io.Writer) int {
 	if asJSON {
 		return sayJSON(stdout, stderr, out)
 	}
+	if path := r.Before(); path != "" {
+		fmt.Fprintf(stdout, "The settings file as it was before any of this: %s\n", path)
+	}
 	if len(out) == 0 {
 		fmt.Fprintf(stdout, "Nothing of the profile %s was published from this machine.\n", r.ID)
 		return 0
@@ -697,6 +706,9 @@ func applyLoop(ctx context.Context, st station.Station, id string, on bool, stdo
 		}
 	} else {
 		fmt.Fprintf(stdout, "The settings of the profile %s are left to %s on this machine (%s).\n", id, applyCommand(id), now)
+		if yes, err := st.ServersSaidYes(id); err == nil && yes {
+			fmt.Fprintf(stdout, "Its MCP servers go on being kept alike, by a word of their own: ruki-station config mcp --give-back %s ends that.\n", id)
+		}
 	}
 	return 0
 }
