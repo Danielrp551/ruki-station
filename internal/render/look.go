@@ -665,7 +665,9 @@ func (k *look) decide(ptr string) (verdict, Why) {
 		return waits, BothChanged
 	case machineKey(ptr):
 		switch {
-		case same(l, b):
+		case same(l, b), k.met && l == "":
+			// At a first look one that the file has not may have been declared by
+			// hand, and the file never had it.
 			return give, ""
 		case len(secretsOf(ptr, l)) > 0:
 			return waits, LooksSecret

@@ -183,7 +183,7 @@ func applyRun(args []string, stdout, stderr io.Writer) int {
 		if on, ok, err := st.AdoptedOn(a.profile); err != nil {
 			return fail(stderr, err)
 		} else if ok {
-			fmt.Fprintf(stderr, "ruki-station: %s was there before the config group's settings were ever applied to it. This machine adopted the profile on %s: with --meet (and --preview to see it first), what the group changed since is written, and what changed in the file since is published.\n", r.File, on.Local().Format(time.DateOnly))
+			fmt.Fprintf(stderr, "ruki-station: %s was there before the config group's settings were ever applied to it. This machine adopted the profile on %s: with --meet (and --preview to see it first), what the group changed since is written, what is new in the file is published, and what is not as it was adopted waits for a word.\n", r.File, on.Local().Format(time.DateOnly))
 			return 1
 		}
 		fmt.Fprintf(stderr, "ruki-station: %s was there before the config group's settings were ever applied to it. With --meet (and --preview to see it first), what only it has stays its own, what it says otherwise waits for a word, and the rest of what the group declares is written.\n", r.File)

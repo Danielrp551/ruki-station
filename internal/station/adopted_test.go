@@ -207,6 +207,21 @@ func TestTheBaseIsWhatTheAdoptionPublished(t *testing.T) {
 	if b := baseOf(t, pc, "own"); b == nil || !strings.Contains(string(b[1].Data), "de") {
 		t.Errorf("the other machine's own: %+v", b)
 	}
+
+	// Two that adopted one of the same name before either heard of the other: what
+	// each gave is merged, and is neither's file.
+	writeAt(t, filepath.Join(laptop.UserHome, ".claude-own", "settings.json"), `{"language": "it", "theme": "light"}`)
+	if _, err := laptop.AdoptConfig(ctx, AdoptOptions{Profile: "own"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []Station{laptop, pc, laptop} {
+		sentFrom(t, s)
+	}
+	for _, s := range []Station{laptop, pc} {
+		if b := baseOf(t, s, "own"); b != nil {
+			t.Errorf("two were first, and one of them has the base %+v", b)
+		}
+	}
 }
 
 // Keys moved into the shared layer before anything was sent are of the adoption:

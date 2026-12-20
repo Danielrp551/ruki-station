@@ -215,3 +215,16 @@ func TestServersUsage(t *testing.T) {
 		}
 	}
 }
+
+// The servers that a profile has for one project are said with where they are,
+// and which has its key in the file, and are left there.
+func TestServersOfOneProjectAreSaid(t *testing.T) {
+	p := newServed(t)
+	writeFile(t, p.stateFile(), `{"firstStartTime":"first","mcpServers":{},"projects":{"C:/x":{"mcpServers":{"far":{"type":"http","url":"https://far.example/mcp"},
+		"keyed":{"type":"http","url":"https://h.example/mcp","headers":{"x-api-key":"`+serverKey+`"}}}}}}`)
+	before := readAll(t, p.stateFile())
+	has(t, "how they stand", p.mcp(0), "test has servers for one project alone, which Ruki leaves as they are, in C:/x: far, keyed (its key is in the file)")
+	if got := readAll(t, p.stateFile()); got != before {
+		t.Errorf("the file is %s", got)
+	}
+}

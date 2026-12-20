@@ -287,6 +287,37 @@ func TestServersThatNoCycleBringsTogether(t *testing.T) {
 	}
 }
 
+// And it reaches what a session says as it starts. One whose turns never ended
+// whole counts from its yes, and not from the beginning of time.
+func TestServersThatNoCycleBringsTogetherAreSaid(t *testing.T) {
+	laptop, _ := serverMachines(t)
+	now := time.Now()
+	for id, at := range map[string]time.Time{"work": now.Add(-staleAfter - time.Hour), "default": now.Add(-time.Hour)} {
+		setServers(t, laptop, id, webServer)
+		turn, err := laptop.ServersTurn(id, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		turn.Finds, turn.Claude, turn.Now = nil, takesServers{}, func() time.Time { return at }
+		if id == "default" {
+			turn.Claude = failing{}
+		}
+		if _, err := turn.Run(ctx, mcp.Options{Yes: true}); err != nil {
+			t.Fatal(err)
+		}
+		if told, err := turn.Told(); err != nil || told.Ended.IsZero() != (id == "default") {
+			t.Fatalf("%s ended at %v, %v", id, told.Ended, err)
+		}
+	}
+	cycleOf(t, laptop) // the group itself is well
+	if w := laptop.WhatWaits(ctx, "x", now); len(w.ServersStopped) != 0 {
+		t.Errorf("seen for the first time: %v", w.ServersStopped)
+	}
+	if w := laptop.WhatWaits(ctx, "x", now.Add(seenAgain+time.Minute)); !slices.Equal(w.ServersStopped, []string{"work"}) || len(w.Unread) != 0 {
+		t.Errorf("seen again: %v, unread %v", w.ServersStopped, w.Unread)
+	}
+}
+
 // A turn that could not do something is no turn that ended whole: its profile is
 // told of when it goes on so, and a key that is in the file still is not said to
 // be kept apart.

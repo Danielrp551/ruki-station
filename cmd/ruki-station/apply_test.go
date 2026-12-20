@@ -280,8 +280,8 @@ func TestConfigApplyRefuses(t *testing.T) {
 		}
 	}
 	p.write(filepath.Join(p.home, ".claude-work", "settings.json"), `{"language":"es"}`)
-	// One that this machine adopted: what changed in its file since is published.
-	if _, errs, code := p.cli(t, "config", "apply", "--profile", "work", "--preview"); code != 1 || !strings.Contains(errs, "--meet") || !strings.Contains(errs, "This machine adopted the profile on "+time.Now().Format("2006-")) {
+	// One that this machine adopted: what is new in its file is published.
+	if _, errs, code := p.cli(t, "config", "apply", "--profile", "work", "--preview"); code != 1 || !strings.Contains(errs, "--meet") || !strings.Contains(errs, "This machine adopted the profile on "+time.Now().Format("2006-")) || !strings.Contains(errs, "what is not as it was adopted waits for a word") {
 		t.Errorf("a profile with a file of its own: %d %s", code, errs)
 	}
 	out, errs, code := p.cli(t, "config", "apply", "--profile", "work", "--preview", "--meet")
@@ -305,6 +305,23 @@ func TestConfigApplyRefuses(t *testing.T) {
 	out, errs, code = p.cli(t, "config", "apply", "--profile", "test", "--claude", filepath.Join(p.home, "none.exe"))
 	if _, err := os.Stat(p.file); err == nil || code != 0 || !strings.Contains(errs, "nothing is written into the settings file") || !strings.Contains(out, "waits until Claude Code can check") {
 		t.Errorf("with no Claude Code: %d %s\n%s", code, errs, out)
+	}
+}
+
+// The file as it was before any of this is kept, and --log says where.
+func TestConfigApplySaysWhereTheFileFromBeforeIs(t *testing.T) {
+	p := newProfileAt(t)
+	p.declare(`{"language":"es"}`)
+	const before = `{"own":1}`
+	p.write(p.file, before)
+	if out, errs, code := p.cli(t, "config", "apply", "--profile", "test", "--meet"); code != 0 {
+		t.Fatalf("%d %s %s", code, out, errs)
+	}
+	out, _, _ := p.cli(t, "config", "apply", "--profile", "test", "--log")
+	_, rest, said := strings.Cut(out, "The settings file as it was before any of this: ")
+	path, _, _ := strings.Cut(rest, "\n")
+	if data, err := os.ReadFile(path); !said || err != nil || string(data) != before {
+		t.Errorf("%s: %q, %v", out, data, err)
 	}
 }
 

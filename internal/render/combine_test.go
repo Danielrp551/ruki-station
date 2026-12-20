@@ -352,6 +352,24 @@ func TestTheMachineThatAdopted(t *testing.T) {
 	}
 }
 
+// A machine's own setting that was declared by hand before anything was sent is
+// in what it adopted, and the file never had it: it is written, and not taken out.
+func TestAMachinesOwnThatTheFileNeverHad(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, "", `{"language":"es"}`, `{"model":"opus","theme":"dark"}`)
+	first := w.layers
+	w.adopted = &first
+	w.live = []byte(`{"language":"es","model":"sonnet"}`)
+	if p := w.look(); len(p.Held) > 0 || !slices.Equal(p.Wrote, []string{"/theme"}) || !slices.Equal(captured(p), []string{"machine /model"}) {
+		t.Errorf("held %v, wrote %v, captured %v", whys(p), p.Wrote, captured(p))
+	}
+	// Taken out of it later, it is gone, as ever.
+	w.app(func(m map[string]any) { delete(m, "theme") })
+	if p := w.look(); len(p.Wrote)+len(p.Held) > 0 || !slices.Equal(captured(p), []string{"machine /theme"}) {
+		t.Errorf("later: held %v, wrote %v, captured %v", whys(p), p.Wrote, captured(p))
+	}
+}
+
 // The machine that adopted a profile held what it published: what is gone
 // since is judged as on any look, and a file that lost it all publishes
 // nothing.

@@ -1194,9 +1194,15 @@ func TestATurnWithNoTime(t *testing.T) {
 	if err != nil || !r.More || len(m[1].servers()) != 0 {
 		t.Errorf("%+v, %v", r, err)
 	}
+	if told, err := m[1].turn.Told(); err != nil || !told.Ended.IsZero() {
+		t.Errorf("it ended whole at %v, %v", told.Ended, err)
+	}
 	m[1].turns(1)
 	if len(m[1].servers()) != 2 {
 		t.Errorf("%v", m[1].servers())
+	}
+	if told, err := m[1].turn.Told(); err != nil || told.Ended.IsZero() {
+		t.Errorf("the next did not: %+v, %v", told, err)
 	}
 }
 
