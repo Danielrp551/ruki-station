@@ -5,6 +5,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,7 +19,8 @@ import (
 	"github.com/Danielrp551/ruki-station/internal/profiles"
 )
 
-const launchersUsage = "usage: ruki-station config launchers --preview | --apply [--claude <claude.exe>]\n"
+const launchersUsage = "usage: ruki-station config launchers --preview | --apply [--claude <claude.exe>]\n" +
+	"       ruki-station config launchers --renew\n"
 
 // launcherDir is the launchers' folder (design 33, D14d-5), outside both
 // install folders, so that installing a release never touches it; a test
@@ -62,14 +65,26 @@ func pathExts() []string {
 // launchersRun shows (--preview) or makes (--apply) the launchers this
 // machine's declarations call for (design 33, "Making the launchers").
 func launchersRun(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("config launchers", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	preview := fs.Bool("preview", false, "show the launchers, changing nothing")
-	apply := fs.Bool("apply", false, "make them")
-	claude := fs.String("claude", "", `the real Claude Code (default ~\.local\bin\claude.exe)`)
-	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || *preview == *apply {
+	set := flag.NewFlagSet("config launchers", flag.ContinueOnError)
+	set.SetOutput(stderr)
+	preview := set.Bool("preview", false, "show the launchers, changing nothing")
+	apply := set.Bool("apply", false, "make them")
+	renew := set.Bool("renew", false, "bring the programs of those that are there to this release, and nothing else")
+	claude := set.String("claude", "", `the real Claude Code (default ~\.local\bin\claude.exe)`)
+	ways := 0
+	if err := set.Parse(args); err == nil && set.NArg() == 0 {
+		for _, way := range []bool{*preview, *apply, *renew} {
+			if way {
+				ways++
+			}
+		}
+	}
+	if ways != 1 || *renew && *claude != "" {
 		fmt.Fprint(stderr, launchersUsage)
 		return 2
+	}
+	if *renew {
+		return launchersRenew(stdout, stderr)
 	}
 	st, err := newStation()
 	if err != nil {
@@ -130,6 +145,48 @@ func launchersRun(args []string, stdout, stderr io.Writer) int {
 	}
 	done, err := launchers.Apply(plan, time.Now())
 	sayDone(stdout, plan, done)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	return 0
+}
+
+// launchersRenew has the launchers that are there follow the release: it is the
+// installer's last step, and needs nothing of the group.
+func launchersRenew(stdout, stderr io.Writer) int {
+	dir, err := launcherDir()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
+		fmt.Fprintln(stdout, "There are no launchers of Ruki's here.")
+		return 0
+	}
+	source, err := launchSource()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	l, err := lockfile.Acquire(filepath.Join(dir, launchers.LockName))
+	if errors.Is(err, lockfile.ErrHeld) {
+		fmt.Fprintln(stderr, "ruki-station: config launchers is running: try again once it ends")
+		return 1
+	}
+	if err != nil {
+		return fail(stderr, err)
+	}
+	defer func() { _ = l.Release() }()
+	r, err := launchers.Renew(dir, source, time.Now())
+	switch {
+	case len(r.Exes) > 0:
+		fmt.Fprintf(stdout, "Launchers brought to this release: %s.\n", strings.Join(r.Exes, ", "))
+	case r.There == 0 && err == nil:
+		fmt.Fprintln(stdout, "There are no launchers of Ruki's here.")
+	case len(r.Left) == 0 && err == nil:
+		fmt.Fprintln(stdout, "The launchers are of this release already.")
+	}
+	for _, name := range slices.Sorted(maps.Keys(r.Left)) {
+		fmt.Fprintf(stdout, "Left as it was, %s: %s.\n", name, oneLine(errors.New(r.Left[name])))
+	}
 	if err != nil {
 		return fail(stderr, err)
 	}

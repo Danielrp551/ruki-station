@@ -100,6 +100,26 @@ func (s Station) ServersSaidYes(id string) (bool, error) {
 	return !told.Yes.IsZero(), err
 }
 
+// ServersOfProjects are the servers that each profile has in its own file for one
+// project alone, by the profile's id: they are kept alike with none.
+func (s Station) ServersOfProjects() (map[string][]mcp.Project, error) {
+	l, err := s.serversLook()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]mcp.Project{}
+	for _, id := range l.ids {
+		t, err := s.serversTurn(l.runs[id], l.m, l.kept, freely)
+		if err != nil {
+			return nil, err
+		}
+		if some, err := t.Projects(); err == nil && len(some) > 0 { // one that does not read is said of its own
+			out[id] = some
+		}
+	}
+	return out, nil
+}
+
 // ServersNow is how a profile's servers stand.
 type ServersNow struct {
 	ID string

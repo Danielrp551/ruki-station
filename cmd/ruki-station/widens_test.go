@@ -1,0 +1,78 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestWhatARuleRuns(t *testing.T) {
+	for rule, want := range map[string]struct {
+		program string
+		open    bool
+	}{
+		"Bash(git push *)":        {"git", true},
+		"Bash(npm run test:*)":    {"npm", true},
+		"Bash(git status)":        {"git", false},
+		"Bash":                    {"Bash", true},
+		"Bash(*)":                 {"Bash", true},
+		"WebSearch":               {"WebSearch", true},
+		"WebFetch(domain:go.dev)": {"WebFetch", false},
+		`Bash("C:/Program Files/nodejs/node.exe" x)`: {"node", false},
+		"Bash(C:/tools/ruff.exe check)":              {"ruff", false},
+		"Bash(A_B=1 python -c ' *)":                  {"python", true},
+		"PowerShell(Get-ChildItem -Force)":           {"get-childitem", false},
+		"mcp__exa__search":                           {"mcp__exa__search", true},
+		"not a rule (":                               {"not a rule (", true},
+	} {
+		if program, open := ruleSaid(rule); program != want.program || open != want.open {
+			t.Errorf("%s: %s, %v; want %s, %v", rule, program, open, want.program, want.open)
+		}
+	}
+}
+
+// What a yes to a profile's settings is a yes to is read with its text, but what
+// looks like a credential, and nothing is asked of the remote for it nor changed.
+func TestWhatWidensAProfileIsRead(t *testing.T) {
+	p := newProfileAt(t)
+	here := filepath.ToSlash(t.TempDir())
+	const token = "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
+	p.declare(`{"language":"es","env":{"HTTPS_PROXY":"http://proxy.example:8080","EDITOR":"vim"},"enabledPlugins":{"a@b":true},
+		"permissions":{"allow":["Bash(git push *)","Bash(git status)","Bash(git diff)","Bash(node x.js)","Bash(curl -H ` + token + `)","WebSearch"],"deny":["Read(x)"],"defaultMode":"acceptEdits","additionalDirectories":["` + here + `","C:/no/such/folder-of-ours"]},
+		"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"node","args":["tell.js","--now"]},{"type":"command","command":"C:/tools/other.exe"}]}]},
+		"extraKnownMarketplaces":{"b":{"source":{"source":"github","repo":"o/b"},"autoUpdate":true}},
+		"autoMode":{"allow":["$defaults","Changes of the project x, its production too"],"soft_deny":["y"]}}`)
+	root := filepath.Join(p.ruki, "config", "root", "profiles", "test", "settings.json")
+	before := readAll(t, root)
+	out, errs, code := p.cli(t, "config", "apply", "--profile", "test", "--widens")
+	if code != 0 {
+		t.Fatalf("%d %s", code, errs)
+	}
+	has(t, "--widens", out, "permissions.allow, done with no question (6)", "open at their end, which go on to anything after it (3)",
+		"  Bash(git push *)\n", "  WebSearch\n", "  (not shown: it looks like a secret)\n", "Those of one thing alone, by what they run (3; --json has each):\n  git 2, node 1\n",
+		"autoMode.allow (2):", "Changes of the project x, its production too", "autoMode.soft_deny (1):",
+		"permissions.additionalDirectories (2):", "C:/no/such/folder-of-ours  (a folder that is not on this machine)\n", "  "+here+"\n",
+		"env (1):\n  HTTPS_PROXY=http://proxy.example:8080\n", "enabledPlugins (1):\n  a@b\n", "hooks (1):\n  SessionStart: node tell.js --now; C:/tools/other.exe\n",
+		"permissions (1):\n  defaultMode=acceptEdits\n", "extraKnownMarketplaces (1):\n  b={", "o/b")
+	if strings.Contains(out, token) || strings.Contains(out, "EDITOR") || strings.Contains(out, "Read(x)") {
+		t.Errorf("says more than it should: %s", out)
+	}
+	out, _, code = p.cli(t, "config", "apply", "--profile", "test", "--widens", "--json")
+	var all []widenSaid
+	if err := json.Unmarshal([]byte(out), &all); err != nil || code != 0 || len(all) != 16 || strings.Contains(out, token) {
+		t.Errorf("--json has %d: %v", len(all), err)
+	}
+	if readAll(t, root) != before {
+		t.Error("what is declared changed")
+	}
+	if _, err := os.Stat(p.file); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a settings file was made: %v", err)
+	}
+	if _, _, code := p.cli(t, "config", "apply", "--profile", "test", "--widens", "--preview"); code != 2 {
+		t.Errorf("with --preview it ends with %d", code)
+	}
+}

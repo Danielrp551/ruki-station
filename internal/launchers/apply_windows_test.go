@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -162,4 +163,79 @@ func TestALauncherStartedWhileApplyReplacesIt(t *testing.T) {
 		t.Errorf("ran %d, not found %d, otherwise %d: %v", ran, missing, len(other), other)
 	}
 	t.Logf("ran %d, not found %d", ran, missing)
+}
+
+// The launchers that are there follow the release: their programs alone, one
+// that runs among them, which goes on. None is made, no .launch is changed, and
+// one that this release would not read keeps the program that does.
+func TestRenewBringsTheProgramsOfThoseThatAreThere(t *testing.T) {
+	w, stop := runningWorld(t)
+	if r, err := Renew(w.dir, w.source, time.Now()); err != nil || r.There != 0 {
+		t.Errorf("with no folder: %+v, %v", r, err)
+	}
+	apply(t, preview(t, twoProfiles(), w.options()))
+	if r, err := Renew(w.dir, w.source, time.Now()); err != nil || r.There != 2 || len(r.Exes)+len(r.Left)+len(r.Removed) != 0 {
+		t.Errorf("of this release already: %+v, %v", r, err)
+	}
+	at := func(name string) string { return filepath.Join(w.dir, name) }
+	later := strings.Replace(read(t, at("claude-work.launch")), `"format": 1`, `"format": 2`, 1)
+	if !strings.Contains(later, `"format": 2`) {
+		t.Fatalf("no format in %s", later)
+	}
+	write(t, at("later.launch"), later)
+	write(t, at("later.exe"), read(t, w.source))
+	write(t, at("alone.exe"), read(t, w.source))
+	write(t, at("half.launch"), read(t, at("claude.launch")))
+	write(t, at("theirs.exe"), "MZ of somebody else")
+	before := map[string]string{}
+	for _, name := range []string{"claude.launch", "claude-work.launch", "later.launch", "later.exe", "alone.exe", "half.launch", "theirs.exe"} {
+		before[name] = read(t, at(name))
+	}
+	running := startLauncher(t, at("claude.exe"), stop)
+	if err := running.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- running.Wait() }()
+	for until := time.Now().Add(10 * time.Second); os.Remove(at("claude.exe")) == nil; {
+		write(t, at("claude.exe"), read(t, w.source))
+		if time.Now().After(until) {
+			t.Fatal("a running launcher was removed: the test does not hold it")
+		}
+	}
+
+	write(t, w.source, read(t, launcherB))
+	r, err := Renew(w.dir, w.source, time.Now())
+	if err != nil || !slices.Equal(r.Exes, []string{"claude", "claude-work"}) || len(r.Running) != 1 || r.There != 5 {
+		t.Errorf("%+v, %v", r, err)
+	}
+	if got := slices.Sorted(maps.Keys(r.Left)); !slices.Equal(got, []string{"alone", "half", "later"}) || !strings.Contains(r.Left["later"], "format is 2") {
+		t.Errorf("left %v", r.Left)
+	}
+	for _, name := range []string{"claude.exe", "claude-work.exe"} {
+		if read(t, at(name)) != read(t, launcherB) {
+			t.Errorf("%s is not the new one", name)
+		}
+	}
+	for name, was := range before {
+		if read(t, at(name)) != was {
+			t.Errorf("%s changed", name)
+		}
+	}
+	if _, err := os.Stat(at("half.exe")); err == nil {
+		t.Error("it made a launcher")
+	}
+	select {
+	case err := <-ended:
+		t.Errorf("the running launcher ended: %v", err)
+	default:
+	}
+	write(t, stop, "")
+	if err := <-ended; err != nil {
+		t.Errorf("the running launcher: %v", err)
+	}
+	write(t, w.source, "no program")
+	if _, err := Renew(w.dir, w.source, time.Now()); err == nil {
+		t.Error("a source that is no launcher was taken")
+	}
 }

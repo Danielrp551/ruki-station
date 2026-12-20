@@ -459,6 +459,7 @@ start, and start nothing.
 
 ```
 ruki-station config launchers --preview | --apply [--claude <claude.exe>]
+ruki-station config launchers --renew
 ```
 
 `config launchers --preview` says the launchers this machine's profiles get,
@@ -480,7 +481,9 @@ each written whole; a launcher in use is moved aside, never overwritten, and
 removed by a later `--apply` once it ends. Ruki's launchers are told by what
 they are, builds of `ruki-launch` of any release; any other file in the
 folder is refused and never touched. The real Claude Code is
-`~\.local\bin\claude.exe` unless `--claude` names another.
+`~\.local\bin\claude.exe` unless `--claude` names another. `--renew` brings the programs of the launchers
+that are there to the installed release, and does nothing else: it makes none and
+changes no `.launch`. An installer runs it last.
 
 ```
 ruki-station config profiles --preview [--json]
@@ -530,7 +533,7 @@ its launcher; Claude Code asks to log in at its first start.
 
 ```
 ruki-station config apply --profile <id> [--preview] [--json] [--take <name>=live|declared|keep]...
-ruki-station config apply --profile <id> --show <name> | --log
+ruki-station config apply --profile <id> --show <name> | --log | --widens [--json]
 ruki-station config apply --profile <id> --undo <capture> [--force]
 ruki-station config apply --profile <id> --repair [--preview] [--force] [--alone]
 ruki-station config apply --enable <id> | --disable <id>
@@ -578,11 +581,21 @@ it for a day, the notices say so.
 
 `--hold-widening on` makes a change made on this machine that widens what a
 profile may do (a permission rule, a hook, where its requests go) wait for a
-word too, and `--hold-received on` one received from the group. A profile that
-had a `settings.json` before its first apply is taken only with `--meet`: what
-only the file has stays its own, and what it says otherwise waits. What it
-remembers of each profile is in `config/applied/<id>` of the program's folder,
-on this machine alone.
+word too, and `--hold-received on` one received from the group. `--widens` says
+all that the group gives a profile that does so, with its text: the rules open at
+their end one by one and the others by the program they run, `autoMode`, folders
+and whether they are on this machine, what hooks run, variables, plugins. Read it
+before a profile with many is taken on another machine: the preview says only how
+many. What looks like a secret is not shown.
+
+A profile that had a `settings.json` before its first apply is taken only with
+`--meet`. On the machine that adopted it, the file is held against what the
+adoption published: what the group changed since is written, and what changed in
+the file since is published, as in any later run. On another, what only the file
+has stays its own, and what it says otherwise waits. The file as it was before
+that first time is kept for good, and `--log` says where. What it remembers of
+each profile is in `config/applied/<id>` of the program's folder, on this machine
+alone.
 
 ### Plugins
 
@@ -666,8 +679,8 @@ ruki-station config mcp --forget <key id> | --give-back <profile>
 The user-scope MCP servers of a profile are kept the same on every machine, and
 their keys out of the files that held them. `--preview` says what that would do of
 a profile, and `--apply`, a person's word on each machine, begins it: from then on
-the scheduled cycle does it, for the profiles that it is over (`config apply
---enable <profile>`). For another, each `--apply` does it once.
+each scheduled cycle does it, whatever is done of the profile's settings
+(`config apply --disable` leaves those, and not the servers). `--give-back` ends it.
 
 - A server added with `claude mcp add` goes to the same profile on the other
   machines; one changed or taken out, too. Claude Code's own commands do every

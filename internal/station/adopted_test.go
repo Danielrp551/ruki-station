@@ -2,6 +2,7 @@ package station
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/Danielrp551/ruki-station/internal/apply"
+	"github.com/Danielrp551/ruki-station/internal/reconcile"
 	"github.com/Danielrp551/ruki-station/internal/render"
 )
 
@@ -158,6 +160,15 @@ func TestTheBaseIsWhatTheAdoptionPublished(t *testing.T) {
 		}
 	}
 
+	// Nor one that was made, and whose machine layer came in a later cycle, as a
+	// theme chosen in it does.
+	writeRoot(t, laptop, "machines/"+self+"/one/settings.json", `{"theme": "dark"}`)
+	sentFrom(t, laptop)
+	sentFrom(t, laptop)
+	if b := baseOf(t, laptop, "one"); b != nil {
+		t.Errorf("one was made, and has the base %+v", b)
+	}
+
 	// The other machine adopted none of the laptop's, and has one of its own.
 	approvedIn(t, pc.Config())
 	sentFrom(t, pc)
@@ -171,6 +182,15 @@ func TestTheBaseIsWhatTheAdoptionPublished(t *testing.T) {
 	sentFrom(t, pc)
 	if b := baseOf(t, pc, "default"); b != nil {
 		t.Errorf("the other machine's default has the base %+v", b)
+	}
+	self2, err := pc.Config().identity(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]bool{"profiles/default/settings.json": false, "profiles/own/settings.json": true, "profiles/none/settings.json": false} {
+		if _, ok, err := reconcile.FirstTogether(self2, pc.Config().stateDir(), []string{path}, nil); err != nil || ok != want {
+			t.Errorf("%s was first given by the other machine: %v, %v", path, ok, err)
+		}
 	}
 	if b := baseOf(t, pc, "own"); b == nil || !strings.Contains(string(b[1].Data), "de") {
 		t.Errorf("the other machine's own: %+v", b)
@@ -224,6 +244,9 @@ func TestAFirstLookWithNoRemote(t *testing.T) {
 	}
 	if _, err := r.Stand(); err != nil {
 		t.Errorf("how it stands: %v", err)
+	}
+	if _, err := r.Repair(ctx, true, true, true); !errors.Is(err, apply.ErrNever) {
+		t.Errorf("a repair over one never applied: %v", err)
 	}
 	if err := os.Rename(blobs+"-away", blobs); err != nil {
 		t.Fatal(err)

@@ -671,3 +671,31 @@ func TestOneAnswerIsForOneServer(t *testing.T) {
 		}
 	})
 }
+
+// The servers that a file has for one project are told, with those that have a
+// key in it, and no key.
+func TestTheServersOfProjects(t *testing.T) {
+	t.Parallel()
+	_, m := newGroup(t, 1)
+	file := m[0].read()
+	file["projects"] = map[string]any{
+		"C:/b": map[string]any{"mcpServers": map[string]any{}},
+		"C:/a": map[string]any{"allowedTools": []any{}, "mcpServers": map[string]any{
+			"plain": json.RawMessage(plain), "keyed": json.RawMessage(keyed),
+			"addressed": json.RawMessage(`{"type":"http","url":"https://o.example/mcp?api_key=` + value + `"}`),
+		}},
+		"C:/c": map[string]any{"mcpServers": map[string]any{"far": json.RawMessage(remote)}},
+	}
+	m[0].write(file)
+	got, err := m[0].turn.Projects()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `[{C:/a [addressed keyed plain] [addressed keyed]} {C:/c [far] []}]`; fmt.Sprint(got) != want {
+		t.Errorf("%v, want %s", got, want)
+	}
+	m[0].turn.File += ".none"
+	if got, err := m[0].turn.Projects(); err != nil || got != nil {
+		t.Errorf("with no file: %v, %v", got, err)
+	}
+}

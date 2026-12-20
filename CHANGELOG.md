@@ -71,6 +71,21 @@ All notable changes to this project are recorded here. The format follows
   copies kept, and says by name what none of them has; until then such a file
   is neither written nor published. `--log` lists what was published from this
   machine, and `--undo <capture>` takes one back for every machine.
+- The machine that adopted a profile judges its first `config apply` of it by
+  what its adoption published: what the group changed since is written with no
+  question, and what changed in the file since is published. The settings file as
+  it was before any run is kept for good, and `--log` says where.
+- `config apply --profile <id> --widens [--json]` says all that the group gives a
+  profile that widens what it may do, with its text, and never what looks like a
+  secret.
+- `config mcp` keeps the user-scope MCP servers of a profile the same on every
+  machine, and their keys out of the files that held them: kept on each machine,
+  sent to the others sealed, and given by `ruki-mcp`, a program of its own, to each
+  server at the moment it connects. `--preview` and `--apply` begin it for a
+  profile, and every scheduled cycle goes on with it until `--give-back`. Several
+  servers that are gone at once each wait for a word of their own.
+- `config launchers --renew` brings the programs of the launchers that are there to
+  the installed release.
 - `config apply` looks at a declaration again right before it writes one, and
   starts over when an editor saved it meanwhile.
 - `config apply --enable <id>` has this machine's scheduled config cycle bring

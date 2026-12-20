@@ -73,12 +73,19 @@ func Apply(p Plan, now time.Time) (Done, error) {
 			d.Launches = append(d.Launches, name)
 		}
 	}
-	entries, err := os.ReadDir(p.Dir)
+	d.Removed, d.Running, err = sweep(p.Dir)
+	return d, err
+}
+
+// sweep removes from dir the launchers moved aside and the writes that stopped
+// midway, but those that something runs.
+func sweep(dir string) (removed, running []string, err error) {
+	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return d, fmt.Errorf("launchers: %w", err)
+		return nil, nil, fmt.Errorf("launchers: %w", err)
 	}
 	for _, e := range entries {
-		path := filepath.Join(p.Dir, e.Name())
+		path := filepath.Join(dir, e.Name())
 		switch {
 		case !e.Type().IsRegular():
 			continue
@@ -88,12 +95,12 @@ func Apply(p Plan, now time.Time) (Done, error) {
 			continue
 		}
 		if err := os.Remove(path); err != nil {
-			d.Running = append(d.Running, path)
+			running = append(running, path)
 			continue
 		}
-		d.Removed = append(d.Removed, path)
+		removed = append(removed, path)
 	}
-	return d, nil
+	return removed, running, nil
 }
 
 // putExe puts the launcher program, data, at exe: written whole beside it
@@ -128,4 +135,61 @@ func putExe(exe string, data []byte, stamp string) error {
 		return fmt.Errorf("launchers: putting %s in place: %w; the launcher it replaces is back", exe, err)
 	}
 	return nil
+}
+
+// Renewed is what Renew did.
+type Renewed struct {
+	// Exes are the launchers whose program it put in place, by name, and Left
+	// those it did not, each with why.
+	Exes []string
+	Left map[string]string
+	// There is how many launchers there are.
+	There int
+	// Removed and Running are the leftovers, as Apply has them.
+	Removed, Running []string
+}
+
+// Renew brings the program of each launcher in dir to source, the installed
+// ruki-launch: a release brings another, and the launchers are copies. It makes
+// no launcher, and changes no .launch: one whose .launch this release does not
+// read keeps the program it has, as the new one would start nothing.
+func Renew(dir, source string, now time.Time) (Renewed, error) {
+	out := Renewed{Left: map[string]string{}}
+	found, compared, err := Installed(dir, source)
+	if err != nil || len(found) == 0 {
+		return out, err
+	}
+	if !compared {
+		return out, fmt.Errorf("launchers: %s is no launcher program", source)
+	}
+	src, err := os.ReadFile(source)
+	if err != nil {
+		return out, fmt.Errorf("launchers: %w", err)
+	}
+	stamp := now.UTC().Format("20060102T150405.000000000Z")
+	var bad error
+	for _, f := range found {
+		out.There++
+		switch {
+		case f.Foreign != "":
+			out.Left[f.Name] = "its program is not Ruki's"
+		case f.Exe == "":
+			out.Left[f.Name] = "it has no program"
+		case f.Launch == "":
+			out.Left[f.Name] = "nothing says what it starts"
+		case f.Err != "":
+			out.Left[f.Name] = f.Err
+		case f.Current:
+		default:
+			if err := putExe(f.Exe, src, stamp); err != nil {
+				bad = errors.Join(bad, err)
+				continue
+			}
+			out.Exes = append(out.Exes, f.Name)
+		}
+	}
+	if out.Removed, out.Running, err = sweep(dir); err != nil {
+		bad = errors.Join(bad, err)
+	}
+	return out, bad
 }

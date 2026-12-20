@@ -22,7 +22,7 @@ import (
 )
 
 const applyUsage = `usage: ruki-station config apply --profile <id> [--preview] [--json] [--meet] [--take <name>=live|declared|keep]... [--claude <claude.exe>]
-       ruki-station config apply --profile <id> --show <name> [--claude <claude.exe>] | --log [--json]
+       ruki-station config apply --profile <id> --show <name> [--claude <claude.exe>] | --log [--json] | --widens [--json]
        ruki-station config apply --profile <id> --undo <capture> [--force]
        ruki-station config apply --profile <id> --repair [--preview] [--json] [--force] [--alone]
        ruki-station config apply --enable <id> | --disable <id>
@@ -56,6 +56,7 @@ type applyArgs struct {
 	widening, received                 string
 	enable, disable                    string
 	preview, asJSON, meet, log, repair bool
+	widens                             bool
 	force, alone                       bool
 	take                               takeFlag
 }
@@ -72,6 +73,7 @@ func parseApply(args []string, stderr io.Writer) (applyArgs, bool) {
 	fs.Var(a.take, "take", "answer what waits")
 	fs.StringVar(&a.show, "show", "", "say what each side has of what waits")
 	fs.BoolVar(&a.log, "log", false, "list what was published from this machine")
+	fs.BoolVar(&a.widens, "widens", false, "say what the group gives the profile that widens what it may do")
 	fs.StringVar(&a.undo, "undo", "", "take a capture back")
 	fs.BoolVar(&a.repair, "repair", false, "make the settings file again")
 	fs.BoolVar(&a.force, "force", false, "do it over what changed since")
@@ -98,6 +100,7 @@ func parseApply(args []string, stderr io.Writer) (applyArgs, bool) {
 		"hold-received": {nil, a.received == "on" || a.received == "off"},
 		"show":          {[]string{"profile", "claude"}, a.show != ""},
 		"log":           {[]string{"profile", "json"}, a.log},
+		"widens":        {[]string{"profile", "json"}, a.widens},
 		"undo":          {[]string{"profile", "force"}, a.undo != ""},
 		"repair":        {[]string{"profile", "preview", "force", "alone", "json"}, a.repair},
 		"":              {[]string{"profile", "preview", "json", "meet", "take", "claude"}, true},
@@ -154,6 +157,8 @@ func applyRun(args []string, stdout, stderr io.Writer) int {
 	switch a.way {
 	case "log":
 		return applyLog(r, a.asJSON, stdout, stderr)
+	case "widens":
+		return applyWidens(r, a.asJSON, stdout, stderr)
 	case "undo":
 		return applyUndo(ctx, r, a, stdout, stderr)
 	case "repair":

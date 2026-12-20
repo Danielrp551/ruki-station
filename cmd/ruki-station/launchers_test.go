@@ -55,10 +55,13 @@ func TestConfigLaunchersThroughTheCommandLine(t *testing.T) {
 		return []launchers.Search{{Label: "new terminals", Dirs: []string{scripts}, User: true}}
 	}
 
-	for _, args := range [][]string{{}, {"--preview", "--apply"}, {"--preview", "x"}, {"--claude", "x.exe"}} {
+	for _, args := range [][]string{{}, {"--preview", "--apply"}, {"--preview", "x"}, {"--claude", "x.exe"}, {"--renew", "--apply"}, {"--renew", "--claude", "x.exe"}} {
 		if _, errs, code := m.cli(t, append([]string{"config", "launchers"}, args...)...); code != 2 || !strings.Contains(errs, "usage: ruki-station config launchers") {
 			t.Errorf("launchers %v: %d %s", args, code, errs)
 		}
+	}
+	if out, errs, code := m.cli(t, "config", "launchers", "--renew"); code != 0 || !strings.Contains(out, "There are no launchers") {
+		t.Errorf("--renew with none, outside a config group: %d %s %s", code, out, errs)
 	}
 	if _, errs, code := m.cli(t, "config", "launchers", "--preview"); code != 1 || !strings.Contains(errs, "config group") {
 		t.Errorf("outside a config group: %d %s", code, errs)
@@ -118,6 +121,10 @@ func TestConfigLaunchersThroughTheCommandLine(t *testing.T) {
 	}
 	if out, _, code := m.cli(t, "config", "launchers", "--apply"); code != 0 || !strings.Contains(out, "Every launcher was already as it should be.") {
 		t.Errorf("apply again: %d\n%s", code, out)
+	}
+
+	if out, _, code := m.cli(t, "config", "launchers", "--renew"); code != 0 || !strings.Contains(out, "of this release already") {
+		t.Errorf("--renew with nothing new: %d\n%s", code, out)
 	}
 
 	// Another real program, named relative to the working folder.

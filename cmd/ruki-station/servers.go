@@ -140,6 +140,21 @@ func (c serversCmd) all(ctx context.Context, asJSON bool) int {
 		c.say("The key of %s was changed in %s, and %s still %s the earlier one. At the owner's word, for all: config mcp --everywhere %s; or, as two accounts, each its own: config mcp --apart %[5]s",
 			serverName(b.Server), strings.Join(b.Changed, ", "), strings.Join(b.Profiles, ", "), map[bool]string{true: "has", false: "have"}[len(b.Profiles) == 1], b.Code())
 	}
+	if projects, err := c.st.ServersOfProjects(); err == nil {
+		for _, id := range slices.Sorted(maps.Keys(projects)) {
+			for _, p := range projects[id] {
+				var said []string
+				for _, name := range p.Names {
+					with := ""
+					if slices.Contains(p.Keyed, name) {
+						with = " (its key is in the file)"
+					}
+					said = append(said, serverName(name)+with)
+				}
+				c.say("%s has servers for one project alone, which Ruki leaves as they are, in %s: %s", id, reasonSaid(p.Folder), strings.Join(said, ", "))
+			}
+		}
+	}
 	if unnamed, err := c.st.KeysUnnamed(); err == nil && len(unnamed) > 0 {
 		c.say("Kept keys that nothing names any more: %s. At the owner's word, each: config mcp --forget <id>", strings.Join(unnamed, ", "))
 	}
