@@ -51,6 +51,9 @@ type State struct {
 	Doing   Values `json:"doing,omitempty"`
 	Giving  Values `json:"giving,omitempty"`
 	Meeting bool   `json:"meeting,omitempty"`
+	// Adopted is set with it on the machine that adopted the profile, whose base
+	// was what it adopted.
+	Adopted bool `json:"adopted,omitempty"`
 	// Plugins are the profile's records of its plugins as they were settled,
 	// nil until a look had them: until then the state remembers the plugins
 	// and marketplaces as what is not compared (Apart).
@@ -464,7 +467,7 @@ func (s *State) forgetTheFuture(now int64) {
 // clone copies the state, with every map there to write in but those of a
 // plan under way.
 func (s State) clone() State {
-	c := State{Base: maps.Clone(s.Base), Meeting: s.Meeting, Plugins: s.Plugins.clone(), Kept: filled(s.Kept), KeptHooks: map[string][]string{}, Last: filled(s.Last),
+	c := State{Base: maps.Clone(s.Base), Meeting: s.Meeting, Adopted: s.Adopted, Plugins: s.Plugins.clone(), Kept: filled(s.Kept), KeptHooks: map[string][]string{}, Last: filled(s.Last),
 		Seen: map[string]map[string]int64{}, Held: filled(s.Held), Came: filled(s.Came), Healed: filled(s.Healed),
 		Returns: map[string][]int64{}, Doing: maps.Clone(s.Doing), Giving: maps.Clone(s.Giving)}
 	for ptr, v := range s.KeptHooks {

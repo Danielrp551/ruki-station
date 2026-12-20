@@ -139,6 +139,21 @@ func TestAMachineJoinsAProfile(t *testing.T) {
 	if p := w0.look(); len(p.Wrote) > 0 || !slices.Equal(captured(p), []string{"machine /model"}) {
 		t.Errorf("taken away after a stop: wrote %v, captured %v", p.Wrote, captured(p))
 	}
+	// What it was given, and its owner changes before a first look is done whole,
+	// is theirs, as it would be later: this machine adopted nothing.
+	w0 = newWorld(t, "", `{"language":"es","verbose":true}`, "")
+	w0.live = []byte(`{"own":1}`)
+	for _, parts := range []int{all - 1, 2} {
+		if p0, err = Look(w0.input()); err != nil {
+			t.Fatal(err)
+		}
+		w0.do(p0, parts)
+		w0.app(func(m map[string]any) { m["model"] = "opus" }) // for the next to have what to do
+	}
+	w0.app(func(m map[string]any) { m["verbose"] = false })
+	if p := w0.look(); len(p.Held)+len(p.Wrote) > 0 || !slices.Equal(captured(p), []string{"profile /verbose"}) {
+		t.Errorf("changed after two stops: held %v, wrote %v, captured %v", whys(p), p.Wrote, captured(p))
+	}
 	// What was asked and the group then dropped is the file's own still, and
 	// changed while it waits, it waits for the same.
 	w.app(func(m map[string]any) { m["language"] = "pt" })
@@ -325,6 +340,11 @@ func TestTheMachineThatAdopted(t *testing.T) {
 	}
 	if p = w.look(); len(p.Held)+len(p.Captures)+len(p.Wrote) > 0 {
 		t.Errorf("once answered: held %v, captured %v, wrote %v", whys(p), captured(p), p.Wrote)
+	}
+	// Once met, a change is one like any other's.
+	w.app(func(m map[string]any) { m["language"] = "pt" })
+	if p = w.look(); len(p.Held) > 0 || !slices.Equal(captured(p), []string{"profile /language"}) {
+		t.Errorf("changed later: held %v, captured %v", whys(p), captured(p))
 	}
 	// A second credential's handler is new: it waits.
 	w.app(func(m map[string]any) {

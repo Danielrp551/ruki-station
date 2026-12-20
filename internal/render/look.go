@@ -268,7 +268,7 @@ func (k *look) setLayers(d Desired) {
 // meeting"): what the machine that adopted it published then, which its file
 // held. A machine that joins the profile has none.
 func (k *look) start() error {
-	k.next.Base, k.next.Meeting = Values{}, true
+	k.next.Base, k.next.Meeting, k.next.Adopted = Values{}, true, k.in.Adopted != nil
 	if k.in.Adopted == nil {
 		return nil
 	}
@@ -665,7 +665,7 @@ func (k *look) decide(ptr string) (verdict, Why) {
 		return waits, BothChanged
 	case machineKey(ptr):
 		switch {
-		case same(l, b), k.met && l == "":
+		case same(l, b), k.in.State.Base == nil && l == "":
 			// At a first look one that the file has not may have been declared by
 			// hand, and the file never had it.
 			return give, ""
@@ -681,7 +681,7 @@ func (k *look) decide(ptr string) (verdict, Why) {
 		return k.given(ptr, l, d)
 	case !same(d, b):
 		return waits, BothChanged
-	case k.met && b != "":
+	case k.next.Adopted && b != "":
 		// Against what was adopted, and not what a run left: it may have been
 		// declared by hand before anything was sent, and the file never had it.
 		return waits, SinceAdopted
@@ -1070,7 +1070,7 @@ func (k *look) finish() Plan {
 		}
 	}
 	k.next.holds(then)
-	k.next.Meeting = false
+	k.next.Meeting, k.next.Adopted = false, false
 	k.settlePlugins(p.Wrote)
 	k.next.remember(k.live.values, k.after(p.Wrote), first, k.in.Live != nil, k.plugins(), k.now)
 	p.State = k.next
