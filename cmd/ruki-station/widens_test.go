@@ -6,8 +6,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/Danielrp551/ruki-station/internal/hometoken"
 )
 
 func TestWhatARuleRuns(t *testing.T) {
@@ -46,7 +49,10 @@ func TestWhatARuleRuns(t *testing.T) {
 // looks like a credential, and nothing is asked of the remote for it nor changed.
 func TestWhatWidensAProfileIsRead(t *testing.T) {
 	p := newProfileAt(t)
-	here := filepath.ToSlash(t.TempDir())
+	here, none, sentinel := filepath.ToSlash(t.TempDir()), "/no/such/folder-of-ours", hometoken.PosixSentinel
+	if runtime.GOOS == "windows" {
+		none, sentinel = "C:"+none, filepath.ToSlash(hometoken.Sentinel)
+	}
 	const token = "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
 	home := filepath.Join(p.home, "notes")
 	if err := os.MkdirAll(home, 0o700); err != nil {
@@ -54,7 +60,7 @@ func TestWhatWidensAProfileIsRead(t *testing.T) {
 	}
 	long := "Changes of the project x" + strings.Repeat(", and of its parts", 20) + ", its production too"
 	p.declare(`{"language":"es","env":{"HTTPS_PROXY":"http://proxy.example:8080","ANTHROPIC_BASE_URL":"https://x.example/kEy9/v1","ANTHROPIC_AUTH_TOKEN":"` + token + `","EDITOR":"vim"},"apiKeyHelper":"echo kEy9","enabledPlugins":{"a@b":true},
-		"permissions":{"allow":["Bash(git push *)","Bash(git status)","Bash(git diff)","Bash(node x.js)","Bash(cd a && rm -rf b)","Bash(* install)","Bash(echo \u001b]0;title\u0007 *)","Bash(curl -H ` + token + `)","WebSearch"],"deny":["Read(x)"],"defaultMode":"acceptEdits","additionalDirectories":["` + here + `","C:/no/such/folder-of-ours","Z:/RUKI-HOME/notes","Z:/RUKI-HOME/none"]},
+		"permissions":{"allow":["Bash(git push *)","Bash(git status)","Bash(git diff)","Bash(node x.js)","Bash(cd a && rm -rf b)","Bash(* install)","Bash(echo \u001b]0;title\u0007 *)","Bash(curl -H ` + token + `)","WebSearch"],"deny":["Read(x)"],"defaultMode":"acceptEdits","additionalDirectories":["` + here + `","` + none + `","` + sentinel + `/notes","` + sentinel + `/none"]},
 		"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"node","args":["tell.js","--now"]},{"type":"command","command":"C:/tools/other.exe"}]}]},
 		"extraKnownMarketplaces":{"b":{"source":{"source":"github","repo":"o/b"},"autoUpdate":true}},
 		"autoMode":{"allow":["$defaults","` + long + `"],"soft_deny":["y"]}}`)
@@ -70,7 +76,7 @@ func TestWhatWidensAProfileIsRead(t *testing.T) {
 		"Those of several commands in one, each as it is written (1):\n  Bash(cd a && rm -rf b)\n",
 		"Those of one command exactly, by the program that it begins with (3; --json has each):\n  git 2, node 1\n",
 		"autoMode.allow (2):", "  "+long+"\n", "autoMode.soft_deny (1):",
-		"permissions.additionalDirectories (4):", "C:/no/such/folder-of-ours  (a folder that is not on this machine)\n", "  "+here+"\n",
+		"permissions.additionalDirectories (4):", "  "+none+"  (a folder that is not on this machine)\n", "  "+here+"\n",
 		"  "+slashed+"/notes\n", "  "+slashed+"/none  (a folder that is not on this machine)\n",
 		"env (3):\n  ANTHROPIC_AUTH_TOKEN (not shown: it looks like a secret)\n  ANTHROPIC_BASE_URL=https://x.example/... (whole with --json, in your own terminal)\n  HTTPS_PROXY=http://proxy.example:8080\n",
 		"apiKeyHelper=(said with --json, in your own terminal)\n",

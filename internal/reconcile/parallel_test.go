@@ -32,6 +32,9 @@ type overlapping struct {
 	// late is set when a blob get past the first readAhead starts while
 	// another is under way.
 	late atomic.Bool
+	// paired has each call wait until two were under way at once, however slowly
+	// a loaded machine begins the second.
+	paired bool
 }
 
 var errRefused = errors.New("refused by the test")
@@ -48,6 +51,9 @@ func (o *overlapping) busy() func() {
 		}
 	}
 	time.Sleep(o.d)
+	for until := time.Now().Add(time.Minute); o.paired && o.most.Load() < 2 && time.Now().Before(until); {
+		time.Sleep(time.Millisecond)
+	}
 	return func() { o.now.Add(-1) }
 }
 
@@ -232,7 +238,7 @@ func TestNothingIsDoneAfterACrashWhileStoring(t *testing.T) {
 	for i := range files {
 		laptop.write(t, fmt.Sprintf("C--src-acme-billing/memory/n%03d.md", i), memoryText("2026-11-30T10:00:00Z", fmt.Sprintf("Note %d.\n", i)))
 	}
-	out := &overlapping{d: 20 * time.Millisecond}
+	out := &overlapping{d: 20 * time.Millisecond, paired: true}
 	var steps []string
 	if _, err := cycle(ctx, through(laptop, out).Machine, laptop.tree, policy(), crashAt(1, &steps)); !errors.Is(err, errCrash) || !slices.Equal(steps, []string{"blob"}) {
 		t.Fatalf("the crashed cycle = %v after %v", err, steps)
