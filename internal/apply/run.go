@@ -460,13 +460,6 @@ func (r Run) pass(ctx context.Context, s store, g *progress, out *Result) error 
 	if err != nil {
 		return err
 	}
-	// The file as it was before any run was over it, kept for good: the copies
-	// made later are counted, and it would be forgotten.
-	if !s.known() && file.data != nil {
-		if err := s.before(file.data); err != nil {
-			return err
-		}
-	}
 	refused, err := r.refusedNow(ctx, &in, slices.Collect(maps.Keys(g.take)))
 	if err != nil {
 		return err
@@ -494,6 +487,15 @@ func (r Run) pass(ctx context.Context, s store, g *progress, out *Result) error 
 	}
 	if err := r.entry(ctx, in.Live, f, &p, out); err != nil {
 		return err
+	}
+	// The file as it was before any run was over it, kept for good: the copies
+	// made later are counted, and it would be forgotten. Until something is
+	// remembered of the profile, nothing was done over the one kept before, which
+	// may be a damaged one that its owner mended since.
+	if !s.known() && file.data != nil {
+		if err := s.before(file.data); err != nil {
+			return err
+		}
 	}
 	if p.Begin != nil {
 		// Claude Code was asked in between, which takes seconds: nothing is
@@ -805,6 +807,13 @@ func (r Run) input(ctx context.Context, s store, f stateFile, file seen, layers 
 		in.Adopted = adopted
 	}
 	p, err := render.Look(in)
+	if in.Adopted != nil && (file.data == nil || err == nil && p.Lost()) {
+		// A file that is gone, or that lost most of what it held, is no evidence
+		// of what its owner took out of it: it is met as one that this machine
+		// joins, and what the group has is written.
+		in.Adopted = nil
+		p, err = render.Look(in)
+	}
 	if err != nil || p.Live == nil {
 		return in, "", nil //nolint:nilerr // the look itself says it
 	}

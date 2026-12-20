@@ -50,6 +50,9 @@ type state struct {
 	// Asked are why those that wait for their number do: several that are gone,
 	// or that went back. One that was answered for leaves the rest waiting.
 	Asked map[string]Why `json:"asked,omitempty"`
+	// Out are the ids of the keys of each that left the file: one that something
+	// puts back in it is taken out again, and is no news.
+	Out map[string][]string `json:"out,omitempty"`
 	// News are what turns did that the owner is told once, newest last.
 	News []News `json:"news,omitempty"`
 }
@@ -133,6 +136,9 @@ func (t Turn) load() (state, error) {
 	}
 	if s.Lacks == nil {
 		s.Lacks = map[string]string{}
+	}
+	if s.Out == nil {
+		s.Out = map[string][]string{}
 	}
 	return s, nil
 }
@@ -242,6 +248,7 @@ func within(a, b any) bool {
 // forget takes name as gone from both sides.
 func (s state) forget(name string) {
 	s.was(name)
+	delete(s.Out, name)
 	delete(s.Base, name)
 	delete(s.Began, name)
 	delete(s.Refused, name)

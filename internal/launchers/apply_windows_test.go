@@ -239,3 +239,51 @@ func TestRenewBringsTheProgramsOfThoseThatAreThere(t *testing.T) {
 		t.Error("a source that is no launcher was taken")
 	}
 }
+
+// One cut between its two renames has no program at its name, and the only one
+// there is aside: the next renewal gives it the new one, and only then is what is
+// aside swept.
+func TestRenewMendsOneThatWasCut(t *testing.T) {
+	w := newWorld(t)
+	apply(t, preview(t, twoProfiles(), w.options()))
+	exe := filepath.Join(w.dir, "claude.exe")
+	if err := os.Rename(exe, exe+".old-20261219T000000.000000000Z"); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Renew(w.dir, w.source, time.Now())
+	if err != nil || !slices.Equal(r.Exes, []string{"claude"}) || len(r.Left) != 0 || len(r.Removed) != 1 {
+		t.Errorf("%+v, %v", r, err)
+	}
+	if read(t, exe) != read(t, w.source) {
+		t.Error("claude has no program")
+	}
+}
+
+// With a program that could be put neither in its place nor back, what is aside
+// is the only one there is, and stays.
+func TestRenewSweepsNothingAfterAFault(t *testing.T) {
+	w := newWorld(t)
+	apply(t, preview(t, twoProfiles(), w.options()))
+	write(t, w.source, read(t, launcherB))
+	was := rename
+	t.Cleanup(func() { rename = was })
+	exe := filepath.Join(w.dir, "claude.exe")
+	rename = func(from, to string) error {
+		if to == exe {
+			return errors.New("refused")
+		}
+		return was(from, to)
+	}
+	r, err := Renew(w.dir, w.source, time.Now())
+	if err == nil || len(r.Removed) != 0 || !slices.Equal(r.Exes, []string{"claude-work"}) {
+		t.Errorf("%+v, %v", r, err)
+	}
+	aside, gerr := filepath.Glob(exe + ".old-*")
+	if gerr != nil || len(aside) != 1 {
+		t.Fatalf("the only one there is went: %v, %v", aside, gerr)
+	}
+	rename = was
+	if r, err = Renew(w.dir, w.source, time.Now()); err != nil || !slices.Equal(r.Exes, []string{"claude"}) || read(t, exe) != read(t, launcherB) {
+		t.Errorf("the next one: %+v, %v", r, err)
+	}
+}

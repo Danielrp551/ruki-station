@@ -295,9 +295,9 @@ func TestTheFilesOwnIsTaken(t *testing.T) {
 	w.says(Profile, `{"language":"es","permissions":{"allow":["mine"]},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"x --password hunter"}]}]}}`)
 }
 
-// Met by the machine that adopted it, against what it adopted: what changed
-// here since is captured, what the group changed is written, and what
-// adoption left out stays here, unsaid.
+// Met by the machine that adopted it, against what it adopted: what is new here
+// is captured, what is not as it was adopted waits, what the group changed is
+// written, and what adoption left out stays here, unsaid.
 func TestTheMachineThatAdopted(t *testing.T) {
 	t.Parallel()
 	const adopted = `{"language":"es","verbose":true,"permissions":{"allow":["a","b"]},"hooks":{"Stop":[{"hooks":[{"command":"a.exe","type":"command"}]}]}}`
@@ -308,12 +308,23 @@ func TestTheMachineThatAdopted(t *testing.T) {
 	w.live = []byte(`{"language":"fr","verbose":true,"model":"sonnet","permissions":{"allow":["a","b","c","Bash(x --password hunter)"]},"env":{"MY_TOKEN":"t"},"autoMode":{"allow":[]},
 		"hooks":{"Stop":[{"hooks":[{"type":"command","command":"a.exe"},{"type":"command","command":"x --password hunter"}]}]}}`)
 	p := w.look()
-	if len(p.Held) > 0 || !slices.Equal(p.Wrote, []string{"/verbose"}) ||
-		!slices.Equal(captured(p), []string{"profile /language", "machine /model", "profile /permissions/allow/c"}) {
+	if !maps.Equal(whys(p), map[string]Why{"/language": SinceAdopted}) || !slices.Equal(p.Wrote, []string{"/verbose"}) ||
+		!slices.Equal(captured(p), []string{"machine /model", "profile /permissions/allow/c"}) {
 		t.Errorf("held %v, wrote %v, captured %v", whys(p), p.Wrote, captured(p))
 	}
 	if want := []string{"/autoMode/allow", "/env/MY_TOKEN", "/permissions/allow/Bash(x --password hunter)", "/hooks/Stop"}; !slices.Equal(kept(p), want) {
 		t.Errorf("kept %v, want %v", kept(p), want)
+	}
+	// What waits does until it is answered, and then goes as it was said.
+	if p = w.look(); !maps.Equal(whys(p), map[string]Why{"/language": SinceAdopted}) || len(p.Captures) > 0 {
+		t.Errorf("the next look: held %v, captured %v", whys(p), captured(p))
+	}
+	w.take(p, TakeLive)
+	if p = w.look(); len(p.Held) > 0 || !slices.Equal(captured(p), []string{"profile /language"}) || !strings.Contains(string(w.layers[Profile].Data), `"fr"`) {
+		t.Errorf("answered: held %v, captured %v, the layer has %s", whys(p), captured(p), w.layers[Profile].Data)
+	}
+	if p = w.look(); len(p.Held)+len(p.Captures)+len(p.Wrote) > 0 {
+		t.Errorf("once answered: held %v, captured %v, wrote %v", whys(p), captured(p), p.Wrote)
 	}
 	// A second credential's handler is new: it waits.
 	w.app(func(m map[string]any) {
@@ -355,7 +366,7 @@ func TestTheMachineThatAdoptedLost(t *testing.T) {
 		"all of it":  {`{}`, Lost, 1},
 		"most of it": {`{"language":"es"}`, Lost, 1},
 		"two rules":  {strings.Replace(adopted, `"x","y",`, "", 1), ManyGone, 2},
-		"one rule":   {strings.Replace(adopted, `"x",`, "", 1), "", 0},
+		"one rule":   {strings.Replace(adopted, `"x",`, "", 1), SinceAdopted, 1},
 	} {
 		w := newWorld(t, "", adopted, "")
 		first := w.layers

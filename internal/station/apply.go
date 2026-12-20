@@ -140,8 +140,9 @@ const adoptionTime = time.Minute
 
 // adoption is what this machine published when it adopted the profile id, false
 // when it did not: it joined it, or made it. An adoption writes the profile's
-// layer and this machine's of it in one go, from a file that held what they say;
-// a profile made here has no layer of the machine, as its file held nothing. The
+// layer, its local.json and this machine's layer in one go, from a file that held
+// what they say; a profile made here gets no local.json, and may get a layer of
+// the machine before anything of it is sent, though its file held nothing. The
 // shared layer is of it only as the first one that a whole adoption wrote: of a
 // profile adopted later, the file never had what the others share by then, and
 // would be taken to have lost it.
@@ -152,7 +153,8 @@ func (s Station) adoption(id, machine string) (reconcile.First, [3]string, bool,
 	if err != nil {
 		return reconcile.First{}, paths, false, err
 	}
-	first, ok, err := reconcile.FirstTogether(self, c.stateDir(), paths[1:], paths[:1])
+	must := []string{paths[1], paths[2], "profiles/" + id + "/local.json"}
+	first, ok, err := reconcile.FirstTogether(self, c.stateDir(), must, paths[:1])
 	return first, paths, ok, err
 }
 

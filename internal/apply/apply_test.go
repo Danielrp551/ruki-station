@@ -674,10 +674,14 @@ func TestAdopted(t *testing.T) {
 	}
 	p.run.Adopted = func(context.Context) (*render.Sources, error) { return &layers, nil }
 	p.run.Policy.HoldWidening = true
-	p.app(`{"language":"fr","x":1,"permissions":{"allow":["Bash(rm:*)"]}}`)
+	const before = `{"language":"es","x":1,"new":2,"permissions":{"allow":["Bash(rm:*)"]}}`
+	p.app(before)
 	r := p.apply()
 	if len(r.Captured) != 1 || !maps.Equal(whys(r), map[string]render.Why{"/permissions/allow/Bash(rm:*)": render.Widening}) {
 		t.Errorf("captured %v, held %v", r.Captured, whys(r))
+	}
+	if kept, err := os.ReadFile(p.run.Before()); err != nil || string(kept) != before {
+		t.Errorf("the file from before is %q, %v", kept, err)
 	}
 	p.run.Policy.Take = map[string]render.Take{r.Plan.Held[0].ID(): render.TakeKeep}
 	p.apply()
@@ -1225,4 +1229,75 @@ func TestWhatARepairLeaves(t *testing.T) {
 		t.Errorf("after it: held %v, kept %v, captured %v", whys(r), r.Plan.Kept, r.Captured)
 	}
 	p.holds(p.run.File, `{"language":"en"}`)
+}
+
+// A file that is gone, or lost most of what it held, before any run was over it is
+// no evidence of what its owner took out: what the group has is written, as on a
+// machine that joins, and nothing is published of it nor asked.
+func TestAdoptedAndLost(t *testing.T) {
+	t.Parallel()
+	const layer = `{"a":1,"b":2,"c":3,"d":4,"e":5,"language":"es"}`
+	for name, live := range map[string]string{"gone": "", "empty": "{}", "most of it": `{"language":"es"}`} {
+		p := newPlace(t, "", layer, "")
+		layers, err := p.run.layers()
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.run.Adopted = func(context.Context) (*render.Sources, error) { return &layers, nil }
+		if live != "" {
+			p.app(live)
+		}
+		r := p.apply()
+		if len(r.Captured)+len(r.Plan.Held)+len(r.Plan.Gone) > 0 || len(r.Plan.Wrote) < 5 {
+			t.Errorf("%s: captured %v, held %v, wrote %v", name, r.Captured, whys(r), r.Plan.Wrote)
+		}
+		if got := p.layer(render.Profile); readText(t, got) != readText(t, filepath.Join(p.run.Root, filepath.FromSlash(layers[render.Profile].Path))) {
+			t.Errorf("%s: the layer is at %s", name, got)
+		}
+	}
+}
+
+// The file from before is the one that was there when something was first done: a
+// damaged one that a run met, and did nothing over, gives its place to the one
+// that its owner mended; and no later one takes it.
+func TestTheFileFromBefore(t *testing.T) {
+	t.Parallel()
+	p := newPlace(t, "", `{"language":"es"}`, "")
+	write := func(text string) {
+		t.Helper()
+		p.app(text)
+	}
+	if err := os.WriteFile(p.run.File, []byte(`{"cut":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(p.run.File, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.run.Apply(t.Context()); err == nil {
+		t.Fatal("a damaged file was applied")
+	}
+	if got := p.run.Before(); got != "" {
+		t.Errorf("a damaged one is kept as the one from before: %s", readText(t, got))
+	}
+	const mended = `{"own":1}`
+	write(mended)
+	p.apply()
+	if got := readText(t, p.run.Before()); got != mended {
+		t.Errorf("the file from before is %s", got)
+	}
+	write(`{"own":2,"language":"es"}`)
+	p.apply()
+	if got := readText(t, p.run.Before()); got != mended {
+		t.Errorf("a later one took its place: %s", got)
+	}
+}
+
+func readText(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
 }

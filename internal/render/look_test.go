@@ -1129,8 +1129,9 @@ func TestAPlanThatStopped(t *testing.T) {
 				w.do(p, parts)
 				w.app(after.change)
 				p = w.look()
-				if name == "taken back" && len(p.Held) > 0 {
-					// Both went back to what they were: it may be an old copy.
+				if (first || name == "taken back") && len(p.Held) > 0 {
+					// Both went back to what they were: it may be an old copy. At a
+					// first look, what is not as it was adopted waits.
 					w.take(p, TakeLive)
 					p = w.look()
 				}

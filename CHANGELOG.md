@@ -73,7 +73,8 @@ All notable changes to this project are recorded here. The format follows
   machine, and `--undo <capture>` takes one back for every machine.
 - The machine that adopted a profile judges its first `config apply` of it by
   what its adoption published: what the group changed since is written with no
-  question, and what changed in the file since is published. The settings file as
+  question, what is new in the file is published, and what is not as it was
+  adopted waits. The settings file as
   it was before any run is kept for good, and `--log` says where.
 - `config apply --profile <id> --widens [--json]` says all that the group gives a
   profile that widens what it may do, with its text, and never what looks like a

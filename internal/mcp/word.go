@@ -99,11 +99,14 @@ func (s *state) tells(d Done, now time.Time) {
 		s.News = append(s.News, News{At: now, Kind: k, Name: d.Name})
 		s.News = s.News[max(0, len(s.News)-newsMost):]
 	}
-	if d.Sealed > 0 {
-		add(Sealed)
-	}
 	if !d.Did {
 		return
+	}
+	if d.Sealed > 0 {
+		add(Sealed)
+		if d.Live != nil {
+			s.Out[d.Name] = d.Live.IDs()
+		}
 	}
 	if d.SignIn {
 		add(SignIn)

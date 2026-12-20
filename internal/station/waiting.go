@@ -261,6 +261,8 @@ func heldAs(h render.Held) string {
 		return "that the group took out before"
 	case render.BothChanged, render.WasHere, render.WasOut:
 		return "that the group has otherwise"
+	case render.SinceAdopted:
+		return "that changed here since the profile was adopted"
 	case render.InConflict:
 		return "in conflict in the group"
 	case render.Widening, render.Arrived:

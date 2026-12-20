@@ -28,11 +28,11 @@ The AI tools' configuration (milestone 4):
   ruki-station config adopt [--machine-only | --profile <id>]
   ruki-station config promote <key>...
   ruki-station config resolve <file> <pointer> --show | --take <digest>|absent
-  ruki-station config launchers --preview | --apply [--claude <claude.exe>]
+  ruki-station config launchers --preview | --apply [--claude <claude.exe>] | --renew
   ruki-station config profiles --preview [--json]
   ruki-station config profiles --create <id> [--like <id>] [--preview]
   ruki-station config apply --profile <id> [--preview] [--json] [--take <name>=live|declared|keep]...
-  ruki-station config apply --profile <id> --show <name> | --log | --undo <capture> | --repair
+  ruki-station config apply --profile <id> --show <name> | --log | --widens | --undo <capture> | --repair
   ruki-station config apply --enable <id> | --disable <id>
   ruki-station config plugins [--json] | --share [--preview] | --trust <marketplace> [--off]
   ruki-station config plugins --update <plugin>@<marketplace> [--preview] | --install <plugin>@<marketplace> [--preview]
@@ -171,8 +171,11 @@ A settings.json that does not read, is gone, or lost most of what it held is
 neither written nor published. --repair makes it again as the last run left
 it, from the copies kept on this machine, and says what none of them has.
 --log lists what was published from this machine, and --undo takes one back,
-for every machine. A profile that had a settings file before its first apply
-needs --meet: what only the file has stays its own. --enable has this
+for every machine, and where the file is kept as it was before any of this.
+--widens says all that the group gives a profile that widens what it may do, with
+its text. A profile that had a settings file before its first apply needs --meet:
+what only the file has stays its own, or is published when this machine adopted
+the profile, and what is not as it was adopted waits. --enable has this
 machine's scheduled config cycle do it too, for a profile applied here before,
 after each cycle that ends well: what waits still waits, and each change it
 publishes is in the cycle's log. --disable has it not. --hold-widening on makes

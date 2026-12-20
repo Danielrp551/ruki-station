@@ -172,10 +172,9 @@ func (s store) kept(folder string) ([]Copy, error) {
 	return out, nil
 }
 
-// before keeps data as the file before any run was over it: the first time, and
-// never over what is there.
+// before keeps data as the file before any run was over it.
 func (s store) before(data []byte) error {
-	if err := atomicfile.CreateNew(s.path(beforeFile), data); err != nil && !errors.Is(err, fs.ErrExist) {
+	if err := atomicfile.Replace(s.path(beforeFile), data); err != nil {
 		return fmt.Errorf("apply: %w", err)
 	}
 	return nil

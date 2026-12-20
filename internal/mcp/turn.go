@@ -225,7 +225,9 @@ func (t Turn) Run(ctx context.Context, o Options) (Result, error) {
 	if v.file.there && !slices.ContainsFunc(out.Steps, func(d Done) bool { return d.What == Wait && d.Why == MadeAgain }) {
 		st.File = v.file.id.with(st.File)
 	}
-	if !out.More {
+	// One that could not be done is no turn that ended whole: its owner is told
+	// when it goes on so.
+	if !out.More && !slices.ContainsFunc(out.Steps, func(d Done) bool { return d.Err != nil }) {
 		st.Ended = t.now()
 	}
 	return out, t.save(st)
@@ -355,7 +357,7 @@ func (t Turn) publish(ctx context.Context, st *state, v *view, steps []Done) err
 			// The file's goes, at its owner's word, and its key with it: it is
 			// kept first, as any. Nothing names it, which is said.
 			sealed := d.Sealed
-			if d.Err = t.seal(d.Live, v, d); d.Err != nil {
+			if d.Err = t.seal(st, d.Live, v, d); d.Err != nil {
 				continue
 			}
 			d.Sealed = sealed
@@ -373,7 +375,7 @@ func (t Turn) publish(ctx context.Context, st *state, v *view, steps []Done) err
 		if err := t.step("keep " + d.Name); err != nil {
 			return err
 		}
-		if d.Err = t.seal(f, v, d); d.Err != nil {
+		if d.Err = t.seal(st, f, v, d); d.Err != nil {
 			continue
 		}
 		if d.Own {
@@ -420,7 +422,7 @@ func (t Turn) publish(ctx context.Context, st *state, v *view, steps []Done) err
 }
 
 // seal keeps the keys of f that are in the open, and names them in it.
-func (t Turn) seal(f *Form, v *view, d *Done) error {
+func (t Turn) seal(st *state, f *Form, v *view, d *Done) error {
 	open, err := f.NewKeys()
 	if err != nil {
 		return err
@@ -431,9 +433,20 @@ func (t Turn) seal(f *Form, v *view, d *Done) error {
 			return err
 		}
 	}
-	d.Sealed = len(ids)
-	*f, err = f.With(ids)
-	return err
+	inFile := slices.Collect(maps.Keys(f.values))
+	if *f, err = f.With(ids); err != nil {
+		return err
+	}
+	// Those that leave this file for the first time, also one that was kept
+	// already, as another profile has it too, or a turn before could not take it
+	// out; and not one that something puts back in it.
+	d.Sealed = 0
+	for _, field := range inFile {
+		if !slices.Contains(st.Out[d.Name], f.Keys[field]) {
+			d.Sealed++
+		}
+	}
+	return nil
 }
 
 // edited is the group's list with the changes made: each where what is there is

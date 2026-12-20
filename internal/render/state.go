@@ -131,8 +131,11 @@ const (
 	InConflict Why = "in conflict in the group"
 	// WasHere: the file has its own value, and the group says another.
 	// WasOut: it was kept out of the file, and the group changed it since.
-	WasHere Why = "had a value here before the group's"
-	WasOut  Why = "was kept out of this machine, and the group changed it since"
+	// SinceAdopted: at a first look, the file has it otherwise than this machine
+	// adopted it, or has it no more.
+	SinceAdopted Why = "is not as this machine adopted it"
+	WasHere      Why = "had a value here before the group's"
+	WasOut       Why = "was kept out of this machine, and the group changed it since"
 	// Widening: the machine holds what widens a profile made here.
 	Widening Why = "widens what the profile may do, and this machine asks first"
 	// Arrived: the machine holds what widens a profile from the group.
@@ -150,11 +153,11 @@ const (
 	OutHere  Why = "is kept out of this machine"
 )
 
-// pattern tells whether a reason is one of a whole save's, which a later look
-// cannot see again: what waits for it does until it is answered, whatever the
+// pattern tells whether a reason is one of a whole save's, or of a first look,
+// which a later one cannot see again: what waits for it does until it is answered, whatever the
 // group does meanwhile, while the file has the same.
 func (w Why) pattern() bool {
-	return w == WentBack || w == Beside || w == ManyGone || w == ManyOff
+	return w == WentBack || w == Beside || w == ManyGone || w == ManyOff || w == SinceAdopted
 }
 
 // The reasons an answer could not be done, beside NotYet, NoWay, NotHere and

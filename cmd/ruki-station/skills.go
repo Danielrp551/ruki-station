@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/Danielrp551/ruki-station/internal/reconcile"
 	"github.com/Danielrp551/ruki-station/internal/skills"
@@ -258,10 +259,21 @@ func wordSaid(name string, word skills.Word) string {
 	return ""
 }
 
+// printable is another's text on one line, with nothing in it that a terminal
+// acts on.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsPrint(r) {
+			return r
+		}
+		return '?'
+	}, strings.Join(strings.Fields(s), " "))
+}
+
 // reasonSaid is a reason, or a path, on one line and of a bounded length: it may
 // have a name that another machine's person chose.
 func reasonSaid(s string) string {
-	s = strings.Join(strings.Fields(s), " ")
+	s = printable(s)
 	if r := []rune(s); len(r) > 240 {
 		s = string(r[:240]) + "..."
 	}

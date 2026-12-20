@@ -610,7 +610,8 @@ func (k *look) emptied() {
 //  7. undone by a stale save: written again;
 //  8. the app did not change it, so the group did: written, or asked;
 //  9. the group changed it too: held;
-//  10. the app alone did: captured, but for what changed says.
+//  10. it is not as this machine adopted it, at a first look: held;
+//  11. the app alone did: captured, but for what changed says.
 func (k *look) decide(ptr string) (verdict, Why) {
 	b, l, d := k.next.Base[ptr], k.live.values[ptr], k.declared[ptr]
 	name := nameOf(ptr)
@@ -678,6 +679,10 @@ func (k *look) decide(ptr string) (verdict, Why) {
 		return k.given(ptr, l, d)
 	case !same(d, b):
 		return waits, BothChanged
+	case k.met && b != "":
+		// Against what was adopted, and not what a run left: it may have been
+		// declared by hand before anything was sent, and the file never had it.
+		return waits, SinceAdopted
 	}
 	return k.changed(ptr, l, d)
 }

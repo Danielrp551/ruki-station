@@ -123,7 +123,7 @@ func TestTheBaseIsWhatTheAdoptionPublished(t *testing.T) {
 		t.Errorf("work with no base: %s", got)
 	}
 	writeAt(t, filepath.Join(laptop.UserHome, ".claude", "settings.json"), `{"language": "fr", "model": "opus", "cleanupPeriodDays": 30}`)
-	if got := firstLook(t, firstRun(t, laptop, "default")); got != "publishes /language, writes /verbose" {
+	if got := firstLook(t, firstRun(t, laptop, "default")); got != "waits /language, writes /verbose" {
 		t.Errorf("default: %s", got)
 	}
 
@@ -159,6 +159,17 @@ func TestTheBaseIsWhatTheAdoptionPublished(t *testing.T) {
 		if got := firstLook(t, firstRun(t, laptop, id)); got != want {
 			t.Errorf("%s: %s", id, got)
 		}
+	}
+
+	// Nor one whose machine layer was written before anything of it was sent, so
+	// that both go in one cycle: an adoption writes a local.json, and nothing else.
+	if _, err := laptop.CreateProfile(ctx, CreateOptions{ID: "three", Like: "work"}); err != nil {
+		t.Fatal(err)
+	}
+	writeRoot(t, laptop, "machines/"+self+"/three/settings.json", "{\n  \"theme\": \"dark\"\n}\n")
+	sentFrom(t, laptop)
+	if b := baseOf(t, laptop, "three"); b != nil {
+		t.Errorf("three was made, and has the base %+v", b)
 	}
 
 	// Nor one that was made, and whose machine layer came in a later cycle, as a

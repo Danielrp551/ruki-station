@@ -173,23 +173,40 @@ func Renew(dir, source string, now time.Time) (Renewed, error) {
 		switch {
 		case f.Foreign != "":
 			out.Left[f.Name] = "its program is not Ruki's"
-		case f.Exe == "":
-			out.Left[f.Name] = "it has no program"
 		case f.Launch == "":
 			out.Left[f.Name] = "nothing says what it starts"
 		case f.Err != "":
 			out.Left[f.Name] = f.Err
+		case f.Exe == "" && !aside(dir, f.Name):
+			out.Left[f.Name] = "it has no program"
 		case f.Current:
 		default:
-			if err := putExe(f.Exe, src, stamp); err != nil {
+			// One whose program is aside alone was cut between its two renames: the
+			// name starts nothing until it has the new one.
+			if err := putExe(filepath.Join(dir, f.Name+".exe"), src, stamp); err != nil {
 				bad = errors.Join(bad, err)
 				continue
 			}
 			out.Exes = append(out.Exes, f.Name)
 		}
 	}
-	if out.Removed, out.Running, err = sweep(dir); err != nil {
-		bad = errors.Join(bad, err)
+	if bad != nil {
+		return out, bad // what is aside may be the only one there is
 	}
-	return out, bad
+	out.Removed, out.Running, err = sweep(dir)
+	return out, err
+}
+
+// aside tells whether the program of the launcher name was moved aside in dir.
+func aside(dir, name string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if is := strings.ToLower(e.Name()); strings.HasPrefix(is, strings.ToLower(name)+".exe.old-") && leftover.MatchString(e.Name()) && IsLauncher(filepath.Join(dir, e.Name())) {
+			return true
+		}
+	}
+	return false
 }

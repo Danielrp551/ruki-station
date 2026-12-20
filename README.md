@@ -590,8 +590,9 @@ many. What looks like a secret is not shown.
 
 A profile that had a `settings.json` before its first apply is taken only with
 `--meet`. On the machine that adopted it, the file is held against what the
-adoption published: what the group changed since is written, and what changed in
-the file since is published, as in any later run. On another, what only the file
+adoption published: what the group changed since is written, what is new in the
+file is published, and what it has otherwise than it was adopted, or has no more,
+waits. On another, what only the file
 has stays its own, and what it says otherwise waits. The file as it was before
 that first time is kept for good, and `--log` says where. What it remembers of
 each profile is in `config/applied/<id>` of the program's folder, on this machine

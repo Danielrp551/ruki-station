@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -26,6 +27,13 @@ func TestServersGoByAYesOfTheirOwn(t *testing.T) {
 	p.servers(`{` + one("rest") + `}`)
 	if logged := p.scheduled(); strings.Contains(logged, "MCP") {
 		t.Errorf("before any yes: %s", logged)
+	}
+	// With no yes nothing is said to come by itself.
+	first := filepath.Join(p.ruki, "config", "root", "profiles", "test", "mcp.json")
+	writeFile(t, first, `{"far":{"type":"http","url":"https://far.example/mcp"}}`)
+	has(t, "--check before a yes", p.mcp(0, "--check", "far"), "the group's comes here with config mcp --apply test")
+	if err := os.Remove(first); err != nil {
+		t.Fatal(err)
 	}
 	has(t, "the first preview", p.mcp(0, "--preview", "test"), "from now on and in every cycle: config mcp --apply test")
 	has(t, "--apply", p.mcp(0, "--apply", "test"), "kept alike with the group's from now on, by each scheduled cycle")

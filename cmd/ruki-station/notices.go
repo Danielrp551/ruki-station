@@ -29,8 +29,8 @@ It says, in a line or a few: a preview of the config group to approve,
 settings in conflict between the machines, changes that wait for a word in a
 profile config apply was run over, a settings file that does not read or lost
 most of what it held, a group that has not synchronized well for a day, or a
-profile the scheduled cycle has not brought together for as long, once it was
-seen so an hour before, and what the group published since it was last said
+profile whose settings or MCP servers the scheduled cycle has not brought
+together for as long, once it was seen so an hour before, and what the group published since it was last said
 that widens what a profile may do. It says nothing when there is nothing, never
 a value, and changes nothing but its own notes of what was seen. Each line names the command that looks at it.
 

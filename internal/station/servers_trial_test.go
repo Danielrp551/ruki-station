@@ -2,6 +2,7 @@ package station
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -284,4 +285,77 @@ func TestServersThatNoCycleBringsTogether(t *testing.T) {
 	if got := stopped(day.Add(3 * seenAgain)); len(got) != 0 {
 		t.Errorf("done since: %v", got)
 	}
+}
+
+// A turn that could not do something is no turn that ended whole: its profile is
+// told of when it goes on so, and a key that is in the file still is not said to
+// be kept apart.
+func TestAServerThatCannotBeWritten(t *testing.T) {
+	laptop, _ := serverMachines(t)
+	setServers(t, laptop, "work", `{}`)
+	serve(t, laptop, "work")
+	setServers(t, laptop, "work", webServer)
+	began := time.Now()
+	turn, err := laptop.ServersTurn("work", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn.Finds, turn.Claude, turn.Now = nil, failing{}, func() time.Time { return began.Add(48 * time.Hour) }
+	r, err := turn.Run(ctx, mcp.Options{})
+	if d := stepOf(t, r, "web"); err != nil || d.Err == nil {
+		t.Fatalf("%+v, %v", d, err)
+	}
+	told, err := turn.Told()
+	if err != nil || told.Ended.After(began.Add(time.Hour)) || slices.ContainsFunc(told.News, func(n mcp.News) bool { return n.Kind == mcp.Sealed }) {
+		t.Errorf("ended %v, told %+v, %v", told.Ended, told.News, err)
+	}
+	turn.Claude = mcp.CLI{Exe: laptop.ClaudeCode(), Profile: filepath.Dir(serversFile(laptop, "work")), Dir: laptop.PluginCalls()}
+	if _, err := turn.Run(ctx, mcp.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if told, err = turn.Told(); err != nil || told.Ended.Before(began.Add(47*time.Hour)) || !slices.ContainsFunc(told.News, func(n mcp.News) bool { return n.Kind == mcp.Sealed && n.Name == "web" }) {
+		t.Errorf("once it can: ended %v, told %+v, %v", told.Ended, told.News, err)
+	}
+}
+
+// A key that two profiles have leaves the file of each, and each says so: that it
+// was kept already, for the first, is no reason to say nothing of the second.
+func TestAKeyOfTwoProfilesLeavesBothFiles(t *testing.T) {
+	laptop, _ := serverMachines(t)
+	for _, id := range []string{"work", "default"} {
+		setServers(t, laptop, id, webServer)
+	}
+	serve(t, laptop, "work")
+	turn, err := laptop.ServersTurn("default", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := laptop.SealKeys(ctx, "default"); err != nil {
+		t.Fatal(err)
+	}
+	if err := laptop.BeginServers(ctx, "default"); err != nil {
+		t.Fatal(err)
+	}
+	turn.Finds, turn.Claude = nil, takesServers{}
+	r, err := turn.Run(ctx, mcp.Options{Yes: true})
+	if d := stepOf(t, r, "web"); err != nil || d.Err != nil || d.Sealed != 1 {
+		t.Errorf("%+v, %v", d, err)
+	}
+	if ids, err := laptop.Kept().IDs(); err != nil || len(ids) != 1 {
+		t.Errorf("kept %d times, %v", len(ids), err)
+	}
+}
+
+// takesServers is a Claude Code whose commands say that they did it.
+type takesServers struct{}
+
+func (takesServers) Remove(context.Context, string) error               { return nil }
+func (takesServers) Add(context.Context, string, json.RawMessage) error { return nil }
+
+// failing is a Claude Code whose commands fail.
+type failing struct{}
+
+func (failing) Remove(context.Context, string) error { return errors.New("unknown command") }
+func (failing) Add(context.Context, string, json.RawMessage) error {
+	return errors.New("unknown command")
 }

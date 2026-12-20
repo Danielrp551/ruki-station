@@ -185,10 +185,18 @@ func (c serversCmd) profile(n station.ServersNow) {
 	}
 }
 
+// when is when what is to be done of the servers of n is: by the next cycle, once
+// somebody said yes to them.
+func when(n station.ServersNow) string {
+	if n.Yes.IsZero() {
+		return "with config mcp --apply " + n.ID
+	}
+	return "in the next cycle"
+}
+
 // standing is how one server stands, and the command that its owner's word runs.
 func standing(n station.ServersNow, d mcp.Done) string {
-	const next = "in the next cycle"
-	id := n.ID
+	id, next := n.ID, when(n)
 	keys := ""
 	if f := d.Live; f != nil && len(f.Keys) > 0 {
 		keys = map[bool]string{true: ", its key in the file still", false: ", its key kept apart"}[f.Open]
@@ -225,6 +233,9 @@ func standing(n station.ServersNow, d mcp.Done) string {
 	case mcp.HereOnly:
 		return fmt.Sprintf("%s%s. To keep it alike again: config mcp --take %s=live, or =declared", why, keys, code)
 	case mcp.NoProgram:
+		if n.Yes.IsZero() {
+			return fmt.Sprintf("%s. Once it is installed: config mcp --apply %s", why, id)
+		}
 		return fmt.Sprintf("%s. Once it is installed, it comes %s. When a terminal of yours finds the program and the cycle does not, run it there: config mcp --apply %s", why, next, id)
 	case mcp.InConflict:
 		return fmt.Sprintf("waits: %s. At the owner's word: config mcp --take %s=live, for what is here", why, code)
@@ -425,7 +436,7 @@ func (c serversCmd) check(ctx context.Context, name string) int {
 				continue
 			}
 			if f.Foreign {
-				c.say("%s: its entry names ruki-mcp as another machine has it, and gets no key here: it is written again in the next cycle", n.ID)
+				c.say("%s: its entry names ruki-mcp as another machine has it, and gets no key here: it is written again %s", n.ID, when(n))
 				bad = true
 			}
 			for _, field := range slices.Sorted(maps.Keys(f.Keys)) {
