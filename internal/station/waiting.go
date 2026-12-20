@@ -280,7 +280,7 @@ func heldAs(h render.Held) string {
 // session saw the same some time before.
 func (s Station) groupsStale(now time.Time) (func(*notices.Waiting), error) {
 	var out []notices.Group
-	var stopped []string
+	var stopped, servers []string
 	var bad error
 	saw := s.readSeen()
 	for g := range groups {
@@ -310,16 +310,46 @@ func (s Station) groupsStale(now time.Time) (func(*notices.Waiting), error) {
 		if now.Sub(good) >= staleAfter && saw.before(o.groupName(), good, now) {
 			out = append(out, notices.Group{Name: o.groupName(), For: now.Sub(good), Cause: last.Cause, Idle: now.Sub(last.Ended) >= staleAfter})
 		} else if o.group == configGroup {
-			stopped = s.loopStopped(saw, now)
+			stopped, servers = s.settingsStopped(saw, now), s.serversStopped(saw, now)
 		}
 	}
 	saw.keep()
-	return func(w *notices.Waiting) { w.Groups, w.Stopped = out, stopped }, bad
+	return func(w *notices.Waiting) { w.Groups, w.Stopped, w.ServersStopped = out, stopped, servers }, bad
 }
 
-// loopStopped are the profiles of the loop not brought together for longer
+// serversStopped are the profiles whose owner said yes to their MCP servers and
+// that no cycle brought together for longer than it should.
+func (s Station) serversStopped(saw *seenFile, now time.Time) []string {
+	if serversHelper() == "" {
+		return nil
+	}
+	l, err := s.serversLook()
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, id := range l.ids {
+		_, told, err := s.lookAt(l, id)
+		if err != nil || told.Yes.IsZero() {
+			continue
+		}
+		at := told.Ended
+		if at.Before(told.Yes) {
+			at = told.Yes
+		}
+		if at.After(now) {
+			at = time.Time{} // this machine's clock was ahead then
+		}
+		if now.Sub(at) >= staleAfter && saw.before("servers of "+id, at, now) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// settingsStopped are the profiles of the loop not brought together for longer
 // than they should, or never as far as is remembered.
-func (s Station) loopStopped(saw *seenFile, now time.Time) []string {
+func (s Station) settingsStopped(saw *seenFile, now time.Time) []string {
 	ids, err := s.Looping()
 	if err != nil {
 		return nil

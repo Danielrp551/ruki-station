@@ -165,30 +165,15 @@ func (c serversCmd) profile(n station.ServersNow) {
 	for _, d := range n.Result.Steps {
 		c.say("  %s: %s", serverName(d.Name), standing(n, d))
 	}
-	if !n.Looped {
-		c.say("  %s", byHand(n.ID))
-	}
 	if len(n.Result.Shut) > 0 {
 		c.say("  %d kept keys do not open on this machine. Each server that has one needs its key again: config mcp --key <server>, in your own terminal", len(n.Result.Shut))
 	}
 }
 
-// byHand is said of a profile whose servers are alike only when it is asked.
-func byHand(id string) string {
-	return fmt.Sprintf("The scheduled cycle does not cover this profile: its servers are brought alike only when you run config mcp --apply %s. At the owner's word, in every cycle, its settings too: config apply --enable %[1]s", id)
-}
-
-// when is when what is to be done of the servers of n is.
-func when(n station.ServersNow) string {
-	if n.Looped {
-		return "in the next cycle"
-	}
-	return "with config mcp --apply " + n.ID
-}
-
 // standing is how one server stands, and the command that its owner's word runs.
 func standing(n station.ServersNow, d mcp.Done) string {
-	id, next := n.ID, when(n)
+	const next = "in the next cycle"
+	id := n.ID
 	keys := ""
 	if f := d.Live; f != nil && len(f.Keys) > 0 {
 		keys = map[bool]string{true: ", its key in the file still", false: ", its key kept apart"}[f.Open]
@@ -225,9 +210,6 @@ func standing(n station.ServersNow, d mcp.Done) string {
 	case mcp.HereOnly:
 		return fmt.Sprintf("%s%s. To keep it alike again: config mcp --take %s=live, or =declared", why, keys, code)
 	case mcp.NoProgram:
-		if !n.Looped {
-			return fmt.Sprintf("%s. Once it is installed: config mcp --apply %s", why, id)
-		}
 		return fmt.Sprintf("%s. Once it is installed, it comes %s. When a terminal of yours finds the program and the cycle does not, run it there: config mcp --apply %s", why, next, id)
 	case mcp.InConflict:
 		return fmt.Sprintf("waits: %s. At the owner's word: config mcp --take %s=live, for what is here", why, code)
@@ -323,21 +305,14 @@ func (c serversCmd) preview(ctx context.Context, id string) int {
 	if slices.ContainsFunc(n.Result.Steps, sendsKey) {
 		c.say("A key that goes out of the file is kept apart on this machine, and goes sealed to the group: each of its machines can open it, for a profile somebody says yes to there. A machine that is taken away from the group keeps those it has.")
 	}
-	switch {
-	case !n.Looped:
-		if n.Yes.IsZero() || slices.ContainsFunc(n.Result.Steps, func(d mcp.Done) bool { return d.What != mcp.Nothing && d.What != mcp.Wait }) {
-			c.say("At the owner's word: config mcp --apply %s", id)
-		}
-		c.say("%s", byHand(id))
-	case n.Yes.IsZero():
+	if n.Yes.IsZero() {
 		c.say("At the owner's word, from now on and in every cycle: config mcp --apply %s", id)
 	}
 	return 0
 }
 
 func (c serversCmd) apply(ctx context.Context, id string) int {
-	n, ok := c.now(ctx, id)
-	if !ok {
+	if _, ok := c.now(ctx, id); !ok {
 		return 1
 	}
 	r, err := c.st.RunServers(ctx, id, mcp.Options{Yes: true})
@@ -345,11 +320,7 @@ func (c serversCmd) apply(ctx context.Context, id string) int {
 	if code != 0 {
 		return code
 	}
-	if n.Looped {
-		c.say("The servers of %s are kept alike with the group's from now on.", id)
-	} else {
-		c.say("%s", byHand(id))
-	}
+	c.say("The servers of %s are kept alike with the group's from now on, by each scheduled cycle.", id)
 	c.say("A session that is open has the servers it began with: a new one has them all.")
 	return 0
 }
@@ -439,7 +410,7 @@ func (c serversCmd) check(ctx context.Context, name string) int {
 				continue
 			}
 			if f.Foreign {
-				c.say("%s: its entry names ruki-mcp as another machine has it, and gets no key here: it is written again %s", n.ID, when(n))
+				c.say("%s: its entry names ruki-mcp as another machine has it, and gets no key here: it is written again in the next cycle", n.ID)
 				bad = true
 			}
 			for _, field := range slices.Sorted(maps.Keys(f.Keys)) {
@@ -596,7 +567,6 @@ func (c serversCmd) json(now []station.ServersNow, behind []station.Behind) int 
 	type profile struct {
 		ID      string    `json:"id"`
 		Yes     time.Time `json:"since,omitzero"`
-		Looped  bool      `json:"inCycle"`
 		Problem string    `json:"problem,omitempty"`
 		Servers []server  `json:"servers"`
 	}
@@ -605,7 +575,7 @@ func (c serversCmd) json(now []station.ServersNow, behind []station.Behind) int 
 		Behind   []string  `json:"earlierKey"`
 	}{Profiles: []profile{}, Behind: []string{}}
 	for _, n := range now {
-		p := profile{ID: n.ID, Yes: n.Yes, Looped: n.Looped, Servers: []server{}}
+		p := profile{ID: n.ID, Yes: n.Yes, Servers: []server{}}
 		if n.Err != nil {
 			p.Problem = reasonSaid(n.Err.Error())
 		}

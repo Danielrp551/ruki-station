@@ -225,6 +225,9 @@ func (t Turn) Run(ctx context.Context, o Options) (Result, error) {
 	if v.file.there && !slices.ContainsFunc(out.Steps, func(d Done) bool { return d.What == Wait && d.Why == MadeAgain }) {
 		st.File = v.file.id.with(st.File)
 	}
+	if !out.More {
+		st.Ended = t.now()
+	}
 	return out, t.save(st)
 }
 

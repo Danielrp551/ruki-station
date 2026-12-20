@@ -26,6 +26,8 @@ type state struct {
 	// Yes is when a person said that the profile's servers are to be kept
 	// alike: until then a turn does nothing.
 	Yes time.Time `json:"yes,omitzero"`
+	// Ended is when a turn last ended whole.
+	Ended time.Time `json:"ended,omitzero"`
 	// File tells the file apart from one made in its place.
 	File fileID `json:"file"`
 	// Base are the servers as both sides last had them.

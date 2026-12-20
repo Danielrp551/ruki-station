@@ -10,66 +10,78 @@ import (
 // What the independent review of this step's code found of what is said
 // (research 56).
 
-// 3: nothing is said to be done in every cycle for a profile that the cycle is
-// not over, and what puts it there is said.
-func TestServersOfAProfileOutOfTheCycle(t *testing.T) {
+// 3, as design 58 has it: the cycle is over the servers of a profile by the yes
+// that they were given, whatever is done of its settings, and goes on with them
+// when the settings are left, or their list does not read.
+func TestServersGoByAYesOfTheirOwn(t *testing.T) {
 	p := served{newLooped(t), t}
 	t.Setenv("RUKI_FAKE_CLAUDE", "version")
 	for _, name := range []string{"ruki-station.exe", "ruki-mcp.exe"} {
 		writeFile(t, filepath.Join(p.home, "AppData", "Local", "Programs", "ruki-station", name), "a program")
 	}
-	const rest, web = `"rest":{"type":"http","url":"https://r.example/mcp"}`, `"web":{"type":"http","url":"https://h.example/mcp","headers":{"x-api-key":"` + serverKey + `"}}`
-	p.servers(`{` + rest + `}`)
-	never := func(what, out string) {
-		t.Helper()
-		if strings.Contains(out, "next cycle") || strings.Contains(out, "and in every cycle") || strings.Contains(out, "from now on") {
-			t.Errorf("%s says what is not so:\n%s", what, out)
-		}
+	one := func(name string) string {
+		return `"` + name + `":{"type":"http","url":"https://` + name + `.example/mcp"}`
 	}
-	const enable = "config apply --enable test"
-	p.mcp(0, "--apply", "test")
-	out := p.mcp(0, "--preview", "test")
-	never("--preview", out)
-	has(t, "--preview", out, "config mcp --apply test", enable)
-	if strings.Contains(out, "At the owner's word: config mcp --apply") {
+	const web = `"web":{"type":"http","url":"https://h.example/mcp","headers":{"x-api-key":"` + serverKey + `"}}`
+	p.servers(`{` + one("rest") + `}`)
+	if logged := p.scheduled(); strings.Contains(logged, "MCP") {
+		t.Errorf("before any yes: %s", logged)
+	}
+	has(t, "the first preview", p.mcp(0, "--preview", "test"), "from now on and in every cycle: config mcp --apply test")
+	has(t, "--apply", p.mcp(0, "--apply", "test"), "kept alike with the group's from now on, by each scheduled cycle")
+	if out := p.mcp(0, "--preview", "test"); strings.Contains(out, "--apply") || strings.Contains(out, "--enable") {
 		t.Errorf("a word is asked for with nothing to do: %s", out)
 	}
-	out = p.mcp(0, "--apply", "test")
-	never("--apply", out)
-	has(t, "--apply", out, "does not cover this profile", enable)
-	p.servers(`{` + rest + `,` + web + `}`)
-	if logged := p.scheduled(); strings.Contains(logged, "MCP") {
-		t.Errorf("the cycle: %s", logged)
-	}
-	out = p.mcp(0)
-	never("how they stand", out)
-	has(t, "how they stand", out, "web: goes to the group with config mcp --apply test, its key in the file still", enable)
+	p.servers(`{` + one("rest") + `,` + web + `}`)
+	out := p.mcp(0)
+	has(t, "how they stand", out, "web: goes to the group in the next cycle, its key in the file still")
+	has(t, "the log", p.scheduled(), "sent to the group: web, its key kept apart and out of the file")
+
 	// One whose program is not here says the one thing to do of it.
 	list := filepath.Join(p.ruki, "config", "root", "profiles", "test", "mcp.json")
 	writeFile(t, list, strings.Replace(readAll(t, list), "{", `{"lack":{"type":"stdio","command":"no-such-program-of-ours"},`, 1))
-	const lacks = "lack: its program is not found on the PATH of this machine. Once it is installed"
-	has(t, "a program that is not here", p.mcp(0), lacks+": config mcp --apply test\n")
-	has(t, "its preview", p.mcp(0, "--preview", "test"), "  "+lacks+": config mcp --apply test\n")
+	const lacks = "lack: its program is not found on the PATH of this machine. Once it is installed, it comes in the next cycle. When a terminal of yours finds the program and the cycle does not, run it there: config mcp --apply test\n"
+	has(t, "a program that is not here", p.mcp(0), lacks)
+	has(t, "its preview", p.mcp(0, "--preview", "test"), "  "+lacks)
+
+	// The settings are put in the cycle and left again: the servers go on, said.
 	p.enable()
-	out = p.mcp(0)
-	has(t, "in the cycle", out, "web: goes to the group in the next cycle, its key in the file still", lacks+", it comes in the next cycle. When a terminal of yours finds the program and the cycle does not, run it there: config mcp --apply test\n")
-	if strings.Contains(out, "--enable") {
-		t.Errorf("in the cycle: %s", out)
+	said, errs, code := p.cli(t, "config", "apply", "--disable", "test")
+	if code != 0 {
+		t.Fatalf("--disable: %d %s", code, errs)
 	}
-	has(t, "the log", p.scheduled(), "sent to the group: web, its key kept apart and out of the file")
-	var said struct {
-		Profiles []struct {
-			ID      string
-			InCycle bool
+	has(t, "--disable", said, "are left to", "Its MCP servers go on being kept alike", "config mcp --give-back test")
+	add := func(name string) {
+		t.Helper()
+		var f map[string]any
+		if err := json.Unmarshal([]byte(readAll(t, p.stateFile())), &f); err != nil {
+			t.Fatal(err)
 		}
-	}
-	if err := json.Unmarshal([]byte(p.mcp(0, "--json")), &said); err != nil || len(said.Profiles) == 0 {
-		t.Errorf("%+v, %v", said, err)
-	}
-	for _, at := range said.Profiles {
-		if at.InCycle != (at.ID == "test") {
-			t.Errorf("%+v", at)
+		f["mcpServers"].(map[string]any)[name] = map[string]any{"type": "http", "url": "https://" + name + ".example/mcp"}
+		data, err := json.Marshal(f)
+		if err != nil {
+			t.Fatal(err)
 		}
+		writeFile(t, p.stateFile(), string(data))
+	}
+	add("left")
+	has(t, "with the settings left", p.scheduled(), "sent to the group: left")
+
+	// And when what says which settings to bring together does not read.
+	all, err := filepath.Glob(filepath.Join(p.ruki, "config", "root", "machines", "*", "apply.json"))
+	if err != nil || len(all) != 1 {
+		t.Fatalf("%v, %v", all, err)
+	}
+	writeFile(t, all[0], "{")
+	add("unread")
+	has(t, "with their list unread", p.scheduled(), "which to bring together is not known", "sent to the group: unread")
+
+	// Given back, they are nobody's, and leaving the settings says nothing of them.
+	ownerTypes(t, "")
+	p.cliSaid("--give-back", "test")
+	add("after")
+	if logged := p.scheduled(); strings.Contains(logged, "MCP") {
+		t.Errorf("given back, and the cycle goes on: %s", logged)
 	}
 }
 

@@ -53,10 +53,9 @@ func settingsLoop(ctx context.Context, g rootedCmd, st station.Station, o statio
 		notes = []string{fmt.Sprintf("which to bring together is not known: %v", err)}
 	}
 	say("settings of the profiles", nil, notes)
-	if err != nil {
-		return
-	}
-	// The servers' keys come and go with the lists, so before and after them.
+	// The servers go by a yes of their own, whatever keeps the settings from it.
+	// Their keys come and go with the lists, so before and after them.
+	unknown := err != nil
 	moved, err := st.ServersLoop(ctx, began, ready, func(s station.Servers) {
 		done, notes := saidServers(s)
 		say("MCP servers of "+s.ID, done, notes)
@@ -75,6 +74,9 @@ func settingsLoop(ctx context.Context, g rootedCmd, st station.Station, o statio
 		notes = append(notes, "nothing more is done of them now: "+oneLine(err))
 	}
 	say("MCP servers of the profiles", done, notes)
+	if unknown {
+		return
+	}
 	err = st.InstallLoop(ctx, began, claude, ready, func(i station.Installs) {
 		done, notes := saidInstalls(i)
 		say("plugins of "+i.Profile, done, notes)

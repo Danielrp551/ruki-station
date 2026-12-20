@@ -74,7 +74,15 @@ func serversList(id string) string { return "profiles/" + id + "/mcp.json" }
 // together on this machine. locked runs what reads or writes the group's root
 // with nothing else at it.
 func (s Station) ServersTurn(id string, locked func(ctx context.Context, do func() error) error) (mcp.Turn, error) {
-	r, err := s.ProfileRun(id, s.ClaudeCode())
+	root, machine, err := s.ConfigDeclarations()
+	if err != nil {
+		return mcp.Turn{}, err
+	}
+	declared, err := profiles.Declared(root, machine)
+	if err != nil {
+		return mcp.Turn{}, err
+	}
+	r, err := s.plainRun(id, root, machine, declared)
 	if err != nil {
 		return mcp.Turn{}, err
 	}
@@ -384,9 +392,9 @@ type Servers struct {
 	Err    error
 }
 
-// ServersLoop brings together the servers of each profile that this machine's
-// scheduled cycle is over and whose owner said yes to it, a cycle that began at
-// began: the keys that came are opened first, and those that it keeps are sealed
+// ServersLoop brings together the servers of each profile of this machine whose
+// owner said yes to them, whatever is done of its settings, in a cycle that began
+// at began: the keys that came are opened first, and those that it keeps are sealed
 // last, to go with the lists in the next cycle. ready tells whether Claude Code
 // can be asked, and is called once, when a profile has anything to do. each is
 // told of one profile as it ends.
@@ -411,7 +419,10 @@ func (s Station) ServersLoop(ctx context.Context, began time.Time, ready func(co
 	if serversHelper() == "" {
 		return moved, nil
 	}
-	runs, err := s.loopRuns()
+	ids, err := s.ServersProfiles()
+	if errors.Is(err, profiles.ErrNoProfiles) {
+		return moved, nil
+	}
 	if err != nil {
 		return moved, err
 	}
@@ -422,11 +433,11 @@ func (s Station) ServersLoop(ctx context.Context, began time.Time, ready func(co
 	ctx, stop := context.WithDeadline(ctx, until)
 	defer stop()
 	once := asked(ctx, ready)
-	for _, r := range runs {
+	for _, id := range ids {
 		if asked, _ := reconcile.StopAsked(s.Config().stopPath(), time.Now()); asked || ctx.Err() != nil {
 			break
 		}
-		if out, ok := s.serversOf(ctx, r.ID, once); ok {
+		if out, ok := s.serversOf(ctx, id, once); ok {
 			each(out)
 		}
 	}

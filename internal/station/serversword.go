@@ -42,13 +42,17 @@ type serversLook struct {
 }
 
 func (s Station) serversLook() (*serversLook, error) {
-	of, declared, err := s.profileRuns(s.ClaudeCode())
+	root, machine, err := s.ConfigDeclarations()
+	if err != nil {
+		return nil, err
+	}
+	declared, err := profiles.Declared(root, machine)
 	if err != nil {
 		return nil, err
 	}
 	l := &serversLook{runs: map[string]apply.Run{}, told: map[string]mcp.Told{}}
 	for _, p := range declared {
-		if r, err := of(p.ID); err == nil {
+		if r, err := s.plainRun(p.ID, root, machine, declared); err == nil {
 			l.ids, l.runs[p.ID] = append(l.ids, p.ID), r
 		}
 	}
@@ -85,12 +89,20 @@ func (s Station) ServersProfiles() ([]string, error) {
 	return l.ids, nil
 }
 
+// ServersSaidYes tells whether somebody said yes to keeping the servers of the
+// profile id alike on this machine.
+func (s Station) ServersSaidYes(id string) (bool, error) {
+	l, err := s.serversLook()
+	if err != nil || l.runs[id].ID == "" {
+		return false, err
+	}
+	_, told, err := s.lookAt(l, id)
+	return !told.Yes.IsZero(), err
+}
+
 // ServersNow is how a profile's servers stand.
 type ServersNow struct {
 	ID string
-	// Looped tells that this machine's scheduled cycle is over the profile:
-	// nothing is done of the servers of another but at a person's command.
-	Looped bool
 	mcp.Told
 	Result mcp.Result
 	Err    error
@@ -103,18 +115,7 @@ func (s Station) ServersNow(ctx context.Context) ([]ServersNow, error) {
 	if err != nil {
 		return nil, err
 	}
-	loop, err := s.Looping()
-	if err != nil {
-		return nil, err
-	}
-	out := s.serversNow(ctx, l, false)
-	for i, n := range out {
-		if slices.Contains(loop, n.ID) {
-			at, err := l.runs[n.ID].LastApplied()
-			out[i].Looped = err == nil && !at.IsZero() // as loopRuns takes it
-		}
-	}
-	return out, nil
+	return s.serversNow(ctx, l, false), nil
 }
 
 // serversNow looks at the servers of each profile of l. With said, it looks no

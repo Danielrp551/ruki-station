@@ -244,3 +244,44 @@ func TestAServerThatPassedIsTold(t *testing.T) {
 		t.Errorf("on the one it was taken out of: %+v, %v", told, err)
 	}
 }
+
+// A profile whose servers no cycle brought together for a day is told of, by the
+// time of its last turn, once a session saw the same before. One with no yes, or
+// done since, is not.
+func TestServersThatNoCycleBringsTogether(t *testing.T) {
+	laptop, _ := serverMachines(t)
+	setServers(t, laptop, "work", webServer)
+	if err := laptop.BeginServers(ctx, "default"); err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	serve(t, laptop, "work")
+	stopped := func(at time.Time) []string {
+		t.Helper()
+		saw := laptop.readSeen()
+		out := laptop.serversStopped(saw, at)
+		saw.keep()
+		return out
+	}
+	day := began.Add(staleAfter + time.Hour)
+	if got := stopped(began.Add(time.Hour)); len(got) != 0 {
+		t.Errorf("within the day: %v", got)
+	}
+	if got := stopped(day); len(got) != 0 {
+		t.Errorf("seen for the first time, as after a night off: %v", got)
+	}
+	if got := stopped(day.Add(seenAgain + time.Minute)); !slices.Equal(got, []string{"work"}) {
+		t.Errorf("seen again in a while: %v", got)
+	}
+	turn, err := laptop.ServersTurn("work", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn.Finds, turn.Now = nil, func() time.Time { return day.Add(2 * seenAgain) }
+	if _, err := turn.Run(ctx, mcp.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := stopped(day.Add(3 * seenAgain)); len(got) != 0 {
+		t.Errorf("done since: %v", got)
+	}
+}

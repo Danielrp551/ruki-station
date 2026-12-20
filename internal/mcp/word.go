@@ -154,8 +154,10 @@ func (f Form) starts() string {
 type Told struct {
 	// Yes is when a person said that its servers are to be kept alike, zero for
 	// never.
-	Yes  time.Time
-	News []News
+	Yes time.Time
+	// Ended is when a turn last ended whole, zero for one before it was kept.
+	Ended time.Time
+	News  []News
 	// Replaced are the keys that another took the place of, each with that one.
 	Replaced map[string]string
 }
@@ -163,7 +165,7 @@ type Told struct {
 // Told reads it. It takes no lock.
 func (t Turn) Told() (Told, error) {
 	s, err := t.load()
-	return Told{Yes: s.Yes, News: s.News, Replaced: s.Replaced}, err
+	return Told{Yes: s.Yes, Ended: s.Ended, News: s.News, Replaced: s.Replaced}, err
 }
 
 // Remembers tells whether the key id is named by what is remembered here, or by

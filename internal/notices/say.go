@@ -34,6 +34,8 @@ type Waiting struct {
 	// Stopped are the profiles the scheduled cycle is over, and whose
 	// settings it has not brought together for longer than it should.
 	Stopped []string
+	// ServersStopped are those whose MCP servers it has not.
+	ServersStopped []string
 	// Widened are the profiles for which the group published, since it was
 	// last said, what widens what they may do.
 	Widened []Widened
@@ -320,6 +322,9 @@ func Lines(w Waiting) (lines []Line, all bool) {
 	}
 	for _, p := range w.Stopped {
 		add(of("ruki-station config apply", p, " --preview"), "the scheduled cycle has not brought together the settings of %s for a day or more", the(p))
+	}
+	for _, p := range w.ServersStopped {
+		add(lookServers, "the scheduled cycle has not brought together the MCP servers of %s for a day or more", the(p))
 	}
 	if w.NoCheck {
 		add("ruki-station config status", "the Claude Code installed here cannot check a settings file, so nothing is written into one")
