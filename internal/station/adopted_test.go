@@ -1,6 +1,7 @@
 package station
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -239,7 +240,7 @@ func TestAFirstLookWithNoRemote(t *testing.T) {
 	if _, err := r.Apply(ctx); err == nil || !strings.Contains(err.Error(), "what this machine adopted of work") {
 		t.Errorf("%v", err)
 	}
-	if after, err := os.ReadFile(r.File); err != nil || string(after) != string(before) || r.Known() {
+	if after, err := os.ReadFile(r.File); err != nil || !bytes.Equal(after, before) || r.Known() {
 		t.Errorf("%s, %v; known %v", after, err, r.Known())
 	}
 	if _, err := r.Stand(); err != nil {
@@ -254,7 +255,7 @@ func TestAFirstLookWithNoRemote(t *testing.T) {
 	if _, err := r.Apply(ctx); err != nil || !r.Known() {
 		t.Errorf("once it is back: %v; known %v", err, r.Known())
 	}
-	if kept, err := os.ReadFile(r.Before()); err != nil || string(kept) != string(before) {
+	if kept, err := os.ReadFile(r.Before()); err != nil || !bytes.Equal(kept, before) {
 		t.Errorf("the file from before is %q, %v", kept, err)
 	}
 }

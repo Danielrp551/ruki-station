@@ -280,12 +280,25 @@ func TestConfigApplyRefuses(t *testing.T) {
 		}
 	}
 	p.write(filepath.Join(p.home, ".claude-work", "settings.json"), `{"language":"es"}`)
-	if _, errs, code := p.cli(t, "config", "apply", "--profile", "work", "--preview"); code != 1 || !strings.Contains(errs, "--meet") {
+	// One that this machine adopted: what changed in its file since is published.
+	if _, errs, code := p.cli(t, "config", "apply", "--profile", "work", "--preview"); code != 1 || !strings.Contains(errs, "--meet") || !strings.Contains(errs, "This machine adopted the profile on "+time.Now().Format("2006-")) {
 		t.Errorf("a profile with a file of its own: %d %s", code, errs)
 	}
 	out, errs, code := p.cli(t, "config", "apply", "--profile", "work", "--preview", "--meet")
-	if code != 0 || !strings.Contains(out, "/language: stays on this machine") {
+	if code != 0 || !strings.Contains(out, "Would be published from here (1)") || !strings.Contains(out, "/language (every machine)") {
 		t.Errorf("met: %d %s\n%s", code, errs, out)
+	}
+	// One that it did not, as it was made here: what only its file has stays.
+	p.write(p.file, `{"language":"es"}`)
+	if _, errs, code := p.cli(t, "config", "apply", "--profile", "test", "--preview"); code != 1 || !strings.Contains(errs, "what only it has stays its own") || strings.Contains(errs, "adopted the profile") {
+		t.Errorf("a profile made here, with a file of its own: %d %s", code, errs)
+	}
+	out, errs, code = p.cli(t, "config", "apply", "--profile", "test", "--preview", "--meet")
+	if code != 0 || !strings.Contains(out, "/language: stays on this machine") || strings.Contains(out, "Would be published") {
+		t.Errorf("one made here, met: %d %s\n%s", code, errs, out)
+	}
+	if err := os.Remove(p.file); err != nil {
+		t.Fatal(err)
 	}
 	// No Claude Code, or a script, and nothing is written.
 	p.declare(`{"language":"es"}`)
