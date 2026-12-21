@@ -28,8 +28,10 @@ type Shadow struct {
 	Root, IndexPath string
 	// Dir is the folder the conversations are put together in.
 	Dir string
-	// StatePath is where what was put together is remembered.
-	StatePath string
+	// StatePath is where what was put together is remembered; MemoPath
+	// where what was found is kept, to look at nothing again while nothing
+	// changed (empty: kept for the turn alone).
+	StatePath, MemoPath string
 	// Projects is Claude Code's projects folder, to compare with.
 	Projects string
 	// Machine is this machine's id.
@@ -54,6 +56,9 @@ type Shadow struct {
 	KeepDays int
 	// Now is the clock.
 	Now func() time.Time
+
+	// memo is this turn's (Run).
+	memo *memo
 }
 
 // Fork is a file that has more than one content nothing follows, none of
@@ -109,8 +114,17 @@ type ShadowReport struct {
 	Ahead  int `json:"ahead"`
 	Behind int `json:"behind"`
 	Apart  int `json:"apart"`
-	// ApartFiles are the files apart, which writing would make two of.
-	ApartFiles []string `json:"apartFiles,omitempty"`
+	// ApartFiles are the files apart, which writing would make two of;
+	// BehindFiles those behind, which writing would add to.
+	ApartFiles  []string `json:"apartFiles,omitempty"`
+	BehindFiles []string `json:"behindFiles,omitempty"`
+	// Unsettled are the files here not compared this turn, each with why:
+	// not cut here, or written since it was cut (what was not cut is never
+	// taken for the group's).
+	Unsettled []string `json:"unsettled,omitempty"`
+	// Temporary counts the files of temporary folders' projects that another
+	// machine sent: never placed nor written into.
+	Temporary int `json:"temporary,omitempty"`
 	// WouldWait are the files that would be written into, behind, whose
 	// conversation is open here now.
 	WouldWait []string `json:"wouldWait,omitempty"`
@@ -147,6 +161,77 @@ type shadowState struct {
 	Files map[string]shadowFile `json:"files"`
 }
 
+// memo is what the shadow keeps from turn to turn, so as to read nothing
+// again while nothing changed (found by the PC reading 15 GB a minute, 72):
+// what each file here was found to be against the group, and the time of
+// each content's last line, by its digest. Kept apart from the state, and
+// written once a turn, only when it changed.
+type memo struct {
+	Compared map[string]compared `json:"compared"`
+	Times    map[string]int64    `json:"times"`
+	// seen are what this turn looked up; changed whether it is to be written.
+	seen    map[string]bool
+	changed bool
+}
+
+func loadMemo(path string) *memo {
+	m := &memo{}
+	if path != "" {
+		if b, err := os.ReadFile(path); err == nil {
+			_ = json.Unmarshal(b, m)
+		}
+	}
+	if m.Compared == nil {
+		m.Compared = map[string]compared{}
+	}
+	if m.Times == nil {
+		m.Times = map[string]int64{}
+	}
+	m.seen = map[string]bool{}
+	return m
+}
+
+// keep forgets, after a turn that looked at every file, what it did not look
+// up, and writes what is left when it changed.
+func (m *memo) keep(path string, whole bool) error {
+	if whole {
+		for f := range m.Compared {
+			if !m.seen["f "+f] {
+				delete(m.Compared, f)
+				m.changed = true
+			}
+		}
+		for sum := range m.Times {
+			if !m.seen["t "+sum] {
+				delete(m.Times, sum)
+				m.changed = true
+			}
+		}
+	}
+	if path == "" || !m.changed {
+		return nil
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	if err := atomicfile.Replace(path, b); err != nil {
+		return err
+	}
+	m.changed = false
+	return nil
+}
+
+// compared is what a file here was against the group's content: Here and
+// Size what the cutter knew of it then, Group the group's end, Is alike,
+// ahead, behind or apart.
+type compared struct {
+	Here  string `json:"here"`
+	Size  int64  `json:"size"`
+	Group string `json:"group"`
+	Is    string `json:"is"`
+}
+
 // Run puts together what it can, and says what it found.
 func (s Shadow) Run() (ShadowReport, error) {
 	now := s.Now
@@ -174,6 +259,7 @@ func (s Shadow) Run() (ShadowReport, error) {
 	if st.Files == nil {
 		st.Files = map[string]shadowFile{}
 	}
+	s.memo = loadMemo(s.MemoPath)
 	open := map[string]bool{}
 	if s.Open != nil {
 		open = s.Open()
@@ -218,6 +304,9 @@ func (s Shadow) Run() (ShadowReport, error) {
 		}
 	}
 	save()
+	if err := s.memo.keep(s.MemoPath, r.Left == 0); err != nil && len(r.Problems) < 100 {
+		r.Problems = append(r.Problems, "what was found: "+err.Error())
+	}
 	for _, held := range st.Files {
 		r.Held++
 		r.HeldBytes += held.Size
@@ -247,6 +336,12 @@ func (s Shadow) file(f string, pieces []Piece, cut State, open map[string]bool, 
 				r.Silent++
 			}
 		}
+	}
+	if project, _, _ := strings.Cut(f, "/"); TempLike(project) {
+		// A temporary folder's, that another machine named otherwise (72):
+		// never placed, kept nor written into, here or not.
+		r.Temporary++
+		return false, false
 	}
 	t := TreeOf(f, pieces)
 	heads, incomplete := t.Heads()
@@ -288,7 +383,7 @@ func (s Shadow) file(f string, pieces []Piece, cut State, open map[string]bool, 
 	if t.Kind == Grow {
 		s.checkChains(t, heads, r)
 	}
-	s.compare(f, heads[main], open, r)
+	s.compare(f, t, heads[main], cut, open, r)
 	if s.Place && here {
 		// A file this machine has: written into by 15b, said here alone.
 		return false, false
@@ -525,10 +620,14 @@ func (s Shadow) checkChains(t Tree, heads []Chain, r *ShadowReport) {
 
 // compare says what the file here is against the group's content c, by
 // content and not by where either was cut, and whether writing it would meet
-// its conversation open.
-func (s Shadow) compare(file string, c Chain, open map[string]bool, r *ShadowReport) {
+// its conversation open. The file here is what the cutter knew of it, when it
+// is still so: its digest is then known, and the tree tells most of it without
+// a byte read. What is found is kept, and said again while neither changed. A
+// file not cut here, or written since it was cut, is said unsettled, and left
+// for the next turn.
+func (s Shadow) compare(file string, t Tree, c Chain, cut State, open map[string]bool, r *ShadowReport) {
 	p := filepath.Join(s.Projects, filepath.FromSlash(file))
-	f, _, err := openShared(p)
+	info, err := os.Lstat(p)
 	if errors.Is(err, fs.ErrNotExist) {
 		return
 	}
@@ -536,39 +635,88 @@ func (s Shadow) compare(file string, c Chain, open map[string]bool, r *ShadowRep
 		r.Problems = append(r.Problems, fmt.Sprintf("%s: %v", file, err))
 		return
 	}
-	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil {
-		return
-	}
-	size, end := info.Size(), c.Size()
-	h := sha256.New()
-	if _, err := io.Copy(h, io.NewSectionReader(f, 0, min(size, end))); err != nil {
-		r.Problems = append(r.Problems, fmt.Sprintf("%s: %v", file, err))
-		return
-	}
-	here := hex.EncodeToString(h.Sum(nil))
-	var group string
-	if size >= end {
-		group = c.End().Sum
-	} else if group, err = s.prefixSum(c, size); err != nil {
-		r.Problems = append(r.Problems, fmt.Sprintf("%s: %v", file, err))
-		return
-	}
+	known, ok := cut.Files[file]
 	switch {
-	case here != group:
+	case !ok:
+		r.Unsettled = append(r.Unsettled, file+": not cut here")
+		return
+	case info.Size() != known.Size || info.ModTime().UnixNano() != known.Mtime:
+		r.Unsettled = append(r.Unsettled, file+": not as it was cut: written since, or its last line not whole yet")
+		return
+	}
+	end := c.End()
+	s.memo.seen["f "+file] = true
+	was, ok := s.memo.Compared[file]
+	is := was.Is
+	if !ok || was.Here != known.Sum || was.Size != known.Size || was.Group != end.Sum || !settled[is] {
+		if is, err = s.weigh(p, t, c, known); err != nil {
+			r.Problems = append(r.Problems, fmt.Sprintf("%s: %v", file, err))
+			return
+		}
+		s.memo.Compared[file] = compared{Here: known.Sum, Size: known.Size, Group: end.Sum, Is: is}
+		s.memo.changed = true
+	}
+	switch is {
+	case "apart":
 		r.Apart++
 		r.ApartFiles = append(r.ApartFiles, file)
-	case size == end:
+	case "alike":
 		r.Alike++
-	case size > end:
+	case "ahead":
 		r.Ahead++
-	default:
+	case "behind":
 		r.Behind++
+		r.BehindFiles = append(r.BehindFiles, file)
 		if id := sessionOf(file); id != "" && open[id] {
 			r.WouldWait = append(r.WouldWait, file)
 		}
 	}
+}
+
+// settled are what a file here is found to be.
+var settled = map[string]bool{"alike": true, "ahead": true, "behind": true, "apart": true}
+
+// weigh tells what the file at p, which holds the content known, is against
+// the group's content c: by the tree when a way of pieces goes from one to the
+// other, else by their bytes.
+func (s Shadow) weigh(p string, t Tree, c Chain, known cutState) (string, error) {
+	end := c.End()
+	switch {
+	case known.Sum == end.Sum:
+		return "alike", nil
+	case t.Leads(known.Sum, end.Sum):
+		return "behind", nil
+	case t.Leads(end.Sum, known.Sum):
+		return "ahead", nil
+	case known.Size == c.Size():
+		return "apart", nil
+	case known.Size < c.Size():
+		group, err := s.prefixSum(c, known.Size)
+		if err != nil {
+			return "", err
+		}
+		if group == known.Sum {
+			return "behind", nil
+		}
+		return "apart", nil
+	}
+	f, _, err := openShared(p)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	n, err := io.Copy(h, io.NewSectionReader(f, 0, c.Size()))
+	if err != nil {
+		return "", err
+	}
+	if n != c.Size() {
+		return "", fmt.Errorf("talk: %d bytes of %d read", n, c.Size())
+	}
+	if hex.EncodeToString(h.Sum(nil)) == end.Sum {
+		return "ahead", nil
+	}
+	return "apart", nil
 }
 
 // prefixSum is the digest of the first n bytes of c's content.

@@ -120,8 +120,11 @@ func sayTalk(w io.Writer, st station.Station, all bool) {
 		fmt.Fprintf(w, "  Not placed: %s.\n", strings.Join(why, ", "))
 	}
 	fmt.Fprintf(w, "  The shadow holds %d files, %s; this turn wrote %d, %s. Waiting for a piece: %d.\n", r.Held, sizeOf(r.HeldBytes), r.Written, sizeOf(r.Bytes), r.Incomplete)
-	fmt.Fprintf(w, "  Against Claude Code's files here: %d alike, %d ahead, %d behind, %d apart. This machine's own: %d as cut, %d not.\n",
-		r.Alike, r.Ahead, r.Behind, r.Apart, r.OwnAlike, r.OwnOff)
+	fmt.Fprintf(w, "  Against Claude Code's files here: %d alike, %d ahead, %d behind, %d apart, %d not compared now. This machine's own: %d as cut, %d not.\n",
+		r.Alike, r.Ahead, r.Behind, r.Apart, len(r.Unsettled), r.OwnAlike, r.OwnOff)
+	if r.Temporary > 0 {
+		fmt.Fprintf(w, "  Files of temporary folders that another machine sent, left alone: %d.\n", r.Temporary)
+	}
 	fmt.Fprintf(w, "  The chain checked where one machine's words follow another's: %d, %d failed.\n", r.ChainChecks, len(r.ChainFails))
 	if sh.Err != "" {
 		fmt.Fprintf(w, "  It failed: %s\n", sh.Err)
@@ -133,7 +136,9 @@ func sayTalk(w io.Writer, st station.Station, all bool) {
 	list(w, "More than one end", forks, all)
 	list(w, "The chain failed", r.ChainFails, all)
 	list(w, "Apart: writing would make two of", r.ApartFiles, all)
+	list(w, "Behind: what came would be added at their end", r.BehindFiles, all)
 	list(w, "Would wait, open here now", r.WouldWait, all)
+	list(w, "Not compared now", r.Unsettled, all)
 	list(w, "Not put together, the disk would be too full", r.NoRoom, all)
 	list(w, "Problems", r.Problems, all)
 }

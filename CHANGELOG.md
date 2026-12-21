@@ -417,6 +417,14 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- `conversations` compares a file here with what came by what the cutter
+  knows of it, and by the pieces' way from one content to the other, reading
+  none of its bytes but where no way leads; what it found is kept while
+  neither changes. A machine with thousands of conversations placed read all
+  of them every turn, some 15 GB a minute.
+- `conversations` leaves home the projects of temporary folders also when the
+  scheduled task is given the folder by its short name (`C:\Users\ABCDEF~1`),
+  and knows another machine's by their look: they are never placed.
 - A settings layer of the config group keeps a setting's value as it was
   written, its empty lists and objects too, and `autoMode`'s empty lists. They
   were dropped, and some say what their absence does not: a hook's `"args":

@@ -893,12 +893,16 @@ what the other machine said would be out of sight.
 What goes: under Claude Code's projects folder, each `<session>.jsonl` and its
 folder (subagents, results of tools, workflows), but its `mcp-tasks`; never a
 project's `memory` (memory's group has it), what Claude Code set aside, nor
-the projects of temporary folders. A file of a conversation is read sharing
-all, and never held: Claude Code loses, without a word, what it writes while
-another program holds the file. A file that is shorter than when it was cut,
-another file, or not as it was before its end, was written anew, and starts
-another chain that replaces nothing. Profiles must lead to one projects
-folder (`config profiles --join`).
+the projects of temporary folders: this machine's, by their long name and
+their short one, and any machine's by their look (`AppData\Local\Temp`,
+Windows' own, `/tmp`, `/var/folders`), which another machine never places. A
+file of a conversation is read sharing all, and never held: Claude Code loses,
+without a word, what it writes while another program holds the file. A file
+that is shorter than when it was cut, another file, or not as it was before
+its end, was written anew, and starts another chain that replaces nothing.
+Profiles must lead to one projects folder (`config profiles --join`). A file
+here is compared with what came by what the cutter knows of it; its bytes are
+read only where the pieces do not tell.
 
 The pieces are put back together first in a folder of this program's own,
 `talk\shadow`; until placing is turned on (below), nothing of Claude Code is

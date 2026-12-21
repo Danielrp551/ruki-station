@@ -116,9 +116,30 @@ func (s Station) cutTalk(ctx context.Context, root, machine string, until time.T
 	}
 	defer func() { _ = l.Release() }()
 	c := talk.Cutter{Projects: projects, Root: root, StatePath: s.talkPath("cut.json"), Machine: machine, IndexPath: s.talkPath("pieces.json"),
-		Skip: talk.TempSkip(os.TempDir(), os.Getenv("TEMP"), os.Getenv("TMP")), Until: until}
+		Skip: talk.TempSkip(talkTemps()...), Until: until}
 	r, err = c.Cut(ctx)
 	return err
+}
+
+// talkTemps are this machine's temporary folders, each as it is given and as
+// it finally is: the scheduled task may be given one by its short name
+// (C:\Users\ABCDEF~1\...), whose key is not the long one's.
+func talkTemps() []string {
+	given := []string{os.TempDir(), os.Getenv("TEMP"), os.Getenv("TMP")}
+	if l := os.Getenv("LOCALAPPDATA"); l != "" {
+		given = append(given, filepath.Join(l, "Temp"))
+	}
+	var out []string
+	for _, t := range given {
+		if t == "" {
+			continue
+		}
+		out = append(out, t)
+		if real, err := claudestate.RealPath(t); err == nil {
+			out = append(out, real)
+		}
+	}
+	return out
 }
 
 // shadowTalk puts the conversations back together in the shadow's folder, and
@@ -150,7 +171,7 @@ func (s Station) shadowTalk(root, machine string, until time.Time) (r talk.Shado
 		return r, fmt.Errorf("station: another command cuts the conversations now: %w", err)
 	}
 	defer func() { _ = l.Release() }()
-	sh := talk.Shadow{Place: place, KeepDays: keepDays(profiles), Root: root, IndexPath: s.talkPath("pieces.json"), Dir: s.talkPath("shadow"), StatePath: s.talkPath("shadow.json"),
+	sh := talk.Shadow{Place: place, KeepDays: keepDays(profiles), Root: root, IndexPath: s.talkPath("pieces.json"), Dir: s.talkPath("shadow"), StatePath: s.talkPath("shadow.json"), MemoPath: s.talkPath("found.json"),
 		Projects: projects, Machine: machine, CutPath: s.talkPath("cut.json"), Free: diskspace.Free, Floor: floorOf(s.Talk().syncDir()), Until: until,
 		Open: func() map[string]bool {
 			open := map[string]bool{}
@@ -253,7 +274,7 @@ func talkPolicy(root string, p *reconcile.WorkspacePolicy) {
 // shadow itself, so that a group made after starts from none.
 func (s Station) talkParts() []string {
 	var out []string
-	for _, n := range []string{"cut.json", "cut-last.json", "pieces.json", "shadow.json", "shadow-last.json", "shadow", "place.json"} {
+	for _, n := range []string{"cut.json", "cut-last.json", "pieces.json", "shadow.json", "found.json", "shadow-last.json", "shadow", "place.json"} {
 		out = append(out, s.talkPath(n))
 	}
 	return out

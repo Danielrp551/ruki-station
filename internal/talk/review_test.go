@@ -205,7 +205,10 @@ func TestAFileHereOfOtherBytesIsApart(t *testing.T) {
 	rel := project + "/" + conv + ".jsonl"
 	write(t, a.path(rel), slices.Concat(talkLine("user", "u1", "", "t1"), talkLine("assistant", "a1", "u1", "t2")))
 	a.cut(t)
-	write(t, b.path(rel), talkLine("user", "other", "", "t1"))
+	// What this machine has is cut before the shadow looks, as every turn
+	// does; the other's first word is the older, and keeps the name.
+	write(t, b.path(rel), talkLine("user", "other", "", "t9"))
+	b.cut(t)
 	if r := b.runShadow(t); r.Apart != 1 || len(r.ApartFiles) != 1 || r.Behind != 0 {
 		t.Fatalf("%+v", r)
 	}

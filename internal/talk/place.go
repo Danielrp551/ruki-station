@@ -138,6 +138,25 @@ func (s Shadow) lastTime(c Chain) time.Time {
 	if c[0].Kind == Whole {
 		return time.Unix(0, c[0].Mtime)
 	}
+	// Kept by its content's digest: an old conversation never placed is not
+	// read again each turn.
+	sum := c.End().Sum
+	if s.memo != nil {
+		s.memo.seen["t "+sum] = true
+		if t, ok := s.memo.Times[sum]; ok {
+			return time.Unix(0, t)
+		}
+	}
+	t := s.readLastTime(c)
+	if s.memo != nil {
+		s.memo.Times[sum] = t.UnixNano()
+		s.memo.changed = true
+	}
+	return t
+}
+
+// readLastTime is lastTime read from the pieces.
+func (s Shadow) readLastTime(c Chain) time.Time {
 	for i := len(c) - 1; i >= 0 && i >= len(c)-2; i-- {
 		b, err := s.bytes(c[i])
 		if err != nil {

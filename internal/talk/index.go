@@ -243,3 +243,26 @@ func (t Tree) Latest(sum string) int64 {
 
 // Has tells whether sum is a content of the tree.
 func (t Tree) Has(sum string) bool { _, ok := t.bySum[sum]; return ok }
+
+// Leads tells whether the content from is where content to begins: a way of
+// pieces goes from one to the other. Contents cut at other points may hold one
+// another with no way between them; Leads says no to those.
+func (t Tree) Leads(from, to string) bool {
+	seen := map[string]bool{}
+	next := []string{to}
+	for len(next) > 0 {
+		sum := next[len(next)-1]
+		next = next[:len(next)-1]
+		if sum == from {
+			return true
+		}
+		if seen[sum] {
+			continue
+		}
+		seen[sum] = true
+		for _, p := range t.bySum[sum] {
+			next = append(next, p.After)
+		}
+	}
+	return false
+}

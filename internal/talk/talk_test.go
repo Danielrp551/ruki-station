@@ -60,7 +60,7 @@ func (m *machine) cut(t *testing.T) CutReport {
 
 func (m *machine) shadow(open ...string) Shadow {
 	return Shadow{Root: m.root, IndexPath: filepath.Join(m.home, "index.json"), Dir: filepath.Join(m.home, "shadow"),
-		StatePath: filepath.Join(m.home, "shadow.json"), Projects: m.projects, Machine: m.id, CutPath: filepath.Join(m.home, "cut.json"),
+		StatePath: filepath.Join(m.home, "shadow.json"), MemoPath: filepath.Join(m.home, "found.json"), Projects: m.projects, Machine: m.id, CutPath: filepath.Join(m.home, "cut.json"),
 		Open: func() map[string]bool {
 			o := map[string]bool{}
 			for _, id := range open {

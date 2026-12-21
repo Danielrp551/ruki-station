@@ -45,7 +45,7 @@ type File struct {
 type Skip func(key string) bool
 
 // TempSkip skips the projects of the system's temporary folders: their key is
-// the key of a folder below them.
+// the key of a folder below them, or it looks like one (TempLike).
 func TempSkip(temps ...string) Skip {
 	var keys []string
 	for _, t := range temps {
@@ -54,6 +54,9 @@ func TempSkip(temps ...string) Skip {
 		}
 	}
 	return func(key string) bool {
+		if TempLike(key) {
+			return true
+		}
 		k := strings.ToLower(key)
 		for _, t := range keys {
 			if k == t || strings.HasPrefix(k, t+"-") {
@@ -63,6 +66,15 @@ func TempSkip(temps ...string) Skip {
 		return false
 	}
 }
+
+// tempLike are the keys of the folders that are temporary on any machine: a
+// user's on Windows, Windows' own, and those of Linux and macOS. A machine
+// names its own in another way too (a short name, as C:\Users\ABCDEF~1): the
+// key of what another machine sends is known by its look alone.
+var tempLike = regexp.MustCompile(`(?i)(^|-)AppData-Local-Temp(-|$)|^[A-Z]--Windows-(System)?Temp(-|$)|^-(private-)?(var-)?tmp(-|$)|^-(private-)?var-folders(-|$)`)
+
+// TempLike tells whether key is the project of a temporary folder by its look.
+func TempLike(key string) bool { return tempLike.MatchString(key) }
 
 // keyChar is what Claude Code keeps of a path in a project's key.
 var keyChar = regexp.MustCompile(`[^A-Za-z0-9]`)
@@ -363,15 +375,13 @@ func (c Cutter) cutFile(f File, old cutState, known bool, now func() time.Time) 
 		switch {
 		case size < old.Size:
 			anew = true
-		case old.ID == id && old.Size == size:
-			old.Mtime = mtime
-			return old, 0, 0, false, nil
 		default:
 			// Its last bytes before where it was cut are read again; when they
 			// are not as they were, or it is another file now, all of them
 			// are: a rewrite that kept the end (migrate's, of a path in the
 			// middle) or the same bytes under a rename is told from a file
-			// that only grew.
+			// that only grew. Also a file of the same size written since: a
+			// rewrite in its place (found by the independent review of 15a1).
 			ok, err := sameTail(file, old)
 			if err != nil {
 				return old, 0, 0, false, err
