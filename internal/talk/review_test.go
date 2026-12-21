@@ -67,7 +67,8 @@ func TestACutAgainFromOtherPointsMakesNoFork(t *testing.T) {
 	if err := os.Remove(filepath.Join(a.home, "cut.json")); err != nil {
 		t.Fatal(err)
 	}
-	if r := a.cut(t); r.Pieces != 1 {
+	// Its content the group has whole: taken as cut, nothing sent again.
+	if r := a.cut(t); r.Pieces != 0 {
 		t.Fatalf("cut again: %+v", r)
 	}
 	if r := b.runShadow(t); len(r.Forks) != 0 || r.Incomplete != 0 {

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Danielrp551/ruki-station/internal/claudestate"
 	"github.com/Danielrp551/ruki-station/internal/reconcile"
 )
 
@@ -246,7 +247,7 @@ func TestALeaveMovesAsideWhatTheConversationsRemember(t *testing.T) {
 	t.Parallel()
 	s := machineAt(t).Talk()
 	parts := s.leftParts()
-	for _, n := range []string{"cut.json", "pieces.json", "shadow.json", "shadow"} {
+	for _, n := range []string{"cut.json", "pieces.json", "shadow.json", "shadow", "place.json"} {
 		if !slices.Contains(parts, s.talkPath(n)) {
 			t.Errorf("a leave leaves %s", n)
 		}
@@ -275,5 +276,67 @@ func TestTheConversationsCycleIsBoundedAndTakesPiecesAlone(t *testing.T) {
 	}
 	if talkCutTime+talkCycleTime+time.Minute > talkShadowTime || talkShadowTime >= 10*time.Minute {
 		t.Error("a turn's parts do not end before the task is stopped")
+	}
+}
+
+// With placing on, a conversation of the laptop goes into the PC's Claude Code
+// folder, as it is there; the PC sends nothing of it back. Off, nothing does.
+func TestAConversationIsPlacedOnTheOtherMachineOnlyWhenOn(t *testing.T) {
+	t.Parallel()
+	laptop, pc := talkPair(t)
+	first := []byte(`{"type":"user","uuid":"u1","parentUuid":null,"origin":{"kind":"human"},"message":{"content":"hello"},"timestamp":"t1"}` + "\n")
+	p := conversation(t, laptop, "C--src-demo", talkConv+".jsonl", first)
+	approveTalk(t, laptop.Talk())
+	if _, err := laptop.Talk().WorkspaceSync(ctx, WorkspaceOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	approveTalk(t, pc.Talk())
+	if on, err := pc.Placing(); err != nil || on {
+		t.Fatalf("placing is on before a person turned it on: %v", err)
+	}
+	if _, err := pc.Talk().WorkspaceSync(ctx, WorkspaceOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	placed := filepath.Join(projects(pc), "C--src-demo", talkConv+".jsonl")
+	if _, err := os.Stat(placed); err == nil {
+		t.Fatal("placed with placing off")
+	}
+	if err := pc.SetPlacing(true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pc.Talk().WorkspaceSync(ctx, WorkspaceOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	want, _ := os.ReadFile(p)
+	if got, err := os.ReadFile(placed); err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("the PC's Claude Code folder holds %q, %v", got, err)
+	}
+	if r, err := pc.Talk().WorkspaceSync(ctx, WorkspaceOptions{}); err != nil || r.Published != 0 {
+		t.Fatalf("the PC sent back what was placed: %d, %v", r.Published, err)
+	}
+	_, sh := pc.LastTalk()
+	if sh.Report.Alike != 1 {
+		t.Fatalf("after placing, the file here: %+v", sh.Report)
+	}
+}
+
+// The days a machine keeps conversations are the most of its profiles'.
+func TestTheDaysKeptAreTheMostOfTheProfiles(t *testing.T) {
+	t.Parallel()
+	s := machineAt(t)
+	profiles, _ := claudestate.Profiles(s.UserHome)
+	if got := keepDays(profiles); got != 30 {
+		t.Errorf("with none said: %d", got)
+	}
+	work := filepath.Join(s.UserHome, ".claude-work")
+	if err := os.MkdirAll(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "settings.json"), []byte(`{"cleanupPeriodDays":90}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	profiles, _ = claudestate.Profiles(s.UserHome)
+	if got := keepDays(profiles); got != 90 {
+		t.Errorf("with 90 in one: %d", got)
 	}
 }

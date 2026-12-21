@@ -15,6 +15,11 @@ All notable changes to this project are recorded here. The format follows
   folder of this program's own, and `conversations shadow` says what writing
   them into Claude Code's folder would have done; nothing of Claude Code is
   touched. The scheduled task takes `-Group conversations`.
+- `ruki-station conversations place --on`, on each machine, puts the
+  conversations that came, and that the machine has none of, into Claude
+  Code's folder, where `claude --resume` finds them: moved from what was put
+  together, never written again nor over a file there; never one the machine
+  had and has no more, nor one older than it keeps, nor one open there.
 - `config apply` brings a profile's plugins and marketplaces together too, as
   the rest of its settings, beside Claude Code's own records of what was
   installed: one installed in a profile is every Claude profile's, on every

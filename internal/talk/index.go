@@ -11,6 +11,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/Danielrp551/ruki-station/internal/atomicfile"
 )
 
 // Piece is a piece found in the root.
@@ -120,7 +122,7 @@ func LoadIndex(root, cache string) (Index, error) {
 	if changed {
 		if b, err := json.Marshal(c); err == nil {
 			_ = os.MkdirAll(filepath.Dir(cache), 0o700)
-			_ = os.WriteFile(cache, b, 0o600)
+			_ = atomicfile.Replace(cache, b)
 		}
 	}
 	for f := range ix.Pieces {

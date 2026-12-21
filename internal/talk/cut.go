@@ -242,6 +242,10 @@ type Cutter struct {
 	// Until is when it stops, leaving the rest for the next time; zero is
 	// never.
 	Until time.Time
+	// IndexPath is where the headers of the root's pieces are kept: a file the
+	// cutter does not know, whose content the group has whole, is taken as
+	// cut, never sent again. Empty: not looked at.
+	IndexPath string
 	// Now is the clock.
 	Now func() time.Time
 }
@@ -281,6 +285,12 @@ func (c Cutter) Cut(ctx context.Context) (CutReport, error) {
 	if err != nil {
 		return r, fmt.Errorf("talk: the projects folder %s does not list: %w", c.Projects, err)
 	}
+	var group Index
+	if c.IndexPath != "" {
+		if group, err = LoadIndex(c.Root, c.IndexPath); err != nil {
+			return r, err
+		}
+	}
 	r.Problems = problems
 	r.Files = len(files)
 	defer func() {
@@ -297,6 +307,12 @@ func (c Cutter) Cut(ctx context.Context) (CutReport, error) {
 		old, known := state.Files[f.Rel]
 		if known && old.Size == f.Size && old.Mtime == f.Mtime.UnixNano() {
 			continue
+		}
+		if !known {
+			if got, ok := c.adopt(f, group.Pieces[f.Rel], now); ok {
+				state.Files[f.Rel] = got
+				continue
+			}
 		}
 		got, n, b, anew, err := c.cutFile(f, old, known, now)
 		if err != nil {
@@ -447,6 +463,56 @@ func (c Cutter) cutFile(f File, old cutState, known bool, now func() time.Time) 
 		return old, 0, 0, false, errors.New("talk: it changed while it was read")
 	}
 	return cutState{ID: id, Size: at, Mtime: mtime, Sum: after, Hash: state, Tail: tail, Checked: from.Checked}, n, b, anew && known, nil
+}
+
+// adopt takes f, which the cutter does not know, as cut when the group has its
+// content whole: read whole and hashed, its digest and size are those of the
+// end of a piece of it. A file placed here, or the same on two machines, is
+// so never sent again.
+func (c Cutter) adopt(f File, pieces []Piece, now func() time.Time) (cutState, bool) {
+	if len(pieces) == 0 {
+		return cutState{}, false
+	}
+	file, id, err := openShared(filepath.Join(c.Projects, filepath.FromSlash(f.Rel)))
+	if err != nil {
+		return cutState{}, false
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return cutState{}, false
+	}
+	size := info.Size()
+	ends := false
+	for _, p := range pieces {
+		if p.Offset+p.Size == size {
+			ends = true
+			break
+		}
+	}
+	if !ends {
+		return cutState{}, false
+	}
+	h := sha256.New()
+	if n, err := io.Copy(h, io.NewSectionReader(file, 0, size)); err != nil || n != size {
+		return cutState{}, false
+	}
+	sum := hex.EncodeToString(h.Sum(nil))
+	for _, p := range pieces {
+		if p.Sum != sum || p.Offset+p.Size != size {
+			continue
+		}
+		state, err := h.(encoding.BinaryMarshaler).MarshalBinary()
+		if err != nil {
+			return cutState{}, false
+		}
+		tail, err := tailOf(file, size)
+		if err != nil {
+			return cutState{}, false
+		}
+		return cutState{ID: id, Size: size, Mtime: info.ModTime().UnixNano(), Sum: sum, Hash: state, Tail: tail, Checked: now().Unix()}, true
+	}
+	return cutState{}, false
 }
 
 // put writes a piece into the root, once: a piece of the same name is the

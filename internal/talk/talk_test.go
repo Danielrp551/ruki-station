@@ -43,7 +43,7 @@ func (m *machine) path(rel string) string { return filepath.Join(m.projects, fil
 
 func (m *machine) cutter() Cutter {
 	return Cutter{Projects: m.projects, Root: m.root, StatePath: filepath.Join(m.home, "cut.json"), Machine: m.id,
-		Now: func() time.Time { return m.clock }}
+		IndexPath: filepath.Join(m.home, "index.json"), Now: func() time.Time { return m.clock }}
 }
 
 func (m *machine) cut(t *testing.T) CutReport {

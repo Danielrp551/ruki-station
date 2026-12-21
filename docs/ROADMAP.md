@@ -112,7 +112,8 @@ exports, notes; several gigabytes on a real machine.
   apart have two chains, never mixed.
 - [x] A shadow run: put together in a folder of this program's own, checked
   against Claude Code's own files, nothing of Claude Code touched.
-- [ ] New conversations written into Claude Code's folder.
+- [x] New conversations placed into Claude Code's folder, at a switch on
+  each machine.
 - [ ] What grows added at their end; a silent end set aside; two
   conversations out of one.
 - [ ] The words to the person: the old window stopped, a word as one opens.

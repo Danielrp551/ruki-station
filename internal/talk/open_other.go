@@ -27,3 +27,12 @@ func openShared(path string) (*os.File, string, error) {
 	}
 	return f, fmt.Sprintf("%x-%x", uint64(st.Dev), uint64(st.Ino)), nil //nolint:unconvert,gosec // Dev's type differs by system
 }
+
+// links is how many names the file at path has.
+func links(path string) (uint32, error) {
+	var st syscall.Stat_t
+	if err := syscall.Lstat(path, &st); err != nil {
+		return 0, err
+	}
+	return uint32(st.Nlink), nil //nolint:gosec,unconvert // Nlink's type differs by system
+}

@@ -35,3 +35,17 @@ func openShared(path string) (*os.File, string, error) {
 	id := fmt.Sprintf("%08x-%08x%08x", info.VolumeSerialNumber, info.FileIndexHigh, info.FileIndexLow)
 	return os.NewFile(uintptr(h), path), id, nil
 }
+
+// links is how many names the file at path has.
+func links(path string) (uint32, error) {
+	f, _, err := openShared(path)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = f.Close() }()
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(windows.Handle(f.Fd()), &info); err != nil {
+		return 0, err
+	}
+	return info.NumberOfLinks, nil
+}

@@ -115,7 +115,7 @@ func (s Station) cutTalk(ctx context.Context, root, machine string, until time.T
 		return fmt.Errorf("station: another command cuts the conversations now: %w", err)
 	}
 	defer func() { _ = l.Release() }()
-	c := talk.Cutter{Projects: projects, Root: root, StatePath: s.talkPath("cut.json"), Machine: machine,
+	c := talk.Cutter{Projects: projects, Root: root, StatePath: s.talkPath("cut.json"), Machine: machine, IndexPath: s.talkPath("pieces.json"),
 		Skip: talk.TempSkip(os.TempDir(), os.Getenv("TEMP"), os.Getenv("TMP")), Until: until}
 	r, err = c.Cut(ctx)
 	return err
@@ -138,7 +138,19 @@ func (s Station) shadowTalk(root, machine string, until time.Time) (r talk.Shado
 		return r, err
 	}
 	profiles, _ := claudestate.Profiles(s.UserHome)
-	sh := talk.Shadow{Root: root, IndexPath: s.talkPath("pieces.json"), Dir: s.talkPath("shadow"), StatePath: s.talkPath("shadow.json"),
+	place, err := s.Placing()
+	if err != nil {
+		return r, err
+	}
+	// One turn at a time, with the cutter's lock: placing writes what the
+	// cutter remembers, and two turns must never write one file of the
+	// shadow (found by the independent review, 71).
+	l, err := lockfile.Acquire(s.talkPath("cut.lock"))
+	if err != nil {
+		return r, fmt.Errorf("station: another command cuts the conversations now: %w", err)
+	}
+	defer func() { _ = l.Release() }()
+	sh := talk.Shadow{Place: place, KeepDays: keepDays(profiles), Root: root, IndexPath: s.talkPath("pieces.json"), Dir: s.talkPath("shadow"), StatePath: s.talkPath("shadow.json"),
 		Projects: projects, Machine: machine, CutPath: s.talkPath("cut.json"), Free: diskspace.Free, Floor: floorOf(s.Talk().syncDir()), Until: until,
 		Open: func() map[string]bool {
 			open := map[string]bool{}
@@ -148,6 +160,66 @@ func (s Station) shadowTalk(root, machine string, until time.Time) (r talk.Shado
 			return open
 		}}
 	return sh.Run()
+}
+
+// talkPlace is what the switch of placing says (design 67, 15a): whether
+// what another machine had is put into Claude Code's folder here, since when.
+type talkPlace struct {
+	On    bool      `json:"on"`
+	Since time.Time `json:"since"`
+}
+
+// Placing tells whether this machine puts the conversations that come into
+// Claude Code's folder: off until a person turns it on.
+func (s Station) Placing() (bool, error) {
+	b, err := os.ReadFile(s.talkPath("place.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var p talkPlace
+	if err := json.Unmarshal(b, &p); err != nil {
+		return false, fmt.Errorf("station: %s does not read: %w", s.talkPath("place.json"), err)
+	}
+	return p.On, nil
+}
+
+// SetPlacing turns placing on or off on this machine; it takes effect at the
+// next cycle.
+func (s Station) SetPlacing(on bool) error {
+	if err := os.MkdirAll(s.Talk().syncDir(), 0o700); err != nil {
+		return err
+	}
+	b, err := json.Marshal(talkPlace{On: on, Since: time.Now()})
+	if err != nil {
+		return err
+	}
+	return atomicfile.Replace(s.talkPath("place.json"), b)
+}
+
+// keepDays is how many days this machine's Claude Code keeps conversations:
+// the most of its profiles' cleanupPeriodDays, 30 where none says (design 67,
+// "Gone").
+func keepDays(profiles []claudestate.Profile) int {
+	most := 0
+	for _, p := range profiles {
+		days := 30
+		if b, err := os.ReadFile(filepath.Join(p.ConfigDir, "settings.json")); err == nil {
+			var set struct {
+				Cleanup *int `json:"cleanupPeriodDays"`
+			}
+			if json.Unmarshal(b, &set) == nil && set.Cleanup != nil && *set.Cleanup > 0 {
+				days = *set.Cleanup
+			}
+		}
+		most = max(most, days)
+	}
+	if most == 0 {
+		return 30
+	}
+	return most
 }
 
 // LastTalk returns what the last cut and putting together did, each zero when
@@ -181,7 +253,7 @@ func talkPolicy(root string, p *reconcile.WorkspacePolicy) {
 // shadow itself, so that a group made after starts from none.
 func (s Station) talkParts() []string {
 	var out []string
-	for _, n := range []string{"cut.json", "cut-last.json", "pieces.json", "shadow.json", "shadow-last.json", "shadow"} {
+	for _, n := range []string{"cut.json", "cut-last.json", "pieces.json", "shadow.json", "shadow-last.json", "shadow", "place.json"} {
 		out = append(out, s.talkPath(n))
 	}
 	return out

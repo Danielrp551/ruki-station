@@ -46,6 +46,12 @@ type Shadow struct {
 	// Until is when it stops putting together, leaving the rest for the
 	// next time; zero is never.
 	Until time.Time
+	// Place puts into the projects folder what this machine has none of
+	// (place.go); KeepDays is how many days this machine keeps
+	// conversations, zero for no limit. CutPath's state is written too, so
+	// the caller holds the cutter's lock.
+	Place    bool
+	KeepDays int
 	// Now is the clock.
 	Now func() time.Time
 }
@@ -111,6 +117,15 @@ type ShadowReport struct {
 	// OwnAlike and OwnOff tell this machine's own files against what it cut.
 	OwnAlike int `json:"ownAlike"`
 	OwnOff   int `json:"ownOff"`
+	// Placed and PlacedBytes are the files put into Claude Code's folder
+	// this turn; NotPlaced counts, by why, those that are not here and were
+	// not put there.
+	Placed      int            `json:"placed"`
+	PlacedBytes int64          `json:"placedBytes"`
+	NotPlaced   map[string]int `json:"notPlaced,omitempty"`
+	// Held and HeldBytes are what the shadow holds now, all turns together.
+	Held      int   `json:"held"`
+	HeldBytes int64 `json:"heldBytes"`
 	// Wrong are the files put together whose bytes are not the digest
 	// their last piece says: never kept.
 	Wrong []string `json:"wrong,omitempty"`
@@ -138,13 +153,20 @@ func (s Shadow) Run() (ShadowReport, error) {
 	if now == nil {
 		now = time.Now
 	}
-	r := ShadowReport{At: now(), Kinds: map[string]int{}}
+	r := ShadowReport{At: now(), Kinds: map[string]int{}, NotPlaced: map[string]int{}}
 	ix, err := LoadIndex(s.Root, s.IndexPath)
 	if err != nil {
 		return r, err
 	}
 	r.Problems = append(r.Problems, ix.Problems...)
-	cut, _ := LoadState(s.CutPath)
+	cut, err := LoadState(s.CutPath)
+	if err != nil {
+		// What this machine had cannot be told: nothing is placed, and what
+		// the cutter remembers is never written over (found by the
+		// independent review, 71).
+		r.Problems = append(r.Problems, "nothing is placed: "+err.Error())
+		s.Place = false
+	}
 	var st shadowState
 	if b, err := os.ReadFile(s.StatePath); err == nil {
 		_ = json.Unmarshal(b, &st)
@@ -162,29 +184,51 @@ func (s Shadow) Run() (ShadowReport, error) {
 	}
 	sort.Strings(files)
 	r.Files = len(files)
+	cutChanged := false
+	// What the cutter remembers of a file placed is kept first: a turn
+	// stopped after it leaves the file known, and never sent again.
 	save := func() {
+		if cutChanged {
+			if err := cut.Save(s.CutPath); err != nil && len(r.Problems) < 100 {
+				r.Problems = append(r.Problems, "the cutter's state: "+err.Error())
+			} else {
+				cutChanged = false
+			}
+		}
 		if b, err := json.Marshal(st); err == nil {
 			if err := atomicfile.Replace(s.StatePath, b); err != nil && len(r.Problems) < 100 {
 				r.Problems = append(r.Problems, "the shadow's state: "+err.Error())
 			}
 		}
 	}
+	var here local
+	placedNow := map[string]bool{}
+	if s.Place {
+		here = localOf(s.Projects)
+	}
 	for i, f := range files {
 		if !s.Until.IsZero() && now().After(s.Until) {
 			r.Left = len(files) - i
 			break
 		}
-		if s.file(f, ix.Pieces[f], cut, open, st, &r) {
+		changed, placed := s.file(f, ix.Pieces[f], cut, open, st, &r, here, placedNow)
+		cutChanged = cutChanged || placed
+		if changed {
 			save()
 		}
 	}
 	save()
+	for _, held := range st.Files {
+		r.Held++
+		r.HeldBytes += held.Size
+	}
 	return r, nil
 }
 
 // file looks at one file's pieces, puts it together where another machine
-// had a part, and tells whether the shadow changed.
-func (s Shadow) file(f string, pieces []Piece, cut State, open map[string]bool, st shadowState, r *ShadowReport) bool {
+// had a part, places it when it may, and tells whether the shadow changed and
+// whether it placed it.
+func (s Shadow) file(f string, pieces []Piece, cut State, open map[string]bool, st shadowState, r *ShadowReport, local local, placedNow map[string]bool) (bool, bool) {
 	r.Pieces += len(pieces)
 	foreign := false
 	for _, p := range pieces {
@@ -217,14 +261,25 @@ func (s Shadow) file(f string, pieces []Piece, cut State, open map[string]bool, 
 				r.Problems = append(r.Problems, f+": its pieces do not end where it was cut")
 			}
 		}
-		return false
+		return false, false
 	}
 	r.Foreign++
 	if t.Kind == Grow {
 		heads = s.fold(heads, r)
 	}
 	if len(heads) == 0 {
-		return false
+		return false, false
+	}
+	here := s.here(f)
+	why := ""
+	if s.Place && !here {
+		why = s.placeable(f, heads, cut, open, local, placedNow)
+		switch why {
+		case "gone here", "older than this machine keeps", "no conversation's file":
+			// Never brought back, nor kept in the shadow.
+			r.NotPlaced[why]++
+			return false, false
+		}
 	}
 	main := keeper(t, heads)
 	if len(heads) > 1 {
@@ -234,6 +289,10 @@ func (s Shadow) file(f string, pieces []Piece, cut State, open map[string]bool, 
 		s.checkChains(t, heads, r)
 	}
 	s.compare(f, heads[main], open, r)
+	if s.Place && here {
+		// A file this machine has: written into by 15b, said here alone.
+		return false, false
+	}
 	changed := false
 	common := commonLen(heads)
 	for i, h := range heads {
@@ -260,7 +319,50 @@ func (s Shadow) file(f string, pieces []Piece, cut State, open map[string]bool, 
 			}
 		}
 	}
-	return changed
+	if !s.Place {
+		return changed, false
+	}
+	if why != "" {
+		r.NotPlaced[why]++
+		return changed, false
+	}
+	_, id, _, _ := conversationOf(f)
+	stillOpen := func() bool {
+		if s.Open == nil {
+			return false
+		}
+		return s.Open()[strings.ToLower(id)]
+	}
+	got, err := s.place(f, heads[main], f, st.Files[f], s.lastTime(heads[main]), stillOpen)
+	switch {
+	case errors.Is(err, errPlaced):
+		r.NotPlaced["there already"]++
+		return changed, false
+	case errors.Is(err, errOpenNow):
+		r.NotPlaced["open here"]++
+		return changed, false
+	case errors.Is(err, errMidLine):
+		r.NotPlaced["it ends in the middle of a line"]++
+		return changed, false
+	case errors.Is(err, errLinked):
+		// Placed: remembered, and said.
+		r.Problems = append(r.Problems, fmt.Sprintf("%s: %v", f, err))
+	case err != nil:
+		r.Problems = append(r.Problems, fmt.Sprintf("%s: not placed: %v", f, err))
+		return changed, false
+	}
+	placedNow[f] = true
+	r.Placed++
+	r.PlacedBytes += got.Size
+	cut.Files[f] = got
+	delete(st.Files, f)
+	return true, true
+}
+
+// here tells whether Claude Code's folder has file.
+func (s Shadow) here(file string) bool {
+	_, err := os.Lstat(filepath.Join(s.Projects, filepath.FromSlash(file)))
+	return err == nil
 }
 
 // fold takes out the contents that another holds whole at its start: cut at
@@ -566,6 +668,11 @@ func (s Shadow) put(name string, c Chain, was shadowFile) (int64, shadowFile, er
 func (s Shadow) append(p string, rest Chain, was shadowFile) (int64, shadowFile, bool, error) {
 	h := sha256.New()
 	if err := h.(encoding.BinaryUnmarshaler).UnmarshalBinary(was.Hash); err != nil {
+		return 0, was, false, nil
+	}
+	// A file of the shadow with another name is one placed whose name here
+	// could not be taken away: never written into, only made again beside.
+	if n, err := links(p); err != nil || n != 1 {
 		return 0, was, false, nil
 	}
 	f, err := os.OpenFile(p, os.O_RDWR, 0)

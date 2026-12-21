@@ -875,6 +875,7 @@ for Windows so far, where a release is installed.
 ruki-station conversations init|request|enroll|join ...
 ruki-station conversations preview | sync [--approve <code>] [--unattended]
 ruki-station conversations status | shadow
+ruki-station conversations place --on | --off
 ```
 
 A fourth group keeps Claude Code's conversations, so that one started on one
@@ -907,6 +908,16 @@ their conversation to be closed, those with more than one end, and where one
 machine's words name no line of what the other had sent. The pieces go in the
 same bucket as the other groups, with the same key, under a prefix of their
 own; a bucket lock may keep them for 30 days and the rest for ever.
+
+`conversations place --on` puts them into Claude Code's own folder, on that
+machine, from the next cycle on: a conversation that came, and that this
+machine has none of, goes there, where `claude --resume` finds it. Only one
+with one content, whole and checked, and not open here; never one this
+machine had and has no more (Claude Code aged it out, or you deleted it), nor
+one older than this machine keeps. What was put together is moved there, a
+second name on the same disk, never written again, and never over a file
+there. A conversation this machine has is not written into yet. Off until
+turned on, on each machine.
 
 ## Install
 
