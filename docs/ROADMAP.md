@@ -103,11 +103,19 @@ exports, notes; several gigabytes on a real machine.
 - Profiles defined once and enabled per machine; junctions and launchers
   generated.
 
-## 5. Sessions
+## 5. Conversations (under way)
 
-- Transcripts shipped as appends from the last synced offset.
-- One writer per session and machine; when two machines extend the same
-  session, it forks instead of mixing.
+- [x] Measured on two real machines, tried with Claude Code itself in a lab,
+  designed and reviewed (research 66 to 68).
+- [x] What a conversation adds is cut into pieces that never change, carried
+  by a group of its own, and put back together; two machines that went on
+  apart have two chains, never mixed.
+- [x] A shadow run: put together in a folder of this program's own, checked
+  against Claude Code's own files, nothing of Claude Code touched.
+- [ ] New conversations written into Claude Code's folder.
+- [ ] What grows added at their end; a silent end set aside; two
+  conversations out of one.
+- [ ] The words to the person: the old window stopped, a word as one opens.
 
 ## 6. A new machine in one command
 

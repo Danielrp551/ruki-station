@@ -365,6 +365,9 @@ func workspaceStatus(g rootedCmd, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "Approval: %s, %s; %d of the versions it named still to send.\n", s.Approved, s.ApprovedAt.Format(time.DateTime), s.ApprovedLeft)
 	}
 	sayLastCycle(stdout, s, "", time.Now())
+	if g.name == talkCmd.name {
+		sayTalk(stdout, st, false)
+	}
 	if len(s.Unmerged) > 0 {
 		fmt.Fprintf(stdout, "Changed apart on two machines (%d):\n", len(s.Unmerged))
 		for _, p := range s.Unmerged {

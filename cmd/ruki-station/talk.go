@@ -1,0 +1,109 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"time"
+
+	"github.com/Danielrp551/ruki-station/internal/station"
+)
+
+// talkCmd is the conversations group's commands (design 67): the workspace's
+// verbs, and one that says what the last cut and putting together found.
+var talkCmd = rootedCmd{name: "conversations", of: station.Station.Talk, fixed: true}
+
+const talkUsage = `ruki-station conversations init|request|enroll|join|status|preview|sync|leave ...
+  Keeps Claude Code's conversations alike on every machine (design 67). The
+  same verbs as the workspace's; before each preview and cycle, what this
+  machine's conversations added is cut into pieces of the group's root.
+  In this release the pieces are put back together in a folder of this
+  program's own, and nothing of Claude Code is touched.
+ruki-station conversations shadow
+  Says what the last cut and putting together found: what was cut, what
+  came, what writing it into Claude Code's folder would have done.
+`
+
+func conversationsRun(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "shadow" {
+		return conversationsShadow(args[1:], stdout, stderr)
+	}
+	if code, ok := rootedRun(talkCmd, args, stdout, stderr); ok {
+		return code
+	}
+	fmt.Fprint(stderr, talkUsage)
+	return 2
+}
+
+func conversationsShadow(args []string, stdout, stderr io.Writer) int {
+	if len(args) != 0 {
+		fmt.Fprint(stderr, "usage: ruki-station conversations shadow\n")
+		return 2
+	}
+	st, err := newStation()
+	if err != nil {
+		return fail(stderr, err)
+	}
+	sayTalk(stdout, st, true)
+	return 0
+}
+
+// sayTalk says what the last cut and putting together did; all says every
+// file named, else a few.
+func sayTalk(w io.Writer, st station.Station, all bool) {
+	c, sh := st.LastTalk()
+	if c.At.IsZero() && sh.At.IsZero() {
+		fmt.Fprintln(w, "Conversations: nothing cut nor put together yet.")
+		return
+	}
+	if !c.At.IsZero() {
+		r := c.Report
+		fmt.Fprintf(w, "Cut %s: %d files looked at, %d gave %d pieces of %s", c.At.Format(time.DateTime), r.Files, r.Cut, r.Pieces, sizeOf(r.Bytes))
+		if r.Left > 0 {
+			fmt.Fprintf(w, "; %d left for the next", r.Left)
+		}
+		fmt.Fprintln(w, ".")
+		if c.Err != "" {
+			fmt.Fprintf(w, "  It failed: %s\n", c.Err)
+		}
+		list(w, "Written anew since they were cut", r.Anew, all)
+		list(w, "Could not be read", r.Problems, all)
+	}
+	if sh.At.IsZero() {
+		return
+	}
+	r := sh.Report
+	fmt.Fprintf(w, "Put together %s: %d files in the root, %d with pieces of another machine; %d pieces, %d of them this machine's.\n",
+		sh.At.Format(time.DateTime), r.Files, r.Foreign, r.Pieces, r.Mine)
+	fmt.Fprintf(w, "  Written in the shadow: %d files, %s. Waiting for a piece: %d.\n", r.Written, sizeOf(r.Bytes), r.Incomplete)
+	fmt.Fprintf(w, "  Against Claude Code's files here: %d alike, %d ahead, %d behind, %d apart. This machine's own: %d as cut, %d not.\n",
+		r.Alike, r.Ahead, r.Behind, r.Apart, r.OwnAlike, r.OwnOff)
+	fmt.Fprintf(w, "  The chain checked where one machine's words follow another's: %d, %d failed.\n", r.ChainChecks, len(r.ChainFails))
+	if sh.Err != "" {
+		fmt.Fprintf(w, "  It failed: %s\n", sh.Err)
+	}
+	var forks []string
+	for _, f := range r.Forks {
+		forks = append(forks, fmt.Sprintf("%s: %d ends, %d said something; %s", f.File, f.Heads, f.Said, f.Would))
+	}
+	list(w, "More than one end", forks, all)
+	list(w, "The chain failed", r.ChainFails, all)
+	list(w, "Apart: writing would make two of", r.ApartFiles, all)
+	list(w, "Would wait, open here now", r.WouldWait, all)
+	list(w, "Not put together, the disk would be too full", r.NoRoom, all)
+	list(w, "Problems", r.Problems, all)
+}
+
+// list says items under title, a few unless all.
+func list(w io.Writer, title string, items []string, all bool) {
+	if len(items) == 0 {
+		return
+	}
+	fmt.Fprintf(w, "  %s (%d):\n", title, len(items))
+	for i, it := range items {
+		if !all && i == 5 {
+			fmt.Fprintf(w, "    and %d more (conversations shadow)\n", len(items)-i)
+			break
+		}
+		fmt.Fprintf(w, "    %s\n", it)
+	}
+}

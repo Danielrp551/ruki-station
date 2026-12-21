@@ -1,0 +1,279 @@
+package station
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Danielrp551/ruki-station/internal/reconcile"
+)
+
+const talkConv = "0f40c9db-1111-4222-8333-944445555666"
+
+// talkPair sets up the conversations group on two machines through a folder,
+// each machine's first preview approved as a person does: cut first, then
+// looked at, then approved.
+func talkPair(t *testing.T) (laptop, pc Station) {
+	t.Helper()
+	laptop, pc = machineAt(t), machineAt(t)
+	remote := t.TempDir()
+	laptopFP, err := laptop.Talk().InitWorkspace(ctx, Folder(remote), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, pcFP, err := pc.Talk().RequestWorkspace(ctx, Folder(remote), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := laptop.Talk().Enroll(ctx, id, pcFP); err != nil {
+		t.Fatal(err)
+	}
+	st, err := laptop.Talk().Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pc.Talk().JoinWorkspace(ctx, laptopFP, st.Group); err != nil {
+		t.Fatal(err)
+	}
+	return laptop, pc
+}
+
+// approveTalk previews g's next cycle, cutting first, and approves it.
+func approveTalk(t *testing.T, g Station) reconcile.WorkspacePlan {
+	t.Helper()
+	plan, err := g.WorkspacePreview(ctx, WorkspaceOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := g.member()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := g.Root()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcile.Approve(m, root, plan.Manifest, plan.Manifest.Code()); err != nil {
+		t.Fatal(err)
+	}
+	return plan
+}
+
+func conversation(t *testing.T, s Station, project, rel string, b []byte) string {
+	t.Helper()
+	p := filepath.Join(projects(s), project, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write(b); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// A conversation of the laptop is cut, carried, and put together on the PC
+// in the shadow's folder, with the same bytes; what it adds comes after; and
+// nothing is written into the PC's Claude Code folder.
+func TestAConversationReachesTheOtherMachinesShadow(t *testing.T) {
+	t.Parallel()
+	laptop, pc := talkPair(t)
+	first := []byte(`{"type":"user","uuid":"u1","parentUuid":null,"origin":{"kind":"human"},"message":{"content":"hello"},"timestamp":"t1"}` + "\n")
+	p := conversation(t, laptop, "C--src-demo", talkConv+".jsonl", first)
+	conversation(t, laptop, "C--src-demo", talkConv+"/tool-results/toolu_1.txt", []byte("a result"))
+	conversation(t, laptop, "C--src-demo", "memory/MEMORY.md", []byte("memory's own"))
+	plan := approveTalk(t, laptop.Talk())
+	if len(plan.Manifest.Entries) != 2 {
+		t.Fatalf("the laptop's first preview names %d pieces", len(plan.Manifest.Entries))
+	}
+	if r, err := laptop.Talk().WorkspaceSync(ctx, WorkspaceOptions{}); err != nil || r.Published != 2 {
+		t.Fatalf("the laptop published %d: %v %v", r.Published, err, r.Notes)
+	}
+	approveTalk(t, pc.Talk())
+	if r, err := pc.Talk().WorkspaceSync(ctx, WorkspaceOptions{}); err != nil || len(r.Written) != 2 {
+		t.Fatalf("the PC wrote %v: %v %v", r.Written, err, r.Notes)
+	}
+	shadow := filepath.Join(pc.Home, "talk", "shadow", "C--src-demo")
+	if got, err := os.ReadFile(filepath.Join(shadow, talkConv+".jsonl")); err != nil || !bytes.Equal(got, first) {
+		t.Fatalf("the PC's shadow holds %q, %v", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(shadow, talkConv, "tool-results", "toolu_1.txt")); err != nil || string(got) != "a result" {
+		t.Fatalf("the tool's result: %q, %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(shadow, "memory")); err == nil {
+		t.Fatal("memory's files went with the conversations")
+	}
+	if _, err := os.Stat(filepath.Join(projects(pc), "C--src-demo")); err == nil {
+		t.Fatal("the PC's Claude Code folder was written to")
+	}
+	// What the laptop's conversation adds comes after it.
+	more := []byte(`{"type":"assistant","uuid":"a1","parentUuid":"u1","message":{"model":"m","content":[]},"timestamp":"t2"}` + "\n")
+	conversation(t, laptop, "C--src-demo", talkConv+".jsonl", more)
+	if r, err := laptop.Talk().WorkspaceSync(ctx, WorkspaceOptions{}); err != nil || r.Published != 1 {
+		t.Fatalf("the laptop published %d: %v %v", r.Published, err, r.Notes)
+	}
+	if _, err := pc.Talk().WorkspaceSync(ctx, WorkspaceOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	want, _ := os.ReadFile(p)
+	if got, err := os.ReadFile(filepath.Join(shadow, talkConv+".jsonl")); err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("after it grew the PC's shadow holds %q, %v", got, err)
+	}
+	c, sh := pc.LastTalk()
+	if c.At.IsZero() || sh.At.IsZero() || sh.Report.Foreign != 2 || sh.Report.Written != 1 {
+		t.Fatalf("what was kept of the last turn: %+v %+v", c, sh)
+	}
+}
+
+// The group's root takes only pieces: a file of another kind put there goes
+// nowhere, and a piece taken out of the root is deleted on no machine.
+func TestTheConversationsRootSendsPiecesAloneAndDeletesNone(t *testing.T) {
+	t.Parallel()
+	laptop, pc := talkPair(t)
+	conversation(t, laptop, "C--src-demo", talkConv+".jsonl", []byte(`{"type":"user","uuid":"u1"}`+"\n"))
+	approveTalk(t, laptop.Talk())
+	if _, err := laptop.Talk().WorkspaceSync(ctx, WorkspaceOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	conversation(t, laptop, "C--src-demo", talkConv+".jsonl", []byte(`{"type":"assistant","uuid":"a1"}`+"\n"))
+	if r, err := laptop.Talk().WorkspaceSync(ctx, WorkspaceOptions{}); err != nil || r.Published != 1 {
+		t.Fatalf("the laptop published %d: %v", r.Published, err)
+	}
+	approveTalk(t, pc.Talk())
+	if _, err := pc.Talk().WorkspaceSync(ctx, WorkspaceOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	root, _ := laptop.Talk().Root()
+	writeOld(t, filepath.Join(root, "stray.txt"), "not a piece")
+	var piece string
+	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err == nil && strings.HasSuffix(p, ".piece") {
+			piece = p
+		}
+		return nil
+	})
+	if err := os.Remove(piece); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := laptop.Talk().WorkspaceSync(ctx, WorkspaceOptions{}); err != nil || r.Published != 0 {
+		t.Fatalf("the laptop published %d: %v %v", r.Published, err, r.Notes)
+	}
+	if _, err := pc.Talk().WorkspaceSync(ctx, WorkspaceOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	pcRoot, _ := pc.Talk().Root()
+	n := 0
+	_ = filepath.WalkDir(pcRoot, func(p string, d os.DirEntry, err error) error {
+		if err == nil && strings.HasSuffix(p, ".piece") {
+			n++
+		}
+		if err == nil && strings.HasSuffix(p, "stray.txt") {
+			t.Error("a file that is no piece reached the PC")
+		}
+		return nil
+	})
+	if n != 2 {
+		t.Fatalf("the PC has %d pieces: one taken out of the laptop's root was deleted there", n)
+	}
+}
+
+// A machine whose profiles keep conversations in two folders is told to join
+// them first, and cuts nothing.
+func TestProfilesWithTwoProjectsFoldersAreRefused(t *testing.T) {
+	t.Parallel()
+	s := machineAt(t)
+	other := filepath.Join(s.UserHome, ".claude-work")
+	if err := os.MkdirAll(filepath.Join(other, "projects"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(other, "settings.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.projectsFolder(); err == nil || !strings.Contains(err.Error(), "join them first") {
+		t.Fatalf("two folders: %v", err)
+	}
+}
+
+// A piece damaged in the root is sent as no edit: the other machine keeps its
+// good copy (found by the independent review, 69).
+func TestADamagedPieceIsNotSent(t *testing.T) {
+	t.Parallel()
+	laptop, pc := talkPair(t)
+	conversation(t, laptop, "C--src-demo", talkConv+".jsonl", []byte(`{"type":"user","uuid":"u1"}`+"\n"))
+	approveTalk(t, laptop.Talk())
+	if _, err := laptop.Talk().WorkspaceSync(ctx, WorkspaceOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	approveTalk(t, pc.Talk())
+	if _, err := pc.Talk().WorkspaceSync(ctx, WorkspaceOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	root, _ := laptop.Talk().Root()
+	var piece string
+	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err == nil && strings.HasSuffix(p, ".piece") {
+			piece = p
+		}
+		return nil
+	})
+	b, _ := os.ReadFile(piece)
+	b[len(b)-2] ^= 0xff
+	writeOld(t, piece, string(b))
+	if r, err := laptop.Talk().WorkspaceSync(ctx, WorkspaceOptions{}); err != nil || r.Published != 0 {
+		t.Fatalf("the laptop published %d: %v %v", r.Published, err, r.Notes)
+	}
+	if _, err := pc.Talk().WorkspaceSync(ctx, WorkspaceOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(pc.Home, "talk", "shadow", "C--src-demo", talkConv+".jsonl")); err != nil || string(got) != `{"type":"user","uuid":"u1"}`+"\n" {
+		t.Fatalf("the PC's shadow: %q, %v", got, err)
+	}
+}
+
+// A leave moves aside what the cutter and the shadow remember, and the shadow,
+// so that a group made after starts from none (69, 5).
+func TestALeaveMovesAsideWhatTheConversationsRemember(t *testing.T) {
+	t.Parallel()
+	s := machineAt(t).Talk()
+	parts := s.leftParts()
+	for _, n := range []string{"cut.json", "pieces.json", "shadow.json", "shadow"} {
+		if !slices.Contains(parts, s.talkPath(n)) {
+			t.Errorf("a leave leaves %s", n)
+		}
+	}
+	if slices.Contains(machineAt(t).Config().leftParts(), s.talkPath("cut.json")) {
+		t.Error("the config group's leave moves the conversations' state")
+	}
+	if floorOf(t.TempDir()) < talkFloor {
+		t.Error("the floor is under 20 GB")
+	}
+}
+
+// A cycle of the conversations group takes five minutes at most, so that its
+// turn ends before the scheduled task is stopped (69, 4); only pieces go, and
+// none is deleted.
+func TestTheConversationsCycleIsBoundedAndTakesPiecesAlone(t *testing.T) {
+	t.Parallel()
+	s := machineAt(t).Talk()
+	root := t.TempDir()
+	p := s.policy(root, WorkspaceOptions{})
+	if p.Deadline <= 0 || p.Deadline > talkCycleTime {
+		t.Errorf("the cycle's deadline is %v", p.Deadline)
+	}
+	if p.Puts == nil || p.Puts("x.txt") || p.Deletes == nil || p.Deletes("a/b.piece", nil) {
+		t.Error("the policy takes what is no piece, or deletes one")
+	}
+	if talkCutTime+talkCycleTime+time.Minute > talkShadowTime || talkShadowTime >= 10*time.Minute {
+		t.Error("a turn's parts do not end before the task is stopped")
+	}
+}

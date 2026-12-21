@@ -869,6 +869,45 @@ profile of this machine that has it, declared or not, and with no config group
 too. `--off` turns a profile's notices off on every machine. The notices are
 for Windows so far, where a release is installed.
 
+## Conversations
+
+```
+ruki-station conversations init|request|enroll|join ...
+ruki-station conversations preview | sync [--approve <code>] [--unattended]
+ruki-station conversations status | shadow
+```
+
+A fourth group keeps Claude Code's conversations, so that one started on one
+machine can be taken up on another (milestone 5, research 67). What a
+conversation adds is cut, before each preview and cycle, into pieces that
+never change once made: each says the content it follows by its digest, and
+holds the bytes added, up to the last whole line, compressed. The group
+carries them as the files of its own root, in this program's folder, never
+deleting one; a machine puts them back together. Two machines with the same
+pieces have the same bytes; two that went on with one conversation apart have
+two chains from one point, which are kept as two conversations and never
+mixed: Claude Code shows the chain of messages that ends at the last one, and
+what the other machine said would be out of sight.
+
+What goes: under Claude Code's projects folder, each `<session>.jsonl` and its
+folder (subagents, results of tools, workflows), but its `mcp-tasks`; never a
+project's `memory` (memory's group has it), what Claude Code set aside, nor
+the projects of temporary folders. A file of a conversation is read sharing
+all, and never held: Claude Code loses, without a word, what it writes while
+another program holds the file. A file that is shorter than when it was cut,
+another file, or not as it was before its end, was written anew, and starts
+another chain that replaces nothing. Profiles must lead to one projects
+folder (`config profiles --join`).
+
+In this release the pieces are put back together in a folder of this program's
+own, `talk\shadow`, and nothing of Claude Code is touched: `conversations
+shadow` says what came, and what writing it into Claude Code's folder would
+have done: the files alike, ahead, behind or apart, those that would wait for
+their conversation to be closed, those with more than one end, and where one
+machine's words name no line of what the other had sent. The pieces go in the
+same bucket as the other groups, with the same key, under a prefix of their
+own; a bucket lock may keep them for 30 days and the rest for ever.
+
 ## Install
 
 With Go 1.26 or later:

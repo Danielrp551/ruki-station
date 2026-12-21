@@ -56,7 +56,7 @@ func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprint(stderr, usage+syncUsage+workspaceUsage+configUsage+noticesUsage+serveUsage)
+		fmt.Fprint(stderr, usage+syncUsage+workspaceUsage+configUsage+talkUsage+noticesUsage+serveUsage)
 		return 2
 	}
 	switch args[0] {
@@ -83,6 +83,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return workspaceRun(args[1:], stdout, stderr)
 	case "config":
 		return configRun(args[1:], stdout, stderr)
+	case "conversations":
+		return conversationsRun(args[1:], stdout, stderr)
 	case "notices":
 		return noticesRun(args[1:], os.Stdin, stdout, stderr)
 	case "migrate":
@@ -101,7 +103,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			}
 		}
 	}
-	fmt.Fprint(stderr, usage+syncUsage+workspaceUsage+configUsage+noticesUsage+serveUsage)
+	fmt.Fprint(stderr, usage+syncUsage+workspaceUsage+configUsage+talkUsage+noticesUsage+serveUsage)
 	return 2
 }
 

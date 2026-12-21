@@ -24,7 +24,7 @@ var (
 	workspaceCmd = rootedCmd{name: "workspace", of: station.Station.Workspace}
 	configCmd    = rootedCmd{name: "config", of: station.Station.Config, fixed: true}
 	// rootedCmds are the groups with a root, as a status says them.
-	rootedCmds = []rootedCmd{workspaceCmd, configCmd}
+	rootedCmds = []rootedCmd{workspaceCmd, configCmd, talkCmd}
 )
 
 // say returns text, written in the workspace's words, in g's.

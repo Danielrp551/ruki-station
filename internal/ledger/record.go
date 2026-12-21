@@ -95,12 +95,15 @@ const (
 	// Config is the AI tools' declarations, under a root of this program's
 	// own (design, milestone 4, step 14c).
 	Config Class = "c1"
+	// Talk is Claude Code's conversations, as pieces under a root of this
+	// program's own (design 67, milestone 5).
+	Talk Class = "t1"
 )
 
 // Valid tells whether c is a class this program knows. Found by the review
 // of the class binding: an unknown class, as a typo, signed its records
 // under a purpose of its own and named its versions as memory does.
-func (c Class) Valid() bool { return c == Memory || c == Workspace || c == Config }
+func (c Class) Valid() bool { return c == Memory || c == Workspace || c == Config || c == Talk }
 
 // Stored tells whether class c keeps a store of versions and runs the
 // workspace engine: every class this program knows but memory's.
@@ -118,6 +121,8 @@ func (c Class) Group() string {
 		return "workspace"
 	case Config:
 		return "config"
+	case Talk:
+		return "conversations"
 	}
 	return fmt.Sprintf("%q", string(c))
 }

@@ -257,6 +257,9 @@ func (s Station) leftParts() []string {
 	if s.info().fixed {
 		parts = append(parts, s.appliedPath(), s.fixedRoot())
 	}
+	if s.group == talkGroup {
+		parts = append(parts, s.talkParts()...)
+	}
 	return parts
 }
 

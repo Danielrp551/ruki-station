@@ -58,7 +58,7 @@ param(
     [Parameter(Mandatory = $true)] [string] $Exe,
     [ValidateRange(1, 1440)] [int] $Minutes = 5,
     [switch] $Workspace,
-    [ValidateSet('memory', 'workspace', 'config', IgnoreCase = $false)] [string] $Group = '',
+    [ValidateSet('memory', 'workspace', 'config', 'conversations', IgnoreCase = $false)] [string] $Group = '',
     [string] $Log = ''
 )
 
@@ -78,6 +78,11 @@ if ($Group -eq 'workspace') {
     $verb = 'workspace sync --unattended'
     $what = 'Keeps the workspace files under the root the same on every machine (ruki-station workspace sync).'
     if ($Log -eq '') { $Log = Join-Path $programDir 'workspace\sync.log' }
+} elseif ($Group -eq 'conversations') {
+    $name = 'ruki-station conversations sync'
+    $verb = 'conversations sync --unattended'
+    $what = 'Keeps Claude Code''s conversations the same on every machine (ruki-station conversations sync).'
+    if ($Log -eq '') { $Log = Join-Path $programDir 'talk\sync.log' }
 } elseif ($Group -eq 'config') {
     $name = 'ruki-station config sync'
     $verb = 'config sync --unattended'

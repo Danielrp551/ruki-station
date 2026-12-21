@@ -8,6 +8,13 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- A group for Claude Code's conversations, `ruki-station conversations`, with
+  the workspace's verbs: what a conversation adds is cut into pieces that never
+  change, carried by the group as the files of its own root, and put back
+  together on the other machines. In this release they are put together in a
+  folder of this program's own, and `conversations shadow` says what writing
+  them into Claude Code's folder would have done; nothing of Claude Code is
+  touched. The scheduled task takes `-Group conversations`.
 - `config apply` brings a profile's plugins and marketplaces together too, as
   the rest of its settings, beside Claude Code's own records of what was
   installed: one installed in a profile is every Claude profile's, on every

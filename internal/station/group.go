@@ -32,6 +32,7 @@ const (
 	memoryGroup group = iota
 	workspaceGroup
 	configGroup
+	talkGroup
 )
 
 // groupInfo is what a group is to this program (design, step 14c): every
@@ -58,6 +59,7 @@ var groups = [...]groupInfo{
 	memoryGroup:    {name: "memory", dir: "sync", class: ledger.Memory, prefix: "ruki-station "},
 	workspaceGroup: {name: "workspace", dir: "workspace", class: ledger.Workspace, prefix: "ruki-station workspace ", rooted: true},
 	configGroup:    {name: "config", dir: "config", class: ledger.Config, prefix: "ruki-station config ", rooted: true, fixed: true},
+	talkGroup:      {name: "conversations", dir: "talk", class: ledger.Talk, prefix: "ruki-station conversations ", rooted: true, fixed: true},
 }
 
 func (s Station) info() groupInfo { return groups[s.group] }
