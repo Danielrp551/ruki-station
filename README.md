@@ -900,14 +900,15 @@ another file, or not as it was before its end, was written anew, and starts
 another chain that replaces nothing. Profiles must lead to one projects
 folder (`config profiles --join`).
 
-In this release the pieces are put back together in a folder of this program's
-own, `talk\shadow`, and nothing of Claude Code is touched: `conversations
-shadow` says what came, and what writing it into Claude Code's folder would
-have done: the files alike, ahead, behind or apart, those that would wait for
-their conversation to be closed, those with more than one end, and where one
-machine's words name no line of what the other had sent. The pieces go in the
-same bucket as the other groups, with the same key, under a prefix of their
-own; a bucket lock may keep them for 30 days and the rest for ever.
+The pieces are put back together first in a folder of this program's own,
+`talk\shadow`; until placing is turned on (below), nothing of Claude Code is
+touched. `conversations shadow` says what came, what was placed into Claude
+Code's folder and what was not, and why: the files alike, ahead, behind or
+apart, those that would wait for their conversation to be closed, those with
+more than one end, and where one machine's words name no line of what the
+other had sent. The pieces go in the same bucket as the other groups, with the
+same key, under a prefix of their own; a bucket lock may keep them for 30 days
+and the rest for ever.
 
 `conversations place --on` puts them into Claude Code's own folder, on that
 machine, from the next cycle on: a conversation that came, and that this

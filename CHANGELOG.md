@@ -11,10 +11,10 @@ All notable changes to this project are recorded here. The format follows
 - A group for Claude Code's conversations, `ruki-station conversations`, with
   the workspace's verbs: what a conversation adds is cut into pieces that never
   change, carried by the group as the files of its own root, and put back
-  together on the other machines. In this release they are put together in a
-  folder of this program's own, and `conversations shadow` says what writing
-  them into Claude Code's folder would have done; nothing of Claude Code is
-  touched. The scheduled task takes `-Group conversations`.
+  together on the other machines, first in a folder of this program's own;
+  `conversations shadow` says what came and what was placed into Claude
+  Code's folder. Nothing of Claude Code is touched until placing is turned on
+  (below). The scheduled task takes `-Group conversations`.
 - `ruki-station conversations place --on`, on each machine, puts the
   conversations that came, and that the machine has none of, into Claude
   Code's folder, where `claude --resume` finds them: moved from what was put

@@ -21,8 +21,8 @@ import (
 // The conversations group (design 67, milestone 5): what this machine's
 // conversations added is cut into pieces of the group's root before each
 // cycle and preview; after a cycle that ended well, the pieces are put back
-// together. In this first delivery (15a0) they are put together in a folder of
-// this program's own, and nothing of Claude Code is touched.
+// together, first in a folder of this program's own. Nothing of Claude Code is
+// touched until placing is turned on, on this machine (Placing).
 
 // A turn of the conversations group ends before the scheduled task is stopped
 // at ten minutes: the cut takes at most two, the cycle five more, and the

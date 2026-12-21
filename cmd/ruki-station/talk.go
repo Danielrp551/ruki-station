@@ -17,12 +17,12 @@ var talkCmd = rootedCmd{name: "conversations", of: station.Station.Talk, fixed: 
 const talkUsage = `ruki-station conversations init|request|enroll|join|status|preview|sync|leave ...
   Keeps Claude Code's conversations alike on every machine (design 67). The
   same verbs as the workspace's; before each preview and cycle, what this
-  machine's conversations added is cut into pieces of the group's root.
-  In this release the pieces are put back together in a folder of this
-  program's own, and nothing of Claude Code is touched.
+  machine's conversations added is cut into pieces of the group's root, and
+  what came is put back together in a folder of this program's own. Nothing
+  of Claude Code is touched until placing is turned on (below).
 ruki-station conversations shadow
   Says what the last cut and putting together found: what was cut, what
-  came, what writing it into Claude Code's folder would have done.
+  came, what was placed into Claude Code's folder and what was not, and why.
 ruki-station conversations place --on | --off
   Puts into Claude Code's folder, from the next cycle on, the conversations
   that came and that this machine has none of, where claude --resume finds
