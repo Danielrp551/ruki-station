@@ -91,7 +91,7 @@ func conversationOf(file string) (project, id string, side, ok bool) {
 
 // placeable tells why file, which is not here, is not to be placed now, or ""
 // when it is. placedNow are the conversations placed this turn.
-func (s Shadow) placeable(file string, heads []Chain, cut State, open map[string]bool, here local, placedNow map[string]bool) string {
+func (s Shadow) placeable(file string, t Tree, heads []Chain, cut State, l look, here local, placedNow map[string]bool) string {
 	project, id, side, ok := conversationOf(file)
 	if !ok {
 		return "no conversation's file"
@@ -112,14 +112,17 @@ func (s Shadow) placeable(file string, heads []Chain, cut State, open map[string
 		// One id in two projects: claude --resume <id> finds neither.
 		return "its conversation is here in another project"
 	}
-	if len(heads) != 1 {
+	if len(heads) != 1 && t.Kind == Grow {
+		// A side file's newest version is placed (research 73, side files).
 		return "more than one end"
 	}
-	if s.KeepDays > 0 && s.now().Sub(s.lastTime(heads[0])) > time.Duration(s.KeepDays)*24*time.Hour {
+	if s.KeepDays > 0 && s.now().Sub(s.lastTime(heads[keeper(t, heads)])) > time.Duration(s.KeepDays)*24*time.Hour {
 		return "older than this machine keeps"
 	}
-	if open[strings.ToLower(id)] {
-		return "open here"
+	// Open now, or in doubt (73, condition 3); not open lately, as a file not
+	// here was read by no Claude Code here.
+	if why := l.why(id); why == whyOpen || why == whyDoubt {
+		return why
 	}
 	return ""
 }
@@ -212,6 +215,11 @@ func (s Shadow) place(file string, c Chain, shadowName string, was shadowFile, a
 			return cutState{}, errMidLine
 		}
 	}
+	// The writer's time, never later than now: a clock ahead would keep it
+	// "written in the last minute" here (found by the second review of 15b1).
+	if now := s.now(); at.After(now) {
+		at = now
+	}
 	if err := os.Chtimes(from, at, at); err != nil {
 		return cutState{}, err
 	}
@@ -234,6 +242,17 @@ func (s Shadow) place(file string, c Chain, shadowName string, was shadowFile, a
 	if err := os.Link(from, to); err != nil {
 		if errors.Is(err, fs.ErrExist) {
 			return cutState{}, errPlaced
+		}
+		// Copied to another disk: it must keep its floor, and what is free
+		// must be told.
+		if s.Free != nil {
+			free, err := s.Free(s.Projects)
+			if err != nil {
+				return cutState{}, fmt.Errorf("talk: the free space where %s is: %w", s.Projects, err)
+			}
+			if free < s.Floor+uint64(was.Size) { //nolint:gosec // a size, never negative
+				return cutState{}, errNoRoom
+			}
 		}
 		if err := copyChecked(from, to, was); err != nil {
 			return cutState{}, err

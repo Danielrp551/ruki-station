@@ -20,6 +20,23 @@ All notable changes to this project are recorded here. The format follows
   Code's folder, where `claude --resume` finds them: moved from what was put
   together, never written again nor over a file there; never one the machine
   had and has no more, nor one older than it keeps, nor one open there.
+- With placing on, Ruki now adds to a conversation here what another machine
+  said in it, at its end, when it is closed here: not open, not open in the
+  last two minutes, nobody writing it in the last minute, and anything in
+  doubt about what is open taken for open. The writing is noted first and
+  finished or taken back at the next turn, before anything is cut; the file
+  is opened sharing all and only to add at its end, and what was written is
+  read back, each write ending at a line's end. A piece whose first message
+  does not name the end of what another machine had sent, or a line after
+  it, is added on no machine, and said with the conversation's title; so is
+  one whose last prompt, before its first message, names a line on another
+  branch, and one where a line longer than a piece may be the end of what
+  came. If the disk's free space cannot be read, nothing is written. The
+  other files of a conversation's folder are put in place by a version newer
+  by both counts (it came after this machine's own, and its writer's time is
+  later); one changed on two machines stays as it is on each, and is said.
+  `conversations shadow` says what was added, what was not and why, what may
+  have been opened as it was written, and where a writing met another.
 - `config apply` brings a profile's plugins and marketplaces together too, as
   the rest of its settings, beside Claude Code's own records of what was
   installed: one installed in a profile is every Claude profile's, on every
@@ -408,6 +425,15 @@ All notable changes to this project are recorded here. The format follows
   databases never are.
 - Only Claude Code counts as a running session: another program that
   registers in its sessions folder does not hold a move or a bridge.
+
+### Changed
+
+- The conversations' turn writes the cutter's state only when it changed, and
+  placing many files writes it every ten seconds, not after each: some MB a
+  minute less on each machine. What the chain check and the weighing of two
+  ends found is kept, and not read again while nothing changed. The report
+  counts the files of temporary folders this machine cut apart from those
+  another machine sent, and the cut says which projects it did not carry.
 
 ### Security
 

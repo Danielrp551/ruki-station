@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Danielrp551/ruki-station/internal/atomicfile"
+	"github.com/Danielrp551/ruki-station/internal/claudestate"
 	"github.com/Danielrp551/ruki-station/internal/github"
 	"github.com/Danielrp551/ruki-station/internal/identity"
 	"github.com/Danielrp551/ruki-station/internal/lockfile"
@@ -39,6 +40,10 @@ type Station struct {
 	clock func() time.Time
 	// github, when set, is the GitHub that the skills' updates ask: a test's.
 	github *github.Client
+	// processes, when set, lists the programs running that may be Claude
+	// Code, for the conversations' writing to tell one with no registration
+	// here: a test's, as the machine that runs it may run Claude Code.
+	processes func() ([]claudestate.Process, error)
 	// group is the group of files this station is for: memory, the zero
 	// value, or the workspace (Workspace).
 	group group

@@ -179,7 +179,7 @@ func (s Station) WorkspaceSync(ctx context.Context, o WorkspaceOptions) (reconci
 	if s.group == talkGroup {
 		// What the conversations added goes to the root first; what could
 		// not be cut now is the next cycle's, and no reason not to run.
-		_ = s.cutTalk(ctx, root, m.Identity.Machine, began.Add(talkCutTime))
+		_ = s.cutTalk(ctx, root, m.Identity.Machine, began.Add(talkCutTime), true)
 	}
 	p := s.policy(root, o)
 	var r reconcile.WorkspaceReport
@@ -187,7 +187,7 @@ func (s Station) WorkspaceSync(ctx context.Context, o WorkspaceOptions) (reconci
 		var err error
 		r, err = reconcile.WorkspaceCycle(ctx, m, p)
 		if err == nil && s.group == talkGroup && !r.Cut {
-			_, _ = s.shadowTalk(root, m.Identity.Machine, began.Add(talkShadowTime)) // kept for status to say
+			_, _ = s.shadowTalk(root, m.Identity.Machine, began.Add(talkShadowTime), began.Add(talkWriteTime)) // kept for status to say
 		}
 		if err == nil && s.group == configGroup {
 			// One that cannot be said now is said by a later cycle: until then
@@ -268,7 +268,7 @@ func (s Station) WorkspacePreview(ctx context.Context, o WorkspaceOptions) (reco
 	if s.group == talkGroup {
 		// A preview shows what the conversations have now: all of it is cut
 		// first, however long that takes, as a person reads a preview whole.
-		if err := s.cutTalk(ctx, root, m.Identity.Machine, time.Time{}); err != nil {
+		if err := s.cutTalk(ctx, root, m.Identity.Machine, time.Time{}, false); err != nil {
 			return reconcile.WorkspacePlan{}, err
 		}
 	}

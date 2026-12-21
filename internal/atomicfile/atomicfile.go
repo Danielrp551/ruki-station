@@ -217,6 +217,10 @@ func (p *Pending) CommitIf(check func() error) error {
 // Abort throws the prepared file away.
 func (p *Pending) Abort() { os.Remove(p.temp) }
 
+// Chtimes gives the prepared file the time t before it is put in its place:
+// a file of another's, which takes it whole, is set no time once it is there.
+func (p *Pending) Chtimes(t time.Time) error { return os.Chtimes(p.temp, t, t) }
+
 // ReadFile reads the whole of path, as os.ReadFile does, trying again for a
 // moment when the system refuses for a reason that passes. On Windows it
 // opens the file sharing delete, as Claude Code does, so that reading a file

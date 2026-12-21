@@ -35,6 +35,8 @@ func (m *machine) runPlace(t *testing.T, open ...string) ShadowReport {
 func TestAConversationThatCameIsPlaced(t *testing.T) {
 	root := t.TempDir()
 	a, b := newMachine(t, machineA, root), newMachine(t, machineB, root)
+	// A time gone by: a time to come is placed as now.
+	a.clock = time.Unix(1_700_000_000, 0)
 	rel := project + "/" + conv + ".jsonl"
 	write(t, a.path(rel), slices.Concat(talkLine("user", "u1", "", "t1"), talkLine("assistant", "a1", "u1", "t2")))
 	write(t, a.path(project+"/"+conv+"/tool-results/toolu_1.txt"), []byte("a result"))
@@ -61,10 +63,10 @@ func TestAConversationThatCameIsPlaced(t *testing.T) {
 		t.Fatalf("its time: %v, %v", info.ModTime(), err)
 	}
 	// What the other machine says next leaves this file behind, written into
-	// by no one in this delivery.
+	// by no one in this delivery: its conversation is open here.
 	appendTo(t, a.path(rel), talkLine("user", "u2", "a1", "t3"))
 	a.cut(t)
-	if r := b.runPlace(t); r.Behind != 1 || r.Placed != 0 || r.Written != 0 {
+	if r := b.runPlace(t, conv); r.Behind != 1 || r.Placed != 0 || r.Written != 0 {
 		t.Fatalf("after it grew there: %+v", r)
 	}
 	// What this machine says next goes on from what it was placed as.
@@ -322,12 +324,12 @@ func TestASessionOpenedAsItIsPlacedStopsIt(t *testing.T) {
 	a.cut(t)
 	s := b.placer()
 	calls := 0
-	s.Open = func() map[string]bool {
+	s.Open = func() (map[string]bool, error) {
 		calls++
 		if calls == 1 {
-			return map[string]bool{}
+			return map[string]bool{}, nil
 		}
-		return map[string]bool{conv: true}
+		return map[string]bool{conv: true}, nil
 	}
 	r, err := s.Run()
 	if err != nil || r.Placed != 0 || r.NotPlaced["open here"] != 1 {

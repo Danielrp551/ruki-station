@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Danielrp551/ruki-station/internal/atomicfile"
 )
@@ -20,6 +21,11 @@ type Piece struct {
 	Header
 	// Path is the piece file's path below the root, with slashes.
 	Path string `json:"path"`
+	// Seen is when this machine first found it in its root, in seconds since
+	// 1970 by its own clock; zero is not known (found before it was kept).
+	// The time of the file itself is the time of the machine that cut it:
+	// the group gives a file the time it had there.
+	Seen int64 `json:"seen,omitempty"`
 }
 
 // Index is every piece of the root, by file, as the headers say: the bytes are
@@ -42,6 +48,8 @@ type cachedHeader struct {
 	Size   int64  `json:"size"`
 	Mtime  int64  `json:"mtime"`
 	Header Header `json:"header"`
+	// Seen is when the header was first read here (Piece.Seen).
+	Seen int64 `json:"seen,omitempty"`
 }
 
 // LoadIndex reads every piece file of root, with the headers remembered at
@@ -52,8 +60,13 @@ func LoadIndex(root, cache string) (Index, error) {
 	if b, err := os.ReadFile(cache); err == nil {
 		_ = json.Unmarshal(b, &c)
 	}
+	// A piece first read where no headers were kept came at a time nobody
+	// knows: a machine that lost what it kept must not take every piece for
+	// one that came now.
+	now := time.Now().Unix()
 	if c.Files == nil {
 		c.Files = map[string]cachedHeader{}
+		now = 0
 	}
 	seen := map[string]bool{}
 	changed := false
@@ -99,7 +112,11 @@ func LoadIndex(root, cache string) (Index, error) {
 				ix.Problems = append(ix.Problems, fmt.Sprintf("%s: %v", rel, err))
 				return nil
 			}
-			got = cachedHeader{Size: info.Size(), Mtime: info.ModTime().UnixNano(), Header: h}
+			seen := now
+			if ok {
+				seen = got.Seen // read again, it was here before
+			}
+			got = cachedHeader{Size: info.Size(), Mtime: info.ModTime().UnixNano(), Header: h, Seen: seen}
 			c.Files[rel] = got
 			changed = true
 		}
@@ -107,7 +124,7 @@ func LoadIndex(root, cache string) (Index, error) {
 			ix.Problems = append(ix.Problems, fmt.Sprintf("%s: its header says it is %s", rel, got.Header.Name()))
 			return nil
 		}
-		ix.Pieces[got.Header.File] = append(ix.Pieces[got.Header.File], Piece{Header: got.Header, Path: rel})
+		ix.Pieces[got.Header.File] = append(ix.Pieces[got.Header.File], Piece{Header: got.Header, Path: rel, Seen: got.Seen})
 		return nil
 	})
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {

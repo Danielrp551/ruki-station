@@ -22,13 +22,19 @@ const talkUsage = `ruki-station conversations init|request|enroll|join|status|pr
   of Claude Code is touched until placing is turned on (below).
 ruki-station conversations shadow
   Says what the last cut and putting together found: what was cut, what
-  came, what was placed into Claude Code's folder and what was not, and why.
+  came, what was placed into Claude Code's folder or added to a conversation
+  there, what was not, and why.
 ruki-station conversations place --on | --off
-  Puts into Claude Code's folder, from the next cycle on, the conversations
-  that came and that this machine has none of, where claude --resume finds
-  them: never one it had and has no more, nor one older than it keeps, nor
-  one open here. A conversation this machine has is not written into yet.
-  Off until a person turns it on, on each machine.
+  Puts into Claude Code's folder, from the next cycle on, what another
+  machine said: a conversation this machine has none of goes there, where
+  claude --resume finds it; one it has gets what the other machine said
+  added at its end, when it is closed here, was not open in the last two
+  minutes, and nobody wrote it in the last minute. Never one it had and has
+  no more, nor one older than it keeps, nor where the two machines went on
+  apart; nor a piece whose first message does not name the end of what the
+  other machine had sent, or whose last prompt names a line on another
+  branch: such a piece is added on no machine, and said. Off until a person
+  turns it on, on each machine.
 `
 
 func conversationsRun(args []string, stdout, stderr io.Writer) int {
@@ -72,7 +78,7 @@ func conversationsPlace(args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 	if on {
-		fmt.Fprintln(stdout, "From the next cycle on, the conversations that come, and that this machine has none of, go into Claude Code's folder.")
+		fmt.Fprintln(stdout, "From the next cycle on, what another machine said goes into Claude Code's folder: the conversations this machine has none of, and what was said in one it has, added at its end once it is closed here.")
 	} else {
 		fmt.Fprintln(stdout, "From the next cycle on, the conversations that come are put together in this program's folder alone.")
 	}
@@ -98,7 +104,22 @@ func sayTalk(w io.Writer, st station.Station, all bool) {
 			fmt.Fprintf(w, "  It failed: %s\n", c.Err)
 		}
 		list(w, "Written anew since they were cut", r.Anew, all)
+		list(w, "Left alone, a writing of this program's waits in them", r.Noted, all)
+		list(w, "Projects not carried, of temporary folders", r.Skipped, all)
 		list(w, "Could not be read", r.Problems, all)
+		f := c.Forward
+		if n := len(f.Kept) + len(f.Finished) + len(f.CutBack) + len(f.Waiting) + len(f.Dropped); n > 0 || c.ForwardErr != "" {
+			fmt.Fprintf(w, "  Notes of a writing that a turn left, taken forward: %d.\n", n)
+		}
+		if c.ForwardErr != "" {
+			fmt.Fprintf(w, "  They could not be taken forward: %s\n", c.ForwardErr)
+		}
+		list(w, "Written whole before, now known", f.Finished, all)
+		list(w, "Already known", f.Kept, all)
+		list(w, "This program's own bytes cut back, to be added again", f.CutBack, all)
+		list(w, "Waiting", f.Waiting, all)
+		list(w, "Dropped", f.Dropped, all)
+		list(w, "Problems of the notes", f.Problems, all)
 	}
 	if sh.At.IsZero() {
 		return
@@ -107,9 +128,21 @@ func sayTalk(w io.Writer, st station.Station, all bool) {
 	fmt.Fprintf(w, "Put together %s: %d files in the root, %d with pieces of another machine; %d pieces, %d of them this machine's.\n",
 		sh.At.Format(time.DateTime), r.Files, r.Foreign, r.Pieces, r.Mine)
 	if on, err := st.Placing(); err == nil && on {
-		fmt.Fprintf(w, "  Placed in Claude Code's folder: %d files, %s.\n", r.Placed, sizeOf(r.PlacedBytes))
+		fmt.Fprintf(w, "  Placed in Claude Code's folder: %d files, %s. Added at the end of a conversation there: %d files, %s. Side files put in place: %d, %s.\n",
+			r.Placed, sizeOf(r.PlacedBytes), r.Added, sizeOf(r.AddedBytes), r.SidePut, sizeOf(r.SidePutBytes))
 	} else {
 		fmt.Fprintln(w, "  Placing is off: nothing goes into Claude Code's folder (conversations place --on).")
+	}
+	if len(r.ChainFails) > 0 {
+		// Said first, and loudly: a machine's words that name no end of what
+		// the other had sent hid them there (research 73).
+		fmt.Fprintf(w, "  ATTENTION: %d pieces name no end of what another machine had sent: their machine did not see it when they were said. They are added on no machine; each machine keeps its own words in sight.\n", len(r.ChainFails))
+		for _, f := range r.ChainFails {
+			fmt.Fprintf(w, "    %s\n", f)
+		}
+	}
+	if r.Doubt != "" {
+		fmt.Fprintf(w, "  Which conversations are open here could not be told, so all were taken for open: %s\n", r.Doubt)
 	}
 	var why []string
 	for k, n := range r.NotPlaced {
@@ -119,11 +152,22 @@ func sayTalk(w io.Writer, st station.Station, all bool) {
 	if len(why) > 0 {
 		fmt.Fprintf(w, "  Not placed: %s.\n", strings.Join(why, ", "))
 	}
+	why = why[:0]
+	for k, n := range r.NotAdded {
+		why = append(why, fmt.Sprintf("%d %s", n, k))
+	}
+	sort.Strings(why)
+	if len(why) > 0 {
+		fmt.Fprintf(w, "  Not added nor put in place here: %s.\n", strings.Join(why, ", "))
+	}
 	fmt.Fprintf(w, "  The shadow holds %d files, %s; this turn wrote %d, %s. Waiting for a piece: %d.\n", r.Held, sizeOf(r.HeldBytes), r.Written, sizeOf(r.Bytes), r.Incomplete)
 	fmt.Fprintf(w, "  Against Claude Code's files here: %d alike, %d ahead, %d behind, %d apart, %d not compared now. This machine's own: %d as cut, %d not.\n",
 		r.Alike, r.Ahead, r.Behind, r.Apart, len(r.Unsettled), r.OwnAlike, r.OwnOff)
-	if r.Temporary > 0 {
-		fmt.Fprintf(w, "  Files of temporary folders that another machine sent, left alone: %d.\n", r.Temporary)
+	if r.SideAlike+r.SideOther+r.TwoMachinesNow > 0 {
+		fmt.Fprintf(w, "  Side files of conversations here: %d the group's newest, %d not; %d versions changed on two machines.\n", r.SideAlike, r.SideOther, r.TwoMachinesNow)
+	}
+	if r.TemporaryOwn+r.TemporaryOther > 0 {
+		fmt.Fprintf(w, "  Files of temporary folders' projects in the root, left alone: %d this machine's own, %d another machine sent.\n", r.TemporaryOwn, r.TemporaryOther)
 	}
 	fmt.Fprintf(w, "  The chain checked where one machine's words follow another's: %d, %d failed.\n", r.ChainChecks, len(r.ChainFails))
 	if sh.Err != "" {
@@ -133,11 +177,13 @@ func sayTalk(w io.Writer, st station.Station, all bool) {
 	for _, f := range r.Forks {
 		forks = append(forks, fmt.Sprintf("%s: %d ends, %d said something; %s", f.File, f.Heads, f.Said, f.Would))
 	}
+	list(w, "May have been opened as it was written", r.MayHaveBeenOpened, all)
+	list(w, "A writing met another", r.MetAnother, all)
+	list(w, "Side files changed on two machines, each kept as it is here, said once", r.TwoMachines, all)
 	list(w, "More than one end", forks, all)
-	list(w, "The chain failed", r.ChainFails, all)
 	list(w, "Apart: writing would make two of", r.ApartFiles, all)
-	list(w, "Behind: what came would be added at their end", r.BehindFiles, all)
-	list(w, "Would wait, open here now", r.WouldWait, all)
+	list(w, "Behind: what came is to be added at their end", r.BehindFiles, all)
+	list(w, "Behind, and open here now", r.WouldWait, all)
 	list(w, "Not compared now", r.Unsettled, all)
 	list(w, "Not put together, the disk would be too full", r.NoRoom, all)
 	list(w, "Problems", r.Problems, all)

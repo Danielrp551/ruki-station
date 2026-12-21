@@ -21,7 +21,10 @@ var ctx = context.Background()
 // folder, holding a default Claude Code profile with a projects folder.
 func machineAt(t *testing.T) Station {
 	t.Helper()
-	s := Station{Home: filepath.Join(t.TempDir(), "ruki"), UserHome: t.TempDir()}
+	// The machine that runs the tests may run Claude Code, whose sessions are
+	// registered in its own profiles, not in this one's: none is listed.
+	s := Station{Home: filepath.Join(t.TempDir(), "ruki"), UserHome: t.TempDir(),
+		processes: func() ([]claudestate.Process, error) { return nil, nil }}
 	if err := os.MkdirAll(filepath.Join(s.UserHome, ".claude", "projects"), 0o700); err != nil {
 		t.Fatal(err)
 	}

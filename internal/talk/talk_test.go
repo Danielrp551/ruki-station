@@ -43,7 +43,7 @@ func (m *machine) path(rel string) string { return filepath.Join(m.projects, fil
 
 func (m *machine) cutter() Cutter {
 	return Cutter{Projects: m.projects, Root: m.root, StatePath: filepath.Join(m.home, "cut.json"), Machine: m.id,
-		IndexPath: filepath.Join(m.home, "index.json"), Now: func() time.Time { return m.clock }}
+		IndexPath: filepath.Join(m.home, "index.json"), NotesPath: filepath.Join(m.home, "writing.json"), Now: func() time.Time { return m.clock }}
 }
 
 func (m *machine) cut(t *testing.T) CutReport {
@@ -61,12 +61,13 @@ func (m *machine) cut(t *testing.T) CutReport {
 func (m *machine) shadow(open ...string) Shadow {
 	return Shadow{Root: m.root, IndexPath: filepath.Join(m.home, "index.json"), Dir: filepath.Join(m.home, "shadow"),
 		StatePath: filepath.Join(m.home, "shadow.json"), MemoPath: filepath.Join(m.home, "found.json"), Projects: m.projects, Machine: m.id, CutPath: filepath.Join(m.home, "cut.json"),
-		Open: func() map[string]bool {
+		NotesPath: filepath.Join(m.home, "writing.json"),
+		Open: func() (map[string]bool, error) {
 			o := map[string]bool{}
 			for _, id := range open {
 				o[id] = true
 			}
-			return o
+			return o, nil
 		}}
 }
 
@@ -133,8 +134,13 @@ func talkLine(kind, uuid, parent, at string) []byte {
 		o = map[string]any{"type": "user", "message": map[string]any{"content": "<task-notification>x"}, "origin": map[string]any{"kind": "task-notification"}}
 	case "control":
 		o = map[string]any{"type": "last-prompt", "lastPrompt": "x"}
+	case "leaf":
+		// The last prompt, naming the end of what its Claude Code had read.
+		o = map[string]any{"type": "last-prompt", "lastPrompt": "x", "leafUuid": parent}
+	case "title":
+		o = map[string]any{"type": "custom-title", "customTitle": uuid}
 	}
-	if kind != "control" {
+	if kind != "control" && kind != "leaf" && kind != "title" {
 		o["uuid"] = uuid
 		if parent == "" {
 			o["parentUuid"] = nil

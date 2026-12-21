@@ -907,21 +907,56 @@ read only where the pieces do not tell.
 The pieces are put back together first in a folder of this program's own,
 `talk\shadow`; until placing is turned on (below), nothing of Claude Code is
 touched. `conversations shadow` says what came, what was placed into Claude
-Code's folder and what was not, and why: the files alike, ahead, behind or
-apart, those that would wait for their conversation to be closed, those with
-more than one end, and where one machine's words name no line of what the
-other had sent. The pieces go in the same bucket as the other groups, with the
-same key, under a prefix of their own; a bucket lock may keep them for 30 days
-and the rest for ever.
+Code's folder or added to a conversation there, and what was not, and why:
+the files alike, ahead, behind or apart, those behind and open here, those with
+more than one end, side files changed on two machines, and, first and loudly,
+where one machine's words name no end of what the other had sent. The pieces
+go in the same bucket as the other groups, with the same key, under a prefix
+of their own; a bucket lock may keep them for 30 days and the rest for ever.
 
-`conversations place --on` puts them into Claude Code's own folder, on that
-machine, from the next cycle on: a conversation that came, and that this
-machine has none of, goes there, where `claude --resume` finds it. Only one
-with one content, whole and checked, and not open here; never one this
-machine had and has no more (Claude Code aged it out, or you deleted it), nor
-one older than this machine keeps. What was put together is moved there, a
-second name on the same disk, never written again, and never over a file
-there. A conversation this machine has is not written into yet. Off until
+`conversations place --on` puts what another machine said into Claude Code's
+own folder, on that machine, from the next cycle on. A conversation that came,
+and that this machine has none of, goes there, where `claude --resume` finds
+it: only one with one content, whole and checked, and not open here; never
+one this machine had and has no more (Claude Code aged it out, or you deleted
+it), nor one older than this machine keeps. What was put together is moved
+there, a second name on the same disk, never written again, and never over a
+file there.
+
+A conversation this machine has, and that the other machine went on with,
+gets what was said there added at its end, so that `claude --resume` here
+shows all of it. Only when the group has one end for it, at a line's end;
+when the file here is a step on the way to that end, as this machine cut it;
+when the bytes to add make that end, checked before the file is opened; when
+the conversation is not open here, was not open in the last two minutes, and
+nobody wrote it in the last minute; and when the disk keeps its floor. If
+anything cannot be told about what is open here (a registration that does not
+read, a Claude Code running with no registration here), every conversation is
+taken for open. The writing is noted first, so that a turn stopped in the
+middle is finished or taken back at the next, before anything is cut; the file
+is opened sharing all, and only to add at its end; what was written is read
+back, and the file is given the time of its last line. A conversation opened
+while it was written is said, with what to do (leave it and open it again).
+
+Claude Code shows the chain of messages that ends at the last one: a word
+said on a machine whose Claude Code had read a conversation before what came
+was added names an older end, and hides what came. So every piece is checked
+before it is added: where it follows what another machine said, its first
+message must name the end of what came, or a line after it; and a last
+prompt's line before that message fails only when it names a line on another
+branch than the end of what came (one naming the end, a line before it, or a
+line not yet written hides nothing). A piece that fails is added on no
+machine, and said with the conversation's title: each machine keeps its own
+words in sight. A piece that cannot be read for the check fails too, and so
+does one where a line longer than a piece (16 MB), which no piece holds whole,
+may be the end of what came or the piece's first message. Where two machines
+went on apart, nothing is written yet.
+
+The other files of a conversation's folder are written whole. One this
+machine has none of is placed at its newest version. One it has is put in
+place, whole, by a version that came here after this machine's own and whose
+writer's time is later; when the two disagree, it was changed on two machines:
+each keeps its own, the other stays in the bucket, and it is said. Off until
 turned on, on each machine.
 
 ## Install

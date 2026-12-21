@@ -23,3 +23,10 @@ func processState(pid int, _ string) (alive bool, program string) {
 	}
 	return true, programOf(pid)
 }
+
+// processCheck is processState with what was found of the start time: never
+// compared here.
+func processCheck(pid int, procStart string) (bool, string, startCheck) {
+	alive, program := processState(pid, procStart)
+	return alive, program, startNone
+}

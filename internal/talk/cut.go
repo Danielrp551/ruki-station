@@ -85,17 +85,27 @@ func Key(dir string) string { return keyChar.ReplaceAllString(filepath.Clean(dir
 // List finds the files of conversations below projects: in each project's
 // folder, each <session>.jsonl, and every file of its folder <session>/ but
 // mcp-tasks/, which a machine keeps for its own running tasks. Never memory/,
-// never what Claude Code set aside, never through a link. The most recently
-// changed come first.
+// never what Claude Code set aside, never through a link, never a temporary
+// file of this program's own. The most recently changed come first.
 func List(projects string, skip Skip) ([]File, []string, error) {
+	files, problems, _, err := list(projects, skip)
+	return files, problems, err
+}
+
+// list is List, and says which projects it did not carry.
+func list(projects string, skip Skip) ([]File, []string, []string, error) {
 	keys, err := os.ReadDir(projects)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	var out []File
-	var problems []string
+	var problems, skipped []string
 	for _, k := range keys {
-		if !k.IsDir() || k.Type()&fs.ModeSymlink != 0 || (skip != nil && skip(k.Name())) {
+		if !k.IsDir() || k.Type()&fs.ModeSymlink != 0 {
+			continue
+		}
+		if skip != nil && skip(k.Name()) {
+			skipped = append(skipped, k.Name())
 			continue
 		}
 		dir := filepath.Join(projects, k.Name())
@@ -119,7 +129,7 @@ func List(projects string, skip Skip) ([]File, []string, error) {
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Mtime.After(out[j].Mtime) })
-	return out, problems, nil
+	return out, problems, skipped, nil
 }
 
 // listFolder lists a conversation's folder, rel below the projects folder.
@@ -151,8 +161,10 @@ func listFolder(dir, rel string) ([]File, []string) {
 			}
 			return nil
 		}
-		// A name that cannot be a conversation's anywhere is passed over.
-		if named := CheckFile(r) == nil; !d.Type().IsRegular() || !named {
+		// A name that cannot be a conversation's anywhere is passed over; so
+		// is a temporary file of this program's own, left by a turn stopped
+		// as it put a file in place (research 73, side files).
+		if named := CheckFile(r) == nil; !d.Type().IsRegular() || !named || strings.HasPrefix(d.Name(), atomicfile.TempPrefix) {
 			return nil
 		}
 		kind := Whole
@@ -258,6 +270,10 @@ type Cutter struct {
 	// cutter does not know, whose content the group has whole, is taken as
 	// cut, never sent again. Empty: not looked at.
 	IndexPath string
+	// NotesPath is where the notes of a writing into Claude Code's files are
+	// kept (grow.go): a file with a note is left alone, so that the bytes
+	// this program added are never sent as this machine's. Empty: none.
+	NotesPath string
 	// Now is the clock.
 	Now func() time.Time
 }
@@ -273,6 +289,11 @@ type CutReport struct {
 	Anew []string
 	// Left is how many files were not reached before Until.
 	Left int
+	// Noted are the files left alone, as a writing of this program's into
+	// them waits (grow.go).
+	Noted []string
+	// Skipped are the projects not carried: the temporary folders'.
+	Skipped []string
 	// Problems are what could not be read, each with its file.
 	Problems []string
 }
@@ -293,10 +314,23 @@ func (c Cutter) Cut(ctx context.Context) (CutReport, error) {
 	if err != nil {
 		return r, err
 	}
-	files, problems, err := List(c.Projects, c.Skip)
+	noted := map[string]bool{}
+	if c.NotesPath != "" {
+		n, err := loadNotes(c.NotesPath)
+		if err != nil {
+			// Which files this program wrote into cannot be told: nothing is
+			// cut, rather than its bytes sent as this machine's.
+			return r, err
+		}
+		for _, w := range n.Files {
+			noted[w.File] = true
+		}
+	}
+	files, problems, skipped, err := list(c.Projects, c.Skip)
 	if err != nil {
 		return r, fmt.Errorf("talk: the projects folder %s does not list: %w", c.Projects, err)
 	}
+	r.Skipped = skipped
 	var group Index
 	if c.IndexPath != "" {
 		if group, err = LoadIndex(c.Root, c.IndexPath); err != nil {
@@ -305,16 +339,32 @@ func (c Cutter) Cut(ctx context.Context) (CutReport, error) {
 	}
 	r.Problems = problems
 	r.Files = len(files)
+	// Written only when it changed: 3.5 MB each turn, with nothing cut, was
+	// most of what a turn wrote (research 73, the quiet fixes).
+	changed := false
 	defer func() {
+		if !changed {
+			return
+		}
 		if err := state.Save(c.StatePath); err != nil && len(r.Problems) < 100 {
 			r.Problems = append(r.Problems, "the cutter's state: "+err.Error())
 		}
 	}()
+	keep := func(rel string, got cutState) {
+		if old, ok := state.Files[rel]; !ok || !sameCut(old, got) {
+			state.Files[rel] = got
+			changed = true
+		}
+	}
 	saved := time.Now()
 	for i, f := range files {
 		if ctx.Err() != nil || (!c.Until.IsZero() && now().After(c.Until)) {
 			r.Left = len(files) - i
 			break
+		}
+		if noted[f.Rel] {
+			r.Noted = append(r.Noted, f.Rel)
+			continue
 		}
 		old, known := state.Files[f.Rel]
 		if known && old.Size == f.Size && old.Mtime == f.Mtime.UnixNano() {
@@ -322,11 +372,11 @@ func (c Cutter) Cut(ctx context.Context) (CutReport, error) {
 		}
 		if !known {
 			if got, ok := c.adopt(f, group.Pieces[f.Rel], now); ok {
-				state.Files[f.Rel] = got
+				keep(f.Rel, got)
 				continue
 			}
 		}
-		got, n, b, anew, err := c.cutFile(f, old, known, now)
+		got, n, b, anew, err := c.cutFile(f, old, known, group.Pieces[f.Rel], now)
 		if err != nil {
 			if len(r.Problems) < 100 {
 				r.Problems = append(r.Problems, fmt.Sprintf("%s: %v", f.Rel, err))
@@ -341,15 +391,21 @@ func (c Cutter) Cut(ctx context.Context) (CutReport, error) {
 			r.Pieces += n
 			r.Bytes += b
 		}
-		state.Files[f.Rel] = got
-		if time.Since(saved) >= saveEvery {
+		keep(f.Rel, got)
+		if changed && time.Since(saved) >= saveEvery {
 			// Cut a while, kept: a cut stopped here cuts none of it again.
 			if err := state.Save(c.StatePath); err == nil {
 				saved = time.Now()
+				changed = false
 			}
 		}
 	}
 	return r, nil
+}
+
+// sameCut tells whether two states of a file are alike.
+func sameCut(a, b cutState) bool {
+	return a.ID == b.ID && a.Size == b.Size && a.Mtime == b.Mtime && a.Sum == b.Sum && bytes.Equal(a.Hash, b.Hash) && a.Tail == b.Tail && a.Checked == b.Checked
 }
 
 // saveEvery is how often a long cut keeps what it did.
@@ -358,7 +414,7 @@ const saveEvery = 10 * time.Second
 // cutFile cuts what f added since old, or all of it when it is new to the
 // cutter, written anew, or whole. It returns what to remember, the pieces and
 // bytes cut, and whether it was written anew.
-func (c Cutter) cutFile(f File, old cutState, known bool, now func() time.Time) (cutState, int, int64, bool, error) {
+func (c Cutter) cutFile(f File, old cutState, known bool, pieces []Piece, now func() time.Time) (cutState, int, int64, bool, error) {
 	file, id, err := openShared(filepath.Join(c.Projects, filepath.FromSlash(f.Rel)))
 	if err != nil {
 		return old, 0, 0, false, err
@@ -404,6 +460,16 @@ func (c Cutter) cutFile(f File, old cutState, known bool, now func() time.Time) 
 	}
 	if f.Kind == Whole && known && old.ID == id && old.Size == size && old.Mtime == mtime {
 		return old, 0, 0, false, nil
+	}
+	if f.Kind == Grow && known && !anew {
+		// What it grew by that the group has already, piece by piece on a
+		// way from where it was cut, is taken as cut: never sent again as
+		// this machine's (found by the independent review of 15b1; the notes
+		// of a writing are the first guard).
+		var err error
+		if from, err = follow(file, from, size, pieces); err != nil {
+			return old, 0, 0, false, err
+		}
 	}
 	h := sha256.New()
 	if from.Size > 0 {
@@ -523,6 +589,41 @@ func (c Cutter) adopt(f File, pieces []Piece, now func() time.Time) (cutState, b
 		return cutState{ID: id, Size: size, Mtime: info.ModTime().UnixNano(), Sum: sum, Hash: state, Tail: tail, Checked: now().Unix()}, true
 	}
 	return cutState{}, false
+}
+
+// follow goes on from the content from of file, whose size is size, along
+// the group's pieces that follow it, as long as the file has their bytes:
+// read and hashed on, each must make the digest its piece says.
+func follow(file *os.File, from cutState, size int64, pieces []Piece) (cutState, error) {
+	for {
+		next := false
+		for _, p := range pieces {
+			end := p.Offset + p.Size
+			if p.After != from.Sum || p.Offset != from.Size || end > size || from.Sum == "" {
+				continue
+			}
+			h := sha256.New()
+			if err := h.(encoding.BinaryUnmarshaler).UnmarshalBinary(from.Hash); err != nil {
+				return from, nil //nolint:nilerr // a state that does not go on follows nothing
+			}
+			if _, err := io.Copy(h, io.NewSectionReader(file, p.Offset, p.Size)); err != nil {
+				return from, err
+			}
+			if hex.EncodeToString(h.Sum(nil)) != p.Sum {
+				continue
+			}
+			state, err := h.(encoding.BinaryMarshaler).MarshalBinary()
+			if err != nil {
+				return from, err
+			}
+			from.Size, from.Sum, from.Hash = end, p.Sum, state
+			next = true
+			break
+		}
+		if !next {
+			return from, nil
+		}
+	}
 }
 
 // put writes a piece into the root, once: a piece of the same name is the

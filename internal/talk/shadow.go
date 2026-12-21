@@ -22,7 +22,9 @@ import (
 // Shadow puts the conversations back together from the pieces, where another
 // machine had a part in them, into a folder of this program's own, and says
 // what writing them into Claude Code's folder would have done (design 67,
-// 15a0). Nothing of Claude Code is touched.
+// 15a0). Nothing of Claude Code is touched unless Place is on: then what this
+// machine has none of is placed (15a), what it has and is behind is added to
+// at its end, and a side file is put in place by a newer version (15b1).
 type Shadow struct {
 	// Root is the group's root; IndexPath where the headers read are kept.
 	Root, IndexPath string
@@ -39,8 +41,10 @@ type Shadow struct {
 	// CutPath is the cutter's state, which says how far this machine's own
 	// files were cut.
 	CutPath string
-	// Open tells the conversations open on this machine now, by id.
-	Open func() map[string]bool
+	// Open tells the conversations open on this machine now, by id; an error
+	// is a doubt, and every conversation of this machine is then open
+	// (research 73, condition 3).
+	Open func() (map[string]bool, error)
 	// Free returns the bytes free where path is; Floor is what must stay
 	// free.
 	Free  func(path string) (uint64, error)
@@ -54,11 +58,22 @@ type Shadow struct {
 	// the caller holds the cutter's lock.
 	Place    bool
 	KeepDays int
+	// NotesPath is where a writing into Claude Code's files is noted first
+	// (grow.go); WriteUntil is when no writing starts any more, zero never;
+	// RecheckAfter is how long after a batch the registrations are read
+	// again, to tell a conversation that may have been opened as it was
+	// written (73, T17).
+	NotesPath    string
+	WriteUntil   time.Time
+	RecheckAfter time.Duration
 	// Now is the clock.
 	Now func() time.Time
 
 	// memo is this turn's (Run).
 	memo *memo
+	// testHook, when set, is called at each step of a writing: a test's way
+	// to write as Claude Code would, between two of them.
+	testHook func(step, path string)
 }
 
 // Fork is a file that has more than one content nothing follows, none of
@@ -104,8 +119,9 @@ type ShadowReport struct {
 	// Forks are the files with more than one content.
 	Forks []Fork `json:"forks,omitempty"`
 	// ChainChecks are the pieces that follow another machine's, checked;
-	// ChainFails those whose first message names something before what
-	// came (design 67, "The chain check").
+	// ChainFails those whose first line naming a parent names no end of what
+	// came (design 67, "The chain check"), each with its conversation's
+	// title when one is found: added on no machine.
 	ChainChecks int      `json:"chainChecks"`
 	ChainFails  []string `json:"chainFails,omitempty"`
 	// What the file here is, against what the group has: alike, ahead (it
@@ -122,9 +138,11 @@ type ShadowReport struct {
 	// not cut here, or written since it was cut (what was not cut is never
 	// taken for the group's).
 	Unsettled []string `json:"unsettled,omitempty"`
-	// Temporary counts the files of temporary folders' projects that another
-	// machine sent: never placed nor written into.
-	Temporary int `json:"temporary,omitempty"`
+	// TemporaryOwn and TemporaryOther count the files of temporary folders'
+	// projects in the root, this machine's own (cut before it knew them for
+	// such) and those another machine sent: never placed nor written into.
+	TemporaryOwn   int `json:"temporaryOwn,omitempty"`
+	TemporaryOther int `json:"temporaryOther,omitempty"`
 	// WouldWait are the files that would be written into, behind, whose
 	// conversation is open here now.
 	WouldWait []string `json:"wouldWait,omitempty"`
@@ -137,6 +155,34 @@ type ShadowReport struct {
 	Placed      int            `json:"placed"`
 	PlacedBytes int64          `json:"placedBytes"`
 	NotPlaced   map[string]int `json:"notPlaced,omitempty"`
+	// Added and AddedBytes are the files here added to at their end this
+	// turn (15b1); NotAdded counts, by why, those behind or with a newer
+	// side file that were not.
+	Added      int            `json:"added"`
+	AddedBytes int64          `json:"addedBytes"`
+	NotAdded   map[string]int `json:"notAdded,omitempty"`
+	// MayHaveBeenOpened are the files added to whose conversation was found
+	// open right after: Claude Code may have read it before.
+	MayHaveBeenOpened []string `json:"mayHaveBeenOpened,omitempty"`
+	// MetAnother are the files where somebody wrote as this program added.
+	MetAnother []string `json:"metAnother,omitempty"`
+	// SidePut and SidePutBytes are the side files put in place by a newer
+	// version; TwoMachines those changed on two machines, each kept as it is
+	// here (D15b-2).
+	SidePut      int      `json:"sidePut"`
+	SidePutBytes int64    `json:"sidePutBytes"`
+	TwoMachines  []string `json:"twoMachines,omitempty"`
+	// TwoMachinesNow counts the versions changed on two machines this turn,
+	// those said before too; TwoMachines lists those said first now.
+	TwoMachinesNow int `json:"twoMachinesNow,omitempty"`
+	// SideAlike and SideOther count the side files here that are the group's
+	// newest version, and those that are not: the counts above are of the
+	// conversations' growing files.
+	SideAlike int `json:"sideAlike,omitempty"`
+	SideOther int `json:"sideOther,omitempty"`
+	// Doubt is why it could not be told which conversations are open here:
+	// every one was taken for open.
+	Doubt string `json:"doubt,omitempty"`
 	// Held and HeldBytes are what the shadow holds now, all turns together.
 	Held      int   `json:"held"`
 	HeldBytes int64 `json:"heldBytes"`
@@ -169,16 +215,43 @@ type shadowState struct {
 type memo struct {
 	Compared map[string]compared `json:"compared"`
 	Times    map[string]int64    `json:"times"`
+	// Chains are the chain check's answers, Folds whether a content is held
+	// whole at the start of another, Adds what the bytes from a content here
+	// to the group's end were found to be: each by the digests it depends on
+	// (research 73, the quiet fixes).
+	Chains map[string]string   `json:"chains,omitempty"`
+	Folds  map[string]bool     `json:"folds,omitempty"`
+	Adds   map[string]addCheck `json:"adds,omitempty"`
+	// Sides are the versions of side files said changed on two machines,
+	// by the digests of this machine's version and the other, with when
+	// they were said, in seconds: said once, and kept for as long as the
+	// bucket keeps the other version, looked at or not.
+	Sides map[string]int64 `json:"sides,omitempty"`
+	// Open are the conversations seen open: 0 while the last look saw them,
+	// else when a look first did not. Doubt tells the last look was in
+	// doubt, DoubtGone when one first was not.
+	Open      map[string]int64 `json:"open,omitempty"`
+	Doubt     bool             `json:"doubt,omitempty"`
+	DoubtGone int64            `json:"doubtGone,omitempty"`
 	// seen are what this turn looked up; changed whether it is to be written.
 	seen    map[string]bool
 	changed bool
+	// unread is why the kept file did not read: it kept what was open lately,
+	// so what is open is in doubt.
+	unread error
 }
 
 func loadMemo(path string) *memo {
 	m := &memo{}
 	if path != "" {
-		if b, err := os.ReadFile(path); err == nil {
-			_ = json.Unmarshal(b, m)
+		b, err := os.ReadFile(path)
+		switch {
+		case err == nil:
+			if err := json.Unmarshal(b, m); err != nil {
+				*m = memo{unread: fmt.Errorf("talk: %s does not read: %w", path, err)}
+			}
+		case !errors.Is(err, fs.ErrNotExist):
+			m.unread = err
 		}
 	}
 	if m.Compared == nil {
@@ -187,13 +260,30 @@ func loadMemo(path string) *memo {
 	if m.Times == nil {
 		m.Times = map[string]int64{}
 	}
+	if m.Chains == nil {
+		m.Chains = map[string]string{}
+	}
+	if m.Folds == nil {
+		m.Folds = map[string]bool{}
+	}
+	if m.Adds == nil {
+		m.Adds = map[string]addCheck{}
+	}
+	if m.Open == nil {
+		m.Open = map[string]int64{}
+	}
+	if m.Sides == nil {
+		m.Sides = map[string]int64{}
+	}
 	m.seen = map[string]bool{}
 	return m
 }
 
 // keep forgets, after a turn that looked at every file, what it did not look
-// up, and writes what is left when it changed.
-func (m *memo) keep(path string, whole bool) error {
+// up, and writes what is left when it changed. A side file's two versions are
+// forgotten only once they were said sidesKept ago: a turn may not reach the
+// file (found by the second review of 15b1).
+func (m *memo) keep(path string, whole bool, now time.Time) error {
 	if whole {
 		for f := range m.Compared {
 			if !m.seen["f "+f] {
@@ -204,6 +294,30 @@ func (m *memo) keep(path string, whole bool) error {
 		for sum := range m.Times {
 			if !m.seen["t "+sum] {
 				delete(m.Times, sum)
+				m.changed = true
+			}
+		}
+		for k := range m.Chains {
+			if !m.seen[k] {
+				delete(m.Chains, k)
+				m.changed = true
+			}
+		}
+		for k := range m.Folds {
+			if !m.seen[k] {
+				delete(m.Folds, k)
+				m.changed = true
+			}
+		}
+		for k := range m.Adds {
+			if !m.seen[k] {
+				delete(m.Adds, k)
+				m.changed = true
+			}
+		}
+		for k, said := range m.Sides {
+			if !m.seen[k] && now.Unix()-said > int64(sidesKept/time.Second) {
+				delete(m.Sides, k)
 				m.changed = true
 			}
 		}
@@ -234,11 +348,7 @@ type compared struct {
 
 // Run puts together what it can, and says what it found.
 func (s Shadow) Run() (ShadowReport, error) {
-	now := s.Now
-	if now == nil {
-		now = time.Now
-	}
-	r := ShadowReport{At: now(), Kinds: map[string]int{}, NotPlaced: map[string]int{}}
+	r := ShadowReport{At: s.now(), Kinds: map[string]int{}, NotPlaced: map[string]int{}, NotAdded: map[string]int{}}
 	ix, err := LoadIndex(s.Root, s.IndexPath)
 	if err != nil {
 		return r, err
@@ -252,6 +362,12 @@ func (s Shadow) Run() (ShadowReport, error) {
 		r.Problems = append(r.Problems, "nothing is placed: "+err.Error())
 		s.Place = false
 	}
+	waiting, err := loadNotes(s.NotesPath)
+	if err != nil {
+		// What this program wrote into cannot be told: nothing is written.
+		r.Problems = append(r.Problems, "nothing is placed: "+err.Error())
+		s.Place = false
+	}
 	var st shadowState
 	if b, err := os.ReadFile(s.StatePath); err == nil {
 		_ = json.Unmarshal(b, &st)
@@ -260,9 +376,13 @@ func (s Shadow) Run() (ShadowReport, error) {
 		st.Files = map[string]shadowFile{}
 	}
 	s.memo = loadMemo(s.MemoPath)
-	open := map[string]bool{}
-	if s.Open != nil {
-		open = s.Open()
+	if s.memo.unread != nil {
+		r.Problems = append(r.Problems, "what was found: "+s.memo.unread.Error())
+	}
+	tn := &turn{cut: cut, look: s.openNow(), st: st, r: &r, placedNow: map[string]bool{}, noted: map[string]bool{}}
+	r.Doubt = tn.look.doubt
+	for _, n := range waiting.Files {
+		tn.noted[n.File] = true
 	}
 	files := make([]string, 0, len(ix.Pieces))
 	for f := range ix.Pieces {
@@ -270,9 +390,13 @@ func (s Shadow) Run() (ShadowReport, error) {
 	}
 	sort.Strings(files)
 	r.Files = len(files)
-	cutChanged := false
-	// What the cutter remembers of a file placed is kept first: a turn
-	// stopped after it leaves the file known, and never sent again.
+	// What the cutter remembers of a file placed is kept, with the shadow's
+	// state, every ten seconds and at the end, not after each file (73, the
+	// quiet fixes: 23 GB over the PC's 6,635 placings). A turn stopped
+	// before finds the file placed and unknown, and takes it as cut, its
+	// content the group's.
+	cutChanged, stChanged := false, false
+	saved := time.Now()
 	save := func() {
 		if cutChanged {
 			if err := cut.Save(s.CutPath); err != nil && len(r.Problems) < 100 {
@@ -281,30 +405,37 @@ func (s Shadow) Run() (ShadowReport, error) {
 				cutChanged = false
 			}
 		}
-		if b, err := json.Marshal(st); err == nil {
-			if err := atomicfile.Replace(s.StatePath, b); err != nil && len(r.Problems) < 100 {
-				r.Problems = append(r.Problems, "the shadow's state: "+err.Error())
+		if stChanged {
+			if b, err := json.Marshal(st); err == nil {
+				if err := atomicfile.Replace(s.StatePath, b); err != nil && len(r.Problems) < 100 {
+					r.Problems = append(r.Problems, "the shadow's state: "+err.Error())
+				} else {
+					stChanged = false
+				}
 			}
 		}
+		saved = time.Now()
 	}
-	var here local
-	placedNow := map[string]bool{}
 	if s.Place {
-		here = localOf(s.Projects)
+		tn.here = localOf(s.Projects)
 	}
 	for i, f := range files {
-		if !s.Until.IsZero() && now().After(s.Until) {
+		if !s.Until.IsZero() && s.now().After(s.Until) {
 			r.Left = len(files) - i
 			break
 		}
-		changed, placed := s.file(f, ix.Pieces[f], cut, open, st, &r, here, placedNow)
+		changed, placed := s.file(f, ix.Pieces[f], tn)
+		stChanged = stChanged || changed
 		cutChanged = cutChanged || placed
-		if changed {
+		if (stChanged || cutChanged) && time.Since(saved) >= saveEvery {
 			save()
 		}
 	}
 	save()
-	if err := s.memo.keep(s.MemoPath, r.Left == 0); err != nil && len(r.Problems) < 100 {
+	if s.Place && len(tn.adds) > 0 && cut.Files != nil {
+		s.addAll(tn.adds, cut, &waiting, &r)
+	}
+	if err := s.memo.keep(s.MemoPath, r.Left == 0, s.now()); err != nil && len(r.Problems) < 100 {
 		r.Problems = append(r.Problems, "what was found: "+err.Error())
 	}
 	for _, held := range st.Files {
@@ -314,10 +445,28 @@ func (s Shadow) Run() (ShadowReport, error) {
 	return r, nil
 }
 
+// turn is what a turn of the shadow carries from file to file.
+type turn struct {
+	// cut is what the cutter remembers; st what the shadow holds.
+	cut State
+	st  shadowState
+	// look is what was found open at the turn's start.
+	look look
+	r    *ShadowReport
+	// here are the conversations here, by id; placedNow those placed this
+	// turn; noted the files a writing waits in.
+	here      local
+	placedNow map[string]bool
+	noted     map[string]bool
+	// adds are the files to add to, once every file was looked at.
+	adds []toAdd
+}
+
 // file looks at one file's pieces, puts it together where another machine
-// had a part, places it when it may, and tells whether the shadow changed and
-// whether it placed it.
-func (s Shadow) file(f string, pieces []Piece, cut State, open map[string]bool, st shadowState, r *ShadowReport, local local, placedNow map[string]bool) (bool, bool) {
+// had a part, places it, adds to it or puts it in place when it may, and
+// tells whether the shadow changed and whether what the cutter remembers did.
+func (s Shadow) file(f string, pieces []Piece, tn *turn) (bool, bool) {
+	r, cut, st := tn.r, tn.cut, tn.st
 	r.Pieces += len(pieces)
 	foreign := false
 	for _, p := range pieces {
@@ -340,7 +489,11 @@ func (s Shadow) file(f string, pieces []Piece, cut State, open map[string]bool, 
 	if project, _, _ := strings.Cut(f, "/"); TempLike(project) {
 		// A temporary folder's, that another machine named otherwise (72):
 		// never placed, kept nor written into, here or not.
-		r.Temporary++
+		if foreign {
+			r.TemporaryOther++
+		} else {
+			r.TemporaryOwn++
+		}
 		return false, false
 	}
 	t := TreeOf(f, pieces)
@@ -368,7 +521,7 @@ func (s Shadow) file(f string, pieces []Piece, cut State, open map[string]bool, 
 	here := s.here(f)
 	why := ""
 	if s.Place && !here {
-		why = s.placeable(f, heads, cut, open, local, placedNow)
+		why = s.placeable(f, t, heads, cut, tn.look, tn.here, tn.placedNow)
 		switch why {
 		case "gone here", "older than this machine keeps", "no conversation's file":
 			// Never brought back, nor kept in the shadow.
@@ -377,15 +530,49 @@ func (s Shadow) file(f string, pieces []Piece, cut State, open map[string]bool, 
 		}
 	}
 	main := keeper(t, heads)
-	if len(heads) > 1 {
+	if len(heads) > 1 && t.Kind == Grow {
+		// A side file's versions are no two ends: the newest is placed, and
+		// one changed on two machines is said apart (73, side files).
 		r.Forks = append(r.Forks, fork(t, heads, main))
 	}
+	var failed map[string]bool
 	if t.Kind == Grow {
-		s.checkChains(t, heads, r)
+		failed = s.checkChains(t, heads, r)
+		if why == "" {
+			for _, p := range heads[main] {
+				if failed[p.Path] {
+					// Added on no machine (73): nor placed.
+					why = whyChain
+				}
+			}
+		}
 	}
-	s.compare(f, t, heads[main], cut, open, r)
+	is, known, compared := s.compare(f, t, heads[main], cut, tn.look.now, r)
 	if s.Place && here {
-		// A file this machine has: written into by 15b, said here alone.
+		if !compared {
+			return false, false
+		}
+		switch {
+		case t.Kind == Grow && is == "behind":
+			wait, check, err := s.addable(f, t, heads, known, failed, tn.look, tn.noted)
+			switch {
+			case err != nil:
+				r.Problems = append(r.Problems, fmt.Sprintf("%s: %v", f, err))
+			case wait != "":
+				r.NotAdded[wait]++
+			default:
+				tn.adds = append(tn.adds, toAdd{file: f, c: heads[0], known: known, check: check, last: s.lastTime(heads[0])})
+			}
+		case t.Kind == Whole:
+			if got, ok := s.side(f, t, heads, known, tn.look, r); ok {
+				// Kept at once: side files put in place are few.
+				cut.Files[f] = got
+				if err := cut.Save(s.CutPath); err != nil {
+					r.Problems = append(r.Problems, "the cutter's state: "+err.Error())
+					return false, true
+				}
+			}
+		}
 		return false, false
 	}
 	changed := false
@@ -423,10 +610,8 @@ func (s Shadow) file(f string, pieces []Piece, cut State, open map[string]bool, 
 	}
 	_, id, _, _ := conversationOf(f)
 	stillOpen := func() bool {
-		if s.Open == nil {
-			return false
-		}
-		return s.Open()[strings.ToLower(id)]
+		why := s.openNow().why(id)
+		return why == whyOpen || why == whyDoubt
 	}
 	got, err := s.place(f, heads[main], f, st.Files[f], s.lastTime(heads[main]), stillOpen)
 	switch {
@@ -446,7 +631,7 @@ func (s Shadow) file(f string, pieces []Piece, cut State, open map[string]bool, 
 		r.Problems = append(r.Problems, fmt.Sprintf("%s: not placed: %v", f, err))
 		return changed, false
 	}
-	placedNow[f] = true
+	tn.placedNow[f] = true
 	r.Placed++
 	r.PlacedBytes += got.Size
 	cut.Files[f] = got
@@ -473,10 +658,26 @@ func (s Shadow) fold(heads []Chain, r *ShadowReport) []Chain {
 			if i == j || o.Size() <= h.Size() {
 				continue
 			}
+			// Weighed once, and kept by both digests (73, the quiet fixes).
+			key := "o " + h.End().Sum + " " + o.End().Sum
+			if s.memo != nil {
+				s.memo.seen[key] = true
+				if got, ok := s.memo.Folds[key]; ok {
+					if got {
+						held = true
+						break
+					}
+					continue
+				}
+			}
 			sum, err := s.prefixSum(o, h.Size())
 			if err != nil {
 				r.Problems = append(r.Problems, fmt.Sprintf("%s: %v", h.End().File, err))
 				continue
+			}
+			if s.memo != nil {
+				s.memo.Folds[key] = sum == h.End().Sum
+				s.memo.changed = true
 			}
 			if sum == h.End().Sum {
 				held = true
@@ -585,39 +786,6 @@ func fork(t Tree, heads []Chain, main int) Fork {
 	return f
 }
 
-// checkChains checks every piece that follows another machine's: its first
-// message must name a line of what came (design 67, "The chain check").
-func (s Shadow) checkChains(t Tree, heads []Chain, r *ShadowReport) {
-	seen := map[string]bool{}
-	for _, h := range heads {
-		for i := 1; i < len(h); i++ {
-			p, q := h[i], h[i-1]
-			if p.Machine == q.Machine || seen[p.Sum] {
-				continue
-			}
-			seen[p.Sum] = true
-			pb, err := s.bytes(p)
-			if err != nil {
-				r.Problems = append(r.Problems, fmt.Sprintf("%s: %v", p.Path, err))
-				continue
-			}
-			pr := Read(pb)
-			if !pr.FirstParentSet {
-				continue
-			}
-			r.ChainChecks++
-			qb, err := s.bytes(q)
-			if err != nil {
-				r.Problems = append(r.Problems, fmt.Sprintf("%s: %v", q.Path, err))
-				continue
-			}
-			if !Read(qb).UUIDs[pr.Parent] {
-				r.ChainFails = append(r.ChainFails, fmt.Sprintf("%s at %d: a piece of %s names no line of what %s had sent", t.File, p.Offset, p.Machine[:8], q.Machine[:8]))
-			}
-		}
-	}
-}
-
 // compare says what the file here is against the group's content c, by
 // content and not by where either was cut, and whether writing it would meet
 // its conversation open. The file here is what the cutter knew of it, when it
@@ -625,24 +793,24 @@ func (s Shadow) checkChains(t Tree, heads []Chain, r *ShadowReport) {
 // a byte read. What is found is kept, and said again while neither changed. A
 // file not cut here, or written since it was cut, is said unsettled, and left
 // for the next turn.
-func (s Shadow) compare(file string, t Tree, c Chain, cut State, open map[string]bool, r *ShadowReport) {
+func (s Shadow) compare(file string, t Tree, c Chain, cut State, open map[string]bool, r *ShadowReport) (string, cutState, bool) {
 	p := filepath.Join(s.Projects, filepath.FromSlash(file))
 	info, err := os.Lstat(p)
 	if errors.Is(err, fs.ErrNotExist) {
-		return
+		return "", cutState{}, false
 	}
 	if err != nil {
 		r.Problems = append(r.Problems, fmt.Sprintf("%s: %v", file, err))
-		return
+		return "", cutState{}, false
 	}
 	known, ok := cut.Files[file]
 	switch {
 	case !ok:
 		r.Unsettled = append(r.Unsettled, file+": not cut here")
-		return
+		return "", cutState{}, false
 	case info.Size() != known.Size || info.ModTime().UnixNano() != known.Mtime:
 		r.Unsettled = append(r.Unsettled, file+": not as it was cut: written since, or its last line not whole yet")
-		return
+		return "", cutState{}, false
 	}
 	end := c.End()
 	s.memo.seen["f "+file] = true
@@ -651,10 +819,18 @@ func (s Shadow) compare(file string, t Tree, c Chain, cut State, open map[string
 	if !ok || was.Here != known.Sum || was.Size != known.Size || was.Group != end.Sum || !settled[is] {
 		if is, err = s.weigh(p, t, c, known); err != nil {
 			r.Problems = append(r.Problems, fmt.Sprintf("%s: %v", file, err))
-			return
+			return "", cutState{}, false
 		}
 		s.memo.Compared[file] = compared{Here: known.Sum, Size: known.Size, Group: end.Sum, Is: is}
 		s.memo.changed = true
+	}
+	if t.Kind == Whole {
+		if is == "alike" {
+			r.SideAlike++
+		} else {
+			r.SideOther++
+		}
+		return is, known, true
 	}
 	switch is {
 	case "apart":
@@ -667,10 +843,11 @@ func (s Shadow) compare(file string, t Tree, c Chain, cut State, open map[string
 	case "behind":
 		r.Behind++
 		r.BehindFiles = append(r.BehindFiles, file)
-		if id := sessionOf(file); id != "" && open[id] {
+		if id := sessionOf(file); id != "" && open[strings.ToLower(id)] {
 			r.WouldWait = append(r.WouldWait, file)
 		}
 	}
+	return is, known, true
 }
 
 // settled are what a file here is found to be.
@@ -780,8 +957,18 @@ func (s Shadow) put(name string, c Chain, was shadowFile) (int64, shadowFile, er
 		need -= was.Size
 	}
 	if s.Free != nil {
+		// The shadow's own folder is made first: what is free is asked of a
+		// folder that is there.
+		if err := os.MkdirAll(s.Dir, 0o700); err != nil {
+			return 0, was, err
+		}
 		free, err := s.Free(s.Dir)
-		if err == nil && free < s.Floor+uint64(need) { //nolint:gosec // need is a size, never negative
+		if err != nil {
+			// What is free that cannot be told: nothing is written, and so
+			// nothing is placed from it.
+			return 0, was, fmt.Errorf("talk: the free space where %s is: %w", s.Dir, err)
+		}
+		if free < s.Floor+uint64(need) { //nolint:gosec // need is a size, never negative
 			return 0, was, errNoRoom
 		}
 	}

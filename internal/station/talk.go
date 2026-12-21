@@ -22,17 +22,26 @@ import (
 // conversations added is cut into pieces of the group's root before each
 // cycle and preview; after a cycle that ended well, the pieces are put back
 // together, first in a folder of this program's own. Nothing of Claude Code is
-// touched until placing is turned on, on this machine (Placing).
+// touched until placing is turned on, on this machine (Placing): then what
+// came is placed, and added at the end of a conversation here that is behind
+// and closed (research 73, 15b1).
 
 // A turn of the conversations group ends before the scheduled task is stopped
 // at ten minutes: the cut takes at most two, the cycle five more, and the
-// putting together what is left until the ninth. What is not reached is the
-// next turn's.
+// putting together what is left until the ninth; no writing into Claude
+// Code's files starts after the eighth. What is not reached is the next
+// turn's.
 const (
 	talkCutTime    = 2 * time.Minute
 	talkCycleTime  = 5 * time.Minute
+	talkWriteTime  = 8 * time.Minute
 	talkShadowTime = 9 * time.Minute
 )
+
+// talkRecheck is how long after a batch written into Claude Code's files the
+// registrations are read again: a Claude Code reads a conversation a third of
+// a second before it registers (research 73, T17).
+var talkRecheck = 2 * time.Second
 
 // talkFloor is what a machine keeps free of its disk at least, whatever comes
 // (design 67, "What it costs"): the larger of this and a twentieth of the
@@ -55,11 +64,14 @@ func (s Station) Talk() Station {
 
 func (s Station) talkPath(name string) string { return filepath.Join(s.Talk().syncDir(), name) }
 
-// TalkCut is what the last cut did, and when.
+// TalkCut is what the last cut did, and when, and what was found of the
+// notes of a writing that a turn before left (talk.Shadow.Forward).
 type TalkCut struct {
-	At     time.Time      `json:"at"`
-	Report talk.CutReport `json:"report"`
-	Err    string         `json:"err,omitempty"`
+	At         time.Time          `json:"at"`
+	Report     talk.CutReport     `json:"report"`
+	Err        string             `json:"err,omitempty"`
+	Forward    talk.ForwardReport `json:"forward"`
+	ForwardErr string             `json:"forwardErr,omitempty"`
 }
 
 // TalkShadow is what the last putting together did, and when.
@@ -73,10 +85,25 @@ type TalkShadow struct {
 // leads to. Profiles with folders of their own are refused (design 67,
 // "Writing"): one root takes one folder.
 func (s Station) projectsFolder() (string, error) {
+	_, projects, err := s.talkProfiles()
+	return projects, err
+}
+
+// talkProfiles reads Claude Code's profiles once, for a turn: their projects
+// folder, and, for whoever writes into it, their registrations. One that
+// cannot be read refuses the turn: what is open here could not be told
+// (research 73, condition 3).
+func (s Station) talkProfiles() ([]claudestate.Profile, string, error) {
 	profiles, err := claudestate.Profiles(s.UserHome)
 	if err != nil {
-		return "", fmt.Errorf("station: Claude Code's profiles: %w", err)
+		return nil, "", fmt.Errorf("station: Claude Code's profiles: %w", err)
 	}
+	projects, err := projectsOf(profiles)
+	return profiles, projects, err
+}
+
+// projectsOf is the one projects folder profiles lead to.
+func projectsOf(profiles []claudestate.Profile) (string, error) {
 	dirs := claudestate.ProjectsDirs(profiles)
 	switch len(dirs) {
 	case 0:
@@ -88,17 +115,21 @@ func (s Station) projectsFolder() (string, error) {
 }
 
 // cutTalk cuts what this machine's conversations added into pieces of root,
-// for at most until, and keeps what it did. Two cuts never run at once.
-func (s Station) cutTalk(ctx context.Context, root, machine string, until time.Time) (err error) {
+// for at most until, and keeps what it did. Two cuts never run at once. A
+// turn (forward) first takes forward the notes of a writing that a turn
+// before left, under the same lock: a turn cuts first, and a note found
+// later would let the cutter send this program's bytes as this machine's
+// (research 74, 4). A preview leaves them; the cutter leaves their files alone.
+func (s Station) cutTalk(ctx context.Context, root, machine string, until time.Time, forward bool) (err error) {
 	t := s.Talk()
 	if err := os.MkdirAll(t.syncDir(), 0o700); err != nil {
 		return err
 	}
-	var r talk.CutReport
+	keep := TalkCut{}
 	// Whatever stops it is kept, for status to say: a projects folder that
 	// cannot be told is no reason to say nothing.
 	defer func() {
-		keep := TalkCut{At: time.Now(), Report: r}
+		keep.At = time.Now()
 		if err != nil {
 			keep.Err = err.Error()
 		}
@@ -106,7 +137,7 @@ func (s Station) cutTalk(ctx context.Context, root, machine string, until time.T
 			_ = atomicfile.Replace(s.talkPath("cut-last.json"), b)
 		}
 	}()
-	projects, err := s.projectsFolder()
+	profiles, projects, err := s.talkProfiles()
 	if err != nil {
 		return err
 	}
@@ -115,10 +146,52 @@ func (s Station) cutTalk(ctx context.Context, root, machine string, until time.T
 		return fmt.Errorf("station: another command cuts the conversations now: %w", err)
 	}
 	defer func() { _ = l.Release() }()
+	if forward {
+		place, perr := s.Placing()
+		sh := s.talkShadow(root, machine, projects, profiles, place && perr == nil)
+		if keep.Forward, err = sh.Forward(); err != nil {
+			keep.ForwardErr = err.Error()
+		}
+	}
 	c := talk.Cutter{Projects: projects, Root: root, StatePath: s.talkPath("cut.json"), Machine: machine, IndexPath: s.talkPath("pieces.json"),
-		Skip: talk.TempSkip(talkTemps()...), Until: until}
-	r, err = c.Cut(ctx)
+		NotesPath: s.talkPath("writing.json"), Skip: talk.TempSkip(talkTemps()...), Until: until}
+	keep.Report, err = c.Cut(ctx)
 	return err
+}
+
+// talkShadow is the shadow of this machine's conversations group: what puts
+// the pieces back together, and, with place, writes them into Claude Code's
+// folder. It knows what is open here by one reading of the profiles.
+func (s Station) talkShadow(root, machine, projects string, profiles []claudestate.Profile, place bool) talk.Shadow {
+	list := s.processes
+	if list == nil {
+		list = claudestate.Running
+	}
+	// The registrations are read again at each look; the programs running,
+	// which only tell a Claude Code with its config folder elsewhere, are
+	// listed again after five seconds: placing thousands of files looks once
+	// for each.
+	var listed []claudestate.Process
+	var listedErr error
+	var listedAt time.Time
+	processes := func() ([]claudestate.Process, error) {
+		if listedAt.IsZero() || time.Since(listedAt) > 5*time.Second {
+			listed, listedErr = list()
+			listedAt = time.Now()
+		}
+		return listed, listedErr
+	}
+	return talk.Shadow{Place: place, KeepDays: keepDays(profiles), Root: root, IndexPath: s.talkPath("pieces.json"), Dir: s.talkPath("shadow"),
+		StatePath: s.talkPath("shadow.json"), MemoPath: s.talkPath("found.json"), NotesPath: s.talkPath("writing.json"),
+		Projects: projects, Machine: machine, CutPath: s.talkPath("cut.json"), Free: diskspace.Free,
+		Floor: max(floorOf(s.Talk().syncDir()), floorOf(projects)), RecheckAfter: talkRecheck,
+		Open: func() (map[string]bool, error) {
+			o := claudestate.ReadOpen(profiles, processes, time.Now())
+			if len(o.Doubts) > 0 {
+				return o.IDs, errors.New(strings.Join(o.Doubts, "; "))
+			}
+			return o.IDs, nil
+		}}
 }
 
 // talkTemps are this machine's temporary folders, each as it is given and as
@@ -143,8 +216,9 @@ func talkTemps() []string {
 }
 
 // shadowTalk puts the conversations back together in the shadow's folder, and
-// keeps what it found.
-func (s Station) shadowTalk(root, machine string, until time.Time) (r talk.ShadowReport, err error) {
+// writes into Claude Code's folder with placing on, starting nothing after
+// writeUntil; and keeps what it found.
+func (s Station) shadowTalk(root, machine string, until, writeUntil time.Time) (r talk.ShadowReport, err error) {
 	defer func() {
 		keep := TalkShadow{At: time.Now(), Report: r}
 		if err != nil {
@@ -154,11 +228,10 @@ func (s Station) shadowTalk(root, machine string, until time.Time) (r talk.Shado
 			_ = atomicfile.Replace(s.talkPath("shadow-last.json"), b)
 		}
 	}()
-	projects, err := s.projectsFolder()
+	profiles, projects, err := s.talkProfiles()
 	if err != nil {
 		return r, err
 	}
-	profiles, _ := claudestate.Profiles(s.UserHome)
 	place, err := s.Placing()
 	if err != nil {
 		return r, err
@@ -171,15 +244,8 @@ func (s Station) shadowTalk(root, machine string, until time.Time) (r talk.Shado
 		return r, fmt.Errorf("station: another command cuts the conversations now: %w", err)
 	}
 	defer func() { _ = l.Release() }()
-	sh := talk.Shadow{Place: place, KeepDays: keepDays(profiles), Root: root, IndexPath: s.talkPath("pieces.json"), Dir: s.talkPath("shadow"), StatePath: s.talkPath("shadow.json"), MemoPath: s.talkPath("found.json"),
-		Projects: projects, Machine: machine, CutPath: s.talkPath("cut.json"), Free: diskspace.Free, Floor: floorOf(s.Talk().syncDir()), Until: until,
-		Open: func() map[string]bool {
-			open := map[string]bool{}
-			for _, live := range claudestate.LiveSessions(profiles) {
-				open[live.SessionID] = true
-			}
-			return open
-		}}
+	sh := s.talkShadow(root, machine, projects, profiles, place)
+	sh.Until, sh.WriteUntil = until, writeUntil
 	return sh.Run()
 }
 
@@ -274,7 +340,7 @@ func talkPolicy(root string, p *reconcile.WorkspacePolicy) {
 // shadow itself, so that a group made after starts from none.
 func (s Station) talkParts() []string {
 	var out []string
-	for _, n := range []string{"cut.json", "cut-last.json", "pieces.json", "shadow.json", "found.json", "shadow-last.json", "shadow", "place.json"} {
+	for _, n := range []string{"cut.json", "cut-last.json", "pieces.json", "shadow.json", "found.json", "shadow-last.json", "shadow", "place.json", "writing.json"} {
 		out = append(out, s.talkPath(n))
 	}
 	return out

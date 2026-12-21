@@ -2,6 +2,9 @@ package station
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -338,5 +341,94 @@ func TestTheDaysKeptAreTheMostOfTheProfiles(t *testing.T) {
 	profiles, _ = claudestate.Profiles(s.UserHome)
 	if got := keepDays(profiles); got != 90 {
 		t.Errorf("with 90 in one: %d", got)
+	}
+}
+
+// With placing on, what the laptop says in a conversation the PC has is added
+// at the end of the PC's file, closed there, by the PC's cycle; nothing of it
+// is sent back. A note of a writing that a turn left is taken forward before
+// the cutter runs.
+func TestWhatTheLaptopSaidIsAddedAtTheEndOnThePC(t *testing.T) {
+	t.Parallel()
+	laptop, pc := talkPair(t)
+	first := []byte(`{"type":"user","uuid":"u1","parentUuid":null,"origin":{"kind":"human"},"message":{"content":"hello"},"timestamp":"2026-12-01T10:00:00Z"}` + "\n")
+	p := conversation(t, laptop, "C--src-demo", talkConv+".jsonl", first)
+	approveTalk(t, laptop.Talk())
+	if _, err := laptop.Talk().WorkspaceSync(ctx, WorkspaceOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	approveTalk(t, pc.Talk())
+	if err := pc.SetPlacing(true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pc.Talk().WorkspaceSync(ctx, WorkspaceOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	placed := filepath.Join(projects(pc), "C--src-demo", talkConv+".jsonl")
+	if _, sh := pc.LastTalk(); sh.Report.Placed != 1 {
+		t.Fatalf("not placed: %+v", sh.Report)
+	}
+	conversation(t, laptop, "C--src-demo", talkConv+".jsonl",
+		[]byte(`{"type":"assistant","uuid":"a1","parentUuid":"u1","message":{"model":"m","content":[]},"timestamp":"2026-12-01T10:01:00Z"}`+"\n"))
+	if r, err := laptop.Talk().WorkspaceSync(ctx, WorkspaceOptions{}); err != nil || r.Published != 1 {
+		t.Fatalf("the laptop published %d: %v", r.Published, err)
+	}
+	if _, err := pc.Talk().WorkspaceSync(ctx, WorkspaceOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	want, _ := os.ReadFile(p)
+	if got, err := os.ReadFile(placed); err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("the PC's file holds %q, %v", got, err)
+	}
+	if _, sh := pc.LastTalk(); sh.Report.Added != 1 || len(sh.Report.NotAdded) != 0 {
+		t.Fatalf("%+v", sh.Report)
+	}
+	if r, err := pc.Talk().WorkspaceSync(ctx, WorkspaceOptions{}); err != nil || r.Published != 0 {
+		t.Fatalf("the PC sent back what was added: %d, %v", r.Published, err)
+	}
+	// A note left by a turn whose cutter's state was kept: the next turn
+	// finds it known, before it cuts, and takes it away.
+	note := fmt.Sprintf(`{"files":[{"file":"C--src-demo/%s.jsonl","was":{"size":%d},"end":%q,"length":%d}]}`, talkConv, len(first), talkSumOf(t, pc), len(want)-len(first))
+	if err := os.WriteFile(pc.talkPath("writing.json"), []byte(note), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pc.Talk().WorkspaceSync(ctx, WorkspaceOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	c, _ := pc.LastTalk()
+	if len(c.Forward.Kept) != 1 || c.ForwardErr != "" {
+		t.Fatalf("%+v", c)
+	}
+	if _, err := os.Stat(pc.talkPath("writing.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the note stays: %v", err)
+	}
+}
+
+// talkSumOf is the digest the PC's cutter knows its one conversation by.
+func talkSumOf(t *testing.T, s Station) string {
+	t.Helper()
+	b, err := os.ReadFile(s.talkPath("cut.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st struct {
+		Files map[string]struct {
+			Sum string `json:"sum"`
+		} `json:"files"`
+	}
+	if err := json.Unmarshal(b, &st); err != nil {
+		t.Fatal(err)
+	}
+	return st.Files["C--src-demo/"+talkConv+".jsonl"].Sum
+}
+
+// Claude Code's profiles that cannot be read refuse the turn: what is open
+// here could not be told (research 73, condition 3).
+func TestProfilesThatDoNotReadRefuseTheTurn(t *testing.T) {
+	t.Parallel()
+	s := machineAt(t)
+	s.UserHome = filepath.Join(t.TempDir(), "none")
+	if r, err := s.shadowTalk(t.TempDir(), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", time.Time{}, time.Time{}); err == nil || r.Placed+r.Added != 0 {
+		t.Fatalf("a turn ran with no profiles read: %+v %v", r, err)
 	}
 }

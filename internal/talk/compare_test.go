@@ -223,7 +223,7 @@ func TestATemporaryFoldersFileHereIsLeftAlone(t *testing.T) {
 	a.cut(t)
 	write(t, b.path(rel), talkLine("user", "u1", "", "t1"))
 	b.cut(t)
-	if r := b.runPlace(t); r.Temporary != 1 || r.Alike+r.Behind+r.Apart+r.Ahead+r.Placed != 0 {
+	if r := b.runPlace(t); r.TemporaryOther != 1 || r.Alike+r.Behind+r.Apart+r.Ahead+r.Placed != 0 {
 		t.Fatalf("%+v", r)
 	}
 }
@@ -411,7 +411,7 @@ func TestAnotherMachinesTemporaryFolderIsNotPlaced(t *testing.T) {
 	write(t, a.path(rel), talkLine("user", "u1", "", "t1"))
 	a.cut(t)
 	r := b.runPlace(t)
-	if r.Placed != 0 || r.Temporary != 1 || r.Held != 0 {
+	if r.Placed != 0 || r.TemporaryOther != 1 || r.Held != 0 {
 		t.Fatalf("%+v", r)
 	}
 	if _, err := os.Stat(b.path(rel)); !os.IsNotExist(err) {
