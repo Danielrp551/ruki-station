@@ -886,9 +886,11 @@ holds the bytes added, up to the last whole line, compressed. The group
 carries them as the files of its own root, in this program's folder, never
 deleting one; a machine puts them back together. Two machines with the same
 pieces have the same bytes; two that went on with one conversation apart have
-two chains from one point, which are kept as two conversations and never
-mixed: Claude Code shows the chain of messages that ends at the last one, and
-what the other machine said would be out of sight.
+two chains from one point, which are never mixed: Claude Code shows the chain
+of messages that ends at the last one, and what the other machine said would
+be out of sight. Where only one of them said something since, the other's is
+a silent end, set aside (below); where both did, they are two conversations,
+and nothing is written yet.
 
 What goes: under Claude Code's projects folder, each `<session>.jsonl` and its
 folder (subagents, results of tools, workflows), but its `mcp-tasks`; never a
@@ -949,8 +951,37 @@ line not yet written hides nothing). A piece that fails is added on no
 machine, and said with the conversation's title: each machine keeps its own
 words in sight. A piece that cannot be read for the check fails too, and so
 does one where a line longer than a piece (16 MB), which no piece holds whole,
-may be the end of what came or the piece's first message. Where two machines
-went on apart, nothing is written yet.
+may be the end of what came or the piece's first message.
+
+A window left open on one machine while the other machine went on with the
+conversation, then left with nothing said (an exit, a `/clear`, a `/rename`, a prompt stopped
+by a hook), writes a few lines of its own after what it had read: a silent end.
+Which end is the conversation's is told the same on every machine from the
+pieces alone: of two ends, one where something was said since they parted
+sets aside one where nothing was; a silent end that names no end of what came
+is set aside back to the end of what came. Every writing above goes by that
+end, so the end set aside, which stays in the group, keeps nothing from
+following. On the machine that has it, once the conversation is closed there
+by every rule above, and when every line it set aside is of a kind known to
+say nothing and the bytes before it are the group's, the end is set aside:
+noted first, its lines copied into `talk\aside` (kept 30 days), the file
+renamed beside itself, the conversation's end made beside it from its own
+bytes and the group's and checked, then given the file's name only if that is
+free, and what was renamed taken away. Nothing of Claude Code's is cut or
+written over; a turn stopped in the middle goes forward at the next. A Claude
+Code that had read the file and writes by its name as it is renamed is caught:
+nothing is placed, both are kept, it is said, and they are put back together
+once it is closed, beside the name, which they are given only if it is free.
+What cannot go on while the file is renamed puts it back under its name, as it
+was. A leave of the group first puts back, or finishes, every such file, and is
+refused, before anything is done, while one is being put together: a turn must
+finish it first. A command typed
+after a slash that sends the person's words to the model (a skill) is
+something said. A name given in that window (`/rename`) is carried by the
+machine where the conversation went on, at its end, once it is closed there,
+and only if it was not renamed there since. Anything that cannot be told (a
+line of another kind, a piece that does not read) waits, and is said. A
+subagent's file with two ends is said, and nothing is written.
 
 The other files of a conversation's folder are written whole. One this
 machine has none of is placed at its newest version. One it has is put in

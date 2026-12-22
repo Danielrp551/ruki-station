@@ -30,11 +30,17 @@ ruki-station conversations place --on | --off
   claude --resume finds it; one it has gets what the other machine said
   added at its end, when it is closed here, was not open in the last two
   minutes, and nobody wrote it in the last minute. Never one it had and has
-  no more, nor one older than it keeps, nor where the two machines went on
-  apart; nor a piece whose first message does not name the end of what the
-  other machine had sent, or whose last prompt names a line on another
-  branch: such a piece is added on no machine, and said. Off until a person
-  turns it on, on each machine.
+  no more, nor one older than it keeps, nor where something was said on both
+  machines since they went on apart; nor a piece whose first message does
+  not name the end of what the other machine had sent, or whose last prompt
+  names a line on another branch: such a piece is added on no machine, and
+  said. A window left here with nothing said after the other machine went
+  on (an exit, a /clear, a /rename, a prompt stopped by a hook) leaves a
+  silent end: under the same conditions its lines are set aside into this
+  program's folder, kept 30 days, and the file is made the other machine's,
+  where the conversation goes on. A name given in that window is carried
+  by the other machine, once the conversation is closed there, unless it
+  was renamed there since. Off until a person turns it on, on each machine.
 `
 
 func conversationsRun(args []string, stdout, stderr io.Writer) int {
@@ -78,7 +84,7 @@ func conversationsPlace(args []string, stdout, stderr io.Writer) int {
 		return fail(stderr, err)
 	}
 	if on {
-		fmt.Fprintln(stdout, "From the next cycle on, what another machine said goes into Claude Code's folder: the conversations this machine has none of, and what was said in one it has, added at its end once it is closed here.")
+		fmt.Fprintln(stdout, "From the next cycle on, what another machine said goes into Claude Code's folder: the conversations this machine has none of, and what was said in one it has, added at its end once it is closed here; a window left here with nothing said after the other machine went on has its lines set aside, kept 30 days.")
 	} else {
 		fmt.Fprintln(stdout, "From the next cycle on, the conversations that come are put together in this program's folder alone.")
 	}
@@ -128,8 +134,8 @@ func sayTalk(w io.Writer, st station.Station, all bool) {
 	fmt.Fprintf(w, "Put together %s: %d files in the root, %d with pieces of another machine; %d pieces, %d of them this machine's.\n",
 		sh.At.Format(time.DateTime), r.Files, r.Foreign, r.Pieces, r.Mine)
 	if on, err := st.Placing(); err == nil && on {
-		fmt.Fprintf(w, "  Placed in Claude Code's folder: %d files, %s. Added at the end of a conversation there: %d files, %s. Side files put in place: %d, %s.\n",
-			r.Placed, sizeOf(r.PlacedBytes), r.Added, sizeOf(r.AddedBytes), r.SidePut, sizeOf(r.SidePutBytes))
+		fmt.Fprintf(w, "  Placed in Claude Code's folder: %d files, %s. Added at the end of a conversation there: %d files, %s. Side files put in place: %d, %s. Silent ends set aside: %d, %s.\n",
+			r.Placed, sizeOf(r.PlacedBytes), r.Added, sizeOf(r.AddedBytes), r.SidePut, sizeOf(r.SidePutBytes), r.SetAside, sizeOf(r.SetAsideBytes))
 	} else {
 		fmt.Fprintln(w, "  Placing is off: nothing goes into Claude Code's folder (conversations place --on).")
 	}
@@ -174,9 +180,20 @@ func sayTalk(w io.Writer, st station.Station, all bool) {
 		fmt.Fprintf(w, "  It failed: %s\n", sh.Err)
 	}
 	var forks []string
+	settled := 0
 	for _, f := range r.Forks {
+		if f.Settled {
+			// A silent end set aside stays in the group for good.
+			settled++
+			continue
+		}
 		forks = append(forks, fmt.Sprintf("%s: %d ends, %d said something; %s", f.File, f.Heads, f.Said, f.Would))
 	}
+	if settled > 0 {
+		fmt.Fprintf(w, "  Conversations here on their end's way, with an end set aside before: %d.\n", settled)
+	}
+	list(w, "Silent ends set aside, their lines kept 30 days", r.SetAsideFiles, all)
+	list(w, "Names given where an end was set aside, carried here", r.NamesCarried, all)
 	list(w, "May have been opened as it was written", r.MayHaveBeenOpened, all)
 	list(w, "A writing met another", r.MetAnother, all)
 	list(w, "Side files changed on two machines, each kept as it is here, said once", r.TwoMachines, all)

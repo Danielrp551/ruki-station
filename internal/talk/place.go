@@ -91,7 +91,7 @@ func conversationOf(file string) (project, id string, side, ok bool) {
 
 // placeable tells why file, which is not here, is not to be placed now, or ""
 // when it is. placedNow are the conversations placed this turn.
-func (s Shadow) placeable(file string, t Tree, heads []Chain, cut State, l look, here local, placedNow map[string]bool) string {
+func (s Shadow) placeable(file string, e ending, cut State, l look, here local, placedNow map[string]bool) string {
 	project, id, side, ok := conversationOf(file)
 	if !ok {
 		return "no conversation's file"
@@ -112,11 +112,12 @@ func (s Shadow) placeable(file string, t Tree, heads []Chain, cut State, l look,
 		// One id in two projects: claude --resume <id> finds neither.
 		return "its conversation is here in another project"
 	}
-	if len(heads) != 1 && t.Kind == Grow {
-		// A side file's newest version is placed (research 73, side files).
-		return "more than one end"
+	if e.c == nil {
+		// Two conversations, or an end that cannot be told (research 76). A
+		// side file's newest version is its end (research 73, side files).
+		return e.why
 	}
-	if s.KeepDays > 0 && s.now().Sub(s.lastTime(heads[keeper(t, heads)])) > time.Duration(s.KeepDays)*24*time.Hour {
+	if s.KeepDays > 0 && s.now().Sub(s.lastTime(e.c)) > time.Duration(s.KeepDays)*24*time.Hour {
 		return "older than this machine keeps"
 	}
 	// Open now, or in doubt (73, condition 3); not open lately, as a file not

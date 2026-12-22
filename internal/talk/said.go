@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"regexp"
 	"sort"
+	"strings"
 )
 
 // A line of a conversation, as far as this package reads it. Every other
 // field is left alone.
 type line struct {
 	Type              string          `json:"type"`
+	Subtype           string          `json:"subtype"`
+	Content           json.RawMessage `json:"content"`
 	UUID              string          `json:"uuid"`
 	Parent            *string         `json:"parentUuid"`
 	IsMeta            bool            `json:"isMeta"`
@@ -25,9 +28,40 @@ type line struct {
 	} `json:"message"`
 }
 
-// localCommand is how the lines of a local command begin: what a person
-// typed after a slash that Claude Code answered by itself, and what it said.
+// localCommand is how the lines of a command begin: what a person typed after
+// a slash, and what Claude Code said of it.
 var localCommand = regexp.MustCompile(`^\s*<(command-name|command-message|command-args|local-command-caveat|local-command-stdout|local-command-stderr)[ >]`)
+
+// commandOutput is how a local command's output begins: what Claude Code
+// answered by itself.
+var commandOutput = regexp.MustCompile(`^\s*<local-command-(stdout|stderr)[ >]`)
+
+// invocation tells a person's own line of a command typed after a slash: a
+// user line, not meta, that names the command. A local command's is followed
+// by its output, which Claude Code writes itself; a prompt command's (a skill,
+// a command of a person's own) is sent to the model with the person's words,
+// and is said.
+func (l line) invocation() bool {
+	if l.Type != "user" || l.IsMeta || l.IsCompactSummary {
+		return false
+	}
+	text, tool := l.text()
+	return !tool && localCommand.MatchString(text) && !commandOutput.MatchString(text) && strings.Contains(text, "<command-name>")
+}
+
+// output tells a local command's output, a user line's or a system line's, by
+// its text.
+func (l line) output() bool {
+	switch l.Type {
+	case "user":
+		text, tool := l.text()
+		return !tool && commandOutput.MatchString(text)
+	case "system":
+		var c string
+		return json.Unmarshal(l.Content, &c) == nil && commandOutput.MatchString(c)
+	}
+	return false
+}
 
 // message tells a line of the chain of messages: one that names its parent,
 // and that Claude Code shows.
@@ -135,10 +169,15 @@ type Reading struct {
 }
 
 // Read reads the lines of b, which ends at a line's end. A line that does not
-// read is no line of a message: Claude Code lives with such lines too.
+// read is no line of a message: Claude Code lives with such lines too. A
+// command's own line is said unless the next message line in b is a local
+// command's output: a prompt command's words go to the model (found by the
+// second review of 15b2a). One whose next line is not in b is said: what
+// cannot be told is never taken for silent.
 func Read(b []byte) Reading {
 	var r Reading
 	kinds := map[string]bool{}
+	var ls []line
 	for len(b) > 0 {
 		i := bytes.IndexByte(b, '\n')
 		var raw []byte
@@ -154,6 +193,9 @@ func Read(b []byte) Reading {
 		if json.Unmarshal(raw, &l) != nil {
 			continue
 		}
+		ls = append(ls, l)
+	}
+	for i, l := range ls {
 		if l.message() {
 			if !r.FirstParentSet {
 				r.FirstParentSet = true
@@ -166,7 +208,11 @@ func Read(b []byte) Reading {
 			}
 			r.UUIDs[l.UUID] = true
 		}
-		if k := l.said(); k != "" {
+		k := l.said()
+		if k == "" && l.invocation() && !answeredBy(ls[i+1:]) {
+			k = "user"
+		}
+		if k != "" {
 			if r.First == "" {
 				r.First = l.Timestamp
 			}
@@ -178,4 +224,28 @@ func Read(b []byte) Reading {
 	}
 	sort.Strings(r.Said)
 	return r
+}
+
+// answeredBy tells whether a local command's output comes in rest before a
+// person's line or an assistant's: past attachments, system lines, and user
+// lines of no person (meta, a task's, a peer's), which Claude Code may write
+// between a command and its output (found by the third review of 15b2a, in
+// real files of 2.1.301 to 2.1.305: /effort, an attachment, then its output).
+func answeredBy(rest []line) bool {
+	for _, l := range rest {
+		switch {
+		case !l.message():
+		case l.output():
+			return true
+		case l.ends():
+			return false
+		}
+	}
+	return false
+}
+
+// ends tells a line that ends the looking for a command's output: a person's
+// line, another command's, or an assistant's.
+func (l line) ends() bool {
+	return l.Type == "assistant" || l.said() != "" || l.invocation()
 }

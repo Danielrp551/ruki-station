@@ -37,6 +37,31 @@ All notable changes to this project are recorded here. The format follows
   later); one changed on two machines stays as it is on each, and is said.
   `conversations shadow` says what was added, what was not and why, what may
   have been opened as it was written, and where a writing met another.
+- With placing on, a window left open on one machine while the other went on
+  with the conversation, then left with nothing said (an exit, a `/clear`, a
+  `/rename`, a prompt stopped by a hook), no longer stops the conversation
+  from following. Its silent end is set aside on its machine: once the
+  conversation is closed there, its lines are copied into `talk\aside` and
+  kept 30 days, and the file is made the other machine's, renamed and placed,
+  never cut nor written over; a turn stopped in the middle goes forward at the
+  next. Which end is the conversation's is found alike on every machine, pair
+  by pair from where each two parted, and every writing goes by it. A name
+  given in that window is carried by the machine where the conversation went
+  on, unless it was renamed there since. A command typed after a slash that
+  sends the person's words to the model (a skill, a command of one's own)
+  counts as something said; one Claude Code answers by itself does not. A
+  file set aside is never written over: what cannot go on is put back under
+  its name, and what Claude Code wrote by its name meanwhile is joined to it
+  beside and given the name only if free. A leave of the group puts back, or
+  finishes, every file set aside before anything else, and is refused while
+  one is being put together. A tail of a line of an unknown kind,
+  bytes that are not the group's, a chain check or a fold that cannot be told:
+  it waits, and is said. `conversations shadow` says each silent end set aside,
+  with its title, and each name carried. Where something was said on both
+  machines, nothing is written yet, as before. An older release takes the
+  note of an end being set aside for one of its own and drops it, leaving the
+  file under its other name: go back to one only once `conversations shadow`
+  shows no writing waiting.
 - `config apply` brings a profile's plugins and marketplaces together too, as
   the rest of its settings, beside Claude Code's own records of what was
   installed: one installed in a profile is every Claude profile's, on every
@@ -443,6 +468,10 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- A line that Claude Code wrote into a conversation between two parts of an
+  addition was followed by the next part, which hid it: the size is now
+  checked before each part, and the addition stops there, as a writing that
+  met another.
 - `conversations` compares a file here with what came by what the cutter
   knows of it, and by the pieces' way from one content to the other, reading
   none of its bytes but where no way leads; what it found is kept while

@@ -244,13 +244,53 @@ func TestADamagedPieceIsNotSent(t *testing.T) {
 	}
 }
 
-// A leave moves aside what the cutter and the shadow remember, and the shadow,
-// so that a group made after starts from none (69, 5).
+// A leave puts back under its name a conversation that a note renamed aside,
+// before anything that cannot be undone; one it cannot put back refuses it,
+// said by where it is, before the leave is marked (found by the second and
+// third reviews of 15b2a).
+func TestALeavePutsBackAConversationSetAside(t *testing.T) {
+	t.Parallel()
+	_, pc := talkPair(t)
+	rel := "C--src-demo/" + talkConv + ".jsonl"
+	name := filepath.Join(projects(pc), filepath.FromSlash(rel))
+	conversation(t, pc, "C--src-demo", talkConv+".jsonl.ruki-aside", []byte(`{"type":"user","uuid":"u1"}`+"\n"))
+	note := fmt.Sprintf(`{"files":[{"kind":"aside","file":%q,"end":"x"}]}`, rel)
+	if err := os.WriteFile(pc.talkPath("writing.json"), []byte(note), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Its name taken: the leave is refused before anything is done, said with
+	// where it is; no leave is marked, so turns go on and may finish it.
+	conversation(t, pc, "C--src-demo", talkConv+".jsonl", []byte("{}\n"))
+	// Said by its real path, which may be written otherwise than the test's
+	// (a short name, a link): what is below the projects folder is the same.
+	if _, _, err := pc.Talk().Leave(ctx, nil, "", true); err == nil || !strings.Contains(err.Error(), filepath.FromSlash(rel)+".ruki-aside") || !strings.Contains(err.Error(), "a turn must finish") {
+		t.Fatalf("%v", err)
+	}
+	if !present(pc.talkPath("writing.json")) || present(pc.Talk().leavingPath()) {
+		t.Fatal("the leave went on")
+	}
+	if _, err := pc.Talk().recorded(); err != nil {
+		t.Fatalf("the group is no more: %v", err)
+	}
+	if err := os.Remove(name); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := pc.Talk().Leave(ctx, nil, "", true); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(name); err != nil || string(got) != `{"type":"user","uuid":"u1"}`+"\n" || present(name+".ruki-aside") {
+		t.Fatalf("not put back: %q %v", got, err)
+	}
+}
+
+// A leave moves aside what the cutter and the shadow remember, the shadow,
+// and the tails set aside, so that a group made after starts from none (69,
+// 5).
 func TestALeaveMovesAsideWhatTheConversationsRemember(t *testing.T) {
 	t.Parallel()
 	s := machineAt(t).Talk()
 	parts := s.leftParts()
-	for _, n := range []string{"cut.json", "pieces.json", "shadow.json", "shadow", "place.json"} {
+	for _, n := range []string{"cut.json", "pieces.json", "shadow.json", "shadow", "place.json", "writing.json", "aside"} {
 		if !slices.Contains(parts, s.talkPath(n)) {
 			t.Errorf("a leave leaves %s", n)
 		}

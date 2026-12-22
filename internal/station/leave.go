@@ -78,6 +78,13 @@ func (s Station) leave(ctx context.Context, removed []string, note string, offli
 	if err != nil {
 		return nil, "", err
 	}
+	if s.group == talkGroup {
+		// Before anything that cannot be undone: once a leave is marked, no
+		// turn runs, and a conversation a note set aside would stay aside.
+		if err := s.putBackTalk(); err != nil {
+			return nil, "", fmt.Errorf("station: %w; run %s, then %s again", err, s.command("sync"), s.command("leave"))
+		}
+	}
 	joined := reconcile.Joined(s.stateDir())
 	if _, err := s.recorded(); !joined && errors.Is(err, ErrNotSetUp) && !present(s.secretPath()) {
 		return nil, "", ErrNotSetUp
@@ -266,6 +273,13 @@ func (s Station) leftParts() []string {
 // moveAside moves what is left of the record of the remote, its secret and
 // the state into the folder the mark names, then takes the mark away.
 func (s Station) moveAside(mark leaving) (string, error) {
+	if s.group == talkGroup {
+		// Settled before the leave was marked; a leave stopped midway, or
+		// marked by an earlier release, settles here.
+		if err := s.putBackTalk(); err != nil {
+			return mark.Dir, fmt.Errorf("station: %w; nothing was moved aside", err)
+		}
+	}
 	if err := os.MkdirAll(mark.Dir, 0o700); err != nil {
 		return "", fmt.Errorf("station: %w", err)
 	}

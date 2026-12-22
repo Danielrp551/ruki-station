@@ -61,7 +61,7 @@ func (m *machine) cut(t *testing.T) CutReport {
 func (m *machine) shadow(open ...string) Shadow {
 	return Shadow{Root: m.root, IndexPath: filepath.Join(m.home, "index.json"), Dir: filepath.Join(m.home, "shadow"),
 		StatePath: filepath.Join(m.home, "shadow.json"), MemoPath: filepath.Join(m.home, "found.json"), Projects: m.projects, Machine: m.id, CutPath: filepath.Join(m.home, "cut.json"),
-		NotesPath: filepath.Join(m.home, "writing.json"),
+		NotesPath: filepath.Join(m.home, "writing.json"), AsideDir: filepath.Join(m.home, "aside"),
 		Open: func() (map[string]bool, error) {
 			o := map[string]bool{}
 			for _, id := range open {
@@ -126,8 +126,14 @@ func talkLine(kind, uuid, parent, at string) []byte {
 		o = map[string]any{"type": "assistant", "message": map[string]any{"model": "<synthetic>", "content": []any{}}}
 	case "meta":
 		o = map[string]any{"type": "user", "isMeta": true, "message": map[string]any{"content": "<system-reminder>x</system-reminder>"}}
-	case "command":
-		o = map[string]any{"type": "user", "message": map[string]any{"content": "<command-name>/rename</command-name>"}}
+	case "command", "prompt":
+		// A local command, followed by its output; a prompt command (a
+		// skill), whose words go to the model.
+		text := "<command-name>/rename</command-name>"
+		if kind == "prompt" {
+			text = "<command-message>review is running</command-message>\n<command-name>/review</command-name>\n<command-args>the words</command-args>"
+		}
+		o = map[string]any{"type": "user", "message": map[string]any{"content": text}}
 	case "tool":
 		o = map[string]any{"type": "user", "message": map[string]any{"content": []any{map[string]any{"type": "tool_result", "content": "x"}}}}
 	case "task":
@@ -150,7 +156,13 @@ func talkLine(kind, uuid, parent, at string) []byte {
 		o["timestamp"] = at
 	}
 	b, _ := json.Marshal(o)
-	return append(b, '\n')
+	b = append(b, '\n')
+	if kind == "command" {
+		out, _ := json.Marshal(map[string]any{"type": "user", "uuid": uuid + "o", "parentUuid": uuid, "timestamp": at,
+			"message": map[string]any{"content": "<local-command-stdout>Renamed</local-command-stdout>"}})
+		b = append(append(b, out...), '\n')
+	}
+	return b
 }
 
 func TestAPieceReadsBackAsItWasWritten(t *testing.T) {
@@ -195,7 +207,7 @@ func TestAHeaderThatLeadsOutIsRefused(t *testing.T) {
 }
 
 func TestWhatWasSaidIsToldFromWhatWasWrittenByItself(t *testing.T) {
-	cases := map[string]bool{"user": true, "assistant": true, "synthetic": false, "meta": false, "command": false, "tool": false, "task": false, "control": false}
+	cases := map[string]bool{"user": true, "assistant": true, "synthetic": false, "meta": false, "command": false, "prompt": true, "tool": false, "task": false, "control": false}
 	for kind, want := range cases {
 		r := Read(talkLine(kind, "u1", "", "2026-12-20T10:00:00Z"))
 		if got := len(r.Said) > 0; got != want {

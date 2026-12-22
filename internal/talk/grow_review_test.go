@@ -38,11 +38,12 @@ func gutOne(t *testing.T, path string) {
 }
 
 // putPiece puts into root a piece of file, of machine, after the content
-// before, holding content.
+// before, holding content, with what was said in it as the cutter reads it.
 func putPiece(t *testing.T, root, file, machine string, before, content []byte) {
 	t.Helper()
+	rd := Read(content)
 	h := Header{File: file, Kind: Grow, Offset: int64(len(before)), Size: int64(len(content)), Own: sumOf(content),
-		Sum: sumOf(slices.Concat(before, content)), Machine: machine, Time: 1}
+		Sum: sumOf(slices.Concat(before, content)), Machine: machine, Time: 1, Said: rd.Said, First: rd.First}
 	if len(before) > 0 {
 		h.After = sumOf(before)
 	}
@@ -53,7 +54,9 @@ func putPiece(t *testing.T, root, file, machine string, before, content []byte) 
 
 // Every write ends at a line's end: a piece that ends in the middle of a line
 // is written with the rest of its line, and a line another program writes
-// between two writes never lands inside one of them.
+// between two writes never lands inside one of them. Nor is it followed by
+// the next: the writing stops there, as one that met another (research 77,
+// 10), and the line written between stays the last.
 func TestALineIsNeverSplitByAnotherWriter(t *testing.T) {
 	for _, between := range []bool{false, true} {
 		t.Run(fmt.Sprint("another writes between: ", between), func(t *testing.T) {
@@ -85,8 +88,8 @@ func TestALineIsNeverSplitByAnotherWriter(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if writes != 2 {
-				t.Fatalf("%d writes", writes)
+			if want := map[bool]int{false: 2, true: 1}[between]; writes != want {
+				t.Fatalf("%d writes, not %d", writes, want)
 			}
 			got := read(t, b.path(rel))
 			for _, line := range bytes.Split(bytes.TrimSuffix(got, []byte("\n")), []byte("\n")) {
@@ -97,8 +100,11 @@ func TestALineIsNeverSplitByAnotherWriter(t *testing.T) {
 			if !between && (r.Added != 1 || !bytes.Equal(got, slices.Concat(base, l1, l2, l3))) {
 				t.Fatalf("%+v %q", r, got)
 			}
-			if between && (r.Added != 0 || len(r.MetAnother) != 1 || !bytes.Equal(got, slices.Concat(base, l1, other, l2, l3))) {
+			if between && (r.Added != 0 || len(r.MetAnother) != 1 || !bytes.Equal(got, slices.Concat(base, l1, other))) {
 				t.Fatalf("%+v %q", r, got)
+			}
+			if between && !inSight(got)["c1"] {
+				t.Fatal("the line written between is out of sight")
 			}
 		})
 	}
@@ -176,7 +182,7 @@ func TestAPieceTheCheckCannotReadFails(t *testing.T) {
 	age(t, a.path(rel))
 	a.cut(t)
 	r, err := a.placer().Run()
-	if err != nil || r.Added != 0 || r.NotAdded[whyChain] != 1 || !slices.ContainsFunc(r.Problems, func(p string) bool { return strings.Contains(p, "the chain check") }) {
+	if err != nil || r.Added != 0 || r.NotAdded[whyChainUntold] != 1 || !slices.ContainsFunc(r.Problems, func(p string) bool { return strings.Contains(p, "the chain check") }) {
 		t.Fatalf("%+v %v", r, err)
 	}
 	if !bytes.Equal(read(t, a.path(rel)), mine) {

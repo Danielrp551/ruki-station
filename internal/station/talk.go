@@ -182,7 +182,7 @@ func (s Station) talkShadow(root, machine, projects string, profiles []claudesta
 		return listed, listedErr
 	}
 	return talk.Shadow{Place: place, KeepDays: keepDays(profiles), Root: root, IndexPath: s.talkPath("pieces.json"), Dir: s.talkPath("shadow"),
-		StatePath: s.talkPath("shadow.json"), MemoPath: s.talkPath("found.json"), NotesPath: s.talkPath("writing.json"),
+		StatePath: s.talkPath("shadow.json"), MemoPath: s.talkPath("found.json"), NotesPath: s.talkPath("writing.json"), AsideDir: s.talkPath("aside"),
 		Projects: projects, Machine: machine, CutPath: s.talkPath("cut.json"), Free: diskspace.Free,
 		Floor: max(floorOf(s.Talk().syncDir()), floorOf(projects)), RecheckAfter: talkRecheck,
 		Open: func() (map[string]bool, error) {
@@ -335,12 +335,42 @@ func talkPolicy(root string, p *reconcile.WorkspacePolicy) {
 	}
 }
 
+// putBackTries and putBackWait are how long a leave waits for a turn that
+// holds the cutter's lock.
+var (
+	putBackTries = 50
+	putBackWait  = 200 * time.Millisecond
+)
+
+// putBackTalk puts back under its name every conversation's file that a note
+// of a writing renamed aside, under the cutter's lock (talk.PutBackAside).
+func (s Station) putBackTalk() error {
+	if !present(s.talkPath("writing.json")) {
+		return nil
+	}
+	// A turn holds the lock a while: waited for a moment.
+	l, err := lockfile.Acquire(s.talkPath("cut.lock"))
+	for try := 0; errors.Is(err, lockfile.ErrHeld) && try < putBackTries; try++ {
+		time.Sleep(putBackWait)
+		l, err = lockfile.Acquire(s.talkPath("cut.lock"))
+	}
+	if err != nil {
+		return fmt.Errorf("station: another command cuts the conversations now, try again in a moment: %w", err)
+	}
+	defer func() { _ = l.Release() }()
+	return talk.PutBackAside(s.talkPath("writing.json"), func() (string, error) {
+		_, projects, err := s.talkProfiles()
+		return projects, err
+	})
+}
+
 // talkParts are what a leave of the conversations group moves aside besides
-// the state and the root: what the cutter and the shadow remember, and the
-// shadow itself, so that a group made after starts from none.
+// the state and the root: what the cutter and the shadow remember, the shadow
+// itself, and the tails set aside, so that a group made after starts from
+// none.
 func (s Station) talkParts() []string {
 	var out []string
-	for _, n := range []string{"cut.json", "cut-last.json", "pieces.json", "shadow.json", "found.json", "shadow-last.json", "shadow", "place.json", "writing.json"} {
+	for _, n := range []string{"cut.json", "cut-last.json", "pieces.json", "shadow.json", "found.json", "shadow-last.json", "shadow", "place.json", "writing.json", "aside"} {
 		out = append(out, s.talkPath(n))
 	}
 	return out

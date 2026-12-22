@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -131,7 +132,16 @@ const titleBack = 64
 const (
 	chainPass = ""  // it names the end of what came, or a line after it
 	chainNone = "-" // no line of it names anything: nothing to check
+	// chainUntold begins the answer of a piece whose check cannot be told: a
+	// line longer than a piece. It fails, as one that names an older end, but
+	// it decides nothing (research 77, 5).
+	chainUntold = "?"
 )
+
+// chainKey begins the keys of the chain check's answers in found.json. Since
+// 15b2 an answer that cannot be told is kept apart from one that fails: the
+// answers kept before are not read.
+const chainKey = "k "
 
 // otherOf tells which machine but m cut content sum, "" when none did: a
 // piece of m whose bytes another machine cut too is that machine's words,
@@ -146,56 +156,99 @@ func otherOf(t Tree, sum, m string) string {
 	return ""
 }
 
-// checkChains checks every piece of every head that follows what another
-// machine sent: one that follows that machine's piece, and one of its own
-// machine's pieces after it. It returns the pieces that fail, by their path:
-// also one that could not be read, which is said. What was found is kept by
-// the digests it depends on, so that a piece is read once (research 73, the
-// quiet fixes).
-func (s Shadow) checkChains(t Tree, heads []Chain, r *ShadowReport) map[string]bool {
-	failed := map[string]bool{}
-	seen := map[string]bool{}
-	side := sideFile(t.File)
+// say says, in r, what fails of ck but the pieces of skip, in order.
+func (ck checks) say(r *ShadowReport, skip map[string]bool) {
+	var out []string
+	for path, why := range ck.said {
+		if !skip[path] {
+			out = append(out, why)
+		}
+	}
+	slices.Sort(out)
+	r.ChainFails = append(r.ChainFails, out...)
+}
+
+// cameBefore returns, for each piece of h, the index of the last piece before
+// it that another machine than its own cut, or -1: the end of what came, which
+// the chain check checks it against.
+func cameBefore(t Tree, h Chain) []int {
 	machines := map[string]bool{}
 	for _, ps := range t.bySum {
 		for _, q := range ps {
 			machines[q.Machine] = true
 		}
 	}
-	for _, h := range heads {
-		// last[m] is the last piece before the one looked at that another
-		// machine than m cut.
-		last := map[string]int{}
-		for i := range h {
-			if j, ok := last[h[i].Machine]; ok && i > 0 {
-				p := h[i]
-				key := h[j].Sum + " " + p.After + " " + p.Sum
-				if !seen[key] {
-					seen[key] = true
-					got, err := s.checkPiece(t, h, i, j, side)
-					switch {
-					case err != nil:
-						// What cannot be read cannot be told to pass.
-						failed[p.Path] = true
-						r.Problems = append(r.Problems, fmt.Sprintf("%s: the chain check: %v", p.Path, err))
-					case got == chainNone:
-					case got == chainPass:
-						r.ChainChecks++
-					default:
-						r.ChainChecks++
-						failed[p.Path] = true
-						r.ChainFails = append(r.ChainFails, got)
-					}
-				}
-			}
-			for m := range machines {
-				if otherOf(t, h[i].Sum, m) != "" {
-					last[m] = i
-				}
+	out := make([]int, len(h))
+	// last[m] is the last piece before the one looked at that another
+	// machine than m cut.
+	last := map[string]int{}
+	for i := range h {
+		out[i] = -1
+		if j, ok := last[h[i].Machine]; ok && i > 0 {
+			out[i] = j
+		}
+		for m := range machines {
+			if otherOf(t, h[i].Sum, m) != "" {
+				last[m] = i
 			}
 		}
 	}
-	return failed
+	return out
+}
+
+// checks is what the chain check found of a file's heads, by the pieces'
+// paths: those that fail, and of them those whose check cannot be told (a
+// piece that does not read, a line longer than a piece), which decide nothing;
+// and what is to be said of each that fails.
+type checks struct {
+	failed, untold map[string]bool
+	said           map[string]string
+}
+
+// checkChains checks every piece of every head that follows what another
+// machine sent: one that follows that machine's piece, and one of its own
+// machine's pieces after it. It returns the pieces that fail, by their path:
+// also one that could not be read, which is said, and is untold too. What was
+// found is kept by the digests it depends on, so that a piece is read once
+// (research 73, the quiet fixes). What fails is said by the caller (ck.say):
+// a silent tail that failed, and is set aside, hides nothing (end.go).
+func (s Shadow) checkChains(t Tree, heads []Chain, r *ShadowReport) checks {
+	ck := checks{failed: map[string]bool{}, untold: map[string]bool{}, said: map[string]string{}}
+	seen := map[string]bool{}
+	side := sideFile(t.File)
+	for _, h := range heads {
+		for i, j := range cameBefore(t, h) {
+			if j < 0 {
+				continue
+			}
+			p := h[i]
+			key := h[j].Sum + " " + p.After + " " + p.Sum
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			got, err := s.checkPiece(t, h, i, j, side)
+			switch {
+			case err != nil:
+				// What cannot be read cannot be told to pass.
+				ck.failed[p.Path] = true
+				ck.untold[p.Path] = true
+				r.Problems = append(r.Problems, fmt.Sprintf("%s: the chain check: %v", p.Path, err))
+			case got == chainNone:
+			case got == chainPass:
+				r.ChainChecks++
+			default:
+				r.ChainChecks++
+				ck.failed[p.Path] = true
+				if strings.HasPrefix(got, chainUntold) {
+					ck.untold[p.Path] = true
+					got = got[len(chainUntold):]
+				}
+				ck.said[p.Path] = got
+			}
+		}
+	}
+	return ck
 }
 
 // checkPiece checks h[i], which follows h[j], the last piece another machine
@@ -203,7 +256,7 @@ func (s Shadow) checkChains(t Tree, heads []Chain, r *ShadowReport) map[string]b
 // error is not.
 func (s Shadow) checkPiece(t Tree, h Chain, i, j int, side bool) (string, error) {
 	p := h[i]
-	key := "c " + h[j].Sum + " " + p.After + " " + p.Sum
+	key := chainKey + h[j].Sum + " " + p.After + " " + p.Sum
 	if s.memo != nil {
 		s.memo.seen[key] = true
 		if got, ok := s.memo.Chains[key]; ok {
@@ -266,7 +319,7 @@ func (s Shadow) weighPiece(t Tree, h Chain, i, j int, side bool) (string, error)
 		return "", err
 	}
 	if !pr.HasNode && pr.Split {
-		return s.failure(t, h, i, j, c, "its first line is longer than a piece: what it names cannot be told"), nil
+		return chainUntold + s.failure(t, h, i, j, c, "its first line is longer than a piece: what it names cannot be told"), nil
 	}
 	if !pr.HasNode && len(pr.Leaves) == 0 {
 		return chainNone, nil
@@ -294,10 +347,10 @@ func (s Shadow) weighPiece(t Tree, h Chain, i, j int, side bool) (string, error)
 		}
 		end, split = kr.Last, split || kr.Split
 	}
-	why := ""
+	why, untold := "", ""
 	if split {
 		// A line cut in two after the last line read may be the end.
-		why = "the end of what %s had sent is in a line longer than a piece: what it is cannot be told"
+		why, untold = "the end of what %s had sent is in a line longer than a piece: what it is cannot be told", chainUntold
 	}
 	if why == "" && pr.HasNode && pr.Named != end {
 		ok, err := since(pr.Named)
@@ -333,7 +386,7 @@ func (s Shadow) weighPiece(t Tree, h Chain, i, j int, side bool) (string, error)
 	if why == "" {
 		return chainPass, nil
 	}
-	return s.failure(t, h, i, j, c, fmt.Sprintf(why, otherOf(t, h[j].Sum, h[i].Machine)[:8])), nil
+	return untold + s.failure(t, h, i, j, c, fmt.Sprintf(why, otherOf(t, h[j].Sum, h[i].Machine)[:8])), nil
 }
 
 // otherBranch tells whether id is a line of the content up to h[j] that is

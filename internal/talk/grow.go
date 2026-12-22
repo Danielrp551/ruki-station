@@ -64,17 +64,35 @@ const (
 	batchBytes = 256 << 20
 )
 
-// note is what is written down of a file before something is added to it.
+// note is what is written down of a file before something is written into it.
 type note struct {
+	// Kind is the writing's: "" adds what came at its end (15b1), noteAside
+	// sets a silent end aside, noteNames adds the name lines given where the
+	// end was set aside (15b2a, aside.go).
+	Kind string `json:"kind,omitempty"`
 	File string `json:"file"`
 	// Was is what the cutter knew of it: its identity, size, time, digest,
 	// the state of the hash, and the digest of its last bytes.
 	Was cutState `json:"was"`
-	// End is the group's content it is to be; Length and Own the length and
-	// the digest of the bytes to add.
+	// End is the content it is to be; Length and Own the length and the
+	// digest of the bytes to add.
 	End    string `json:"end"`
-	Length int64  `json:"length"`
-	Own    string `json:"own"`
+	Length int64  `json:"length,omitempty"`
+	Own    string `json:"own,omitempty"`
+	// Of a silent end set aside: At and AtSum are where the file parts from
+	// the end, K, its size and digest; Size is the end's size; Tail the
+	// digest of the bytes from K to the file's end, set aside; Copy where
+	// they are copied, below the folder of what is set aside.
+	At    int64  `json:"at,omitempty"`
+	AtSum string `json:"atSum,omitempty"`
+	Size  int64  `json:"size,omitempty"`
+	Tail  string `json:"tail,omitempty"`
+	Copy  string `json:"copy,omitempty"`
+	// Lines are the name lines carried (names.go).
+	Lines string `json:"lines,omitempty"`
+	// Join is how far a putting together of a file set aside and what Claude
+	// Code wrote by its name has gone (aside.go, together).
+	Join *joining `json:"join,omitempty"`
 }
 
 // notes are the notes of the writings not finished.
@@ -303,12 +321,14 @@ type toAdd struct {
 
 // addable tells why file, here as the cutter cut it (known) and behind the
 // group's content, is not to be added to now, or "" when it is (73,
-// conditions 1 to 4, in their order; the disk's floor is the batch's).
-func (s Shadow) addable(file string, t Tree, heads []Chain, known cutState, failed map[string]bool, l look, noted map[string]bool) (string, addCheck, error) {
-	if len(heads) != 1 {
-		return whyEnds, addCheck{}, nil
+// conditions 1 to 4, in their order; the disk's floor is the batch's). The
+// group's one end is the conversation's end (research 76): a head set aside
+// stays in the tree for good, and keeps nothing from being added.
+func (s Shadow) addable(file string, t Tree, e ending, known cutState, l look, noted map[string]bool) (string, addCheck, error) {
+	if e.c == nil {
+		return e.why, addCheck{}, nil
 	}
-	c := heads[0]
+	c := e.c
 	check, err := s.checkAdd(c, known)
 	if err != nil {
 		return "", check, err
@@ -317,7 +337,7 @@ func (s Shadow) addable(file string, t Tree, heads []Chain, known cutState, fail
 		return whyMidLine, check, nil
 	}
 	for _, p := range c {
-		if p.Offset+p.Size > known.Size && failed[p.Path] {
+		if p.Offset+p.Size > known.Size && e.ck.failed[p.Path] {
 			return whyChain, check, nil
 		}
 	}
@@ -476,7 +496,7 @@ func (s Shadow) addBatch(batch []toAdd, cut State, waiting *notes, r *ShadowRepo
 			r.MetAnother = append(r.MetAnother, d.a.file+": somebody added after what came was added; what they added goes on as this machine's")
 		case addNotOurs:
 			r.nowIs(d.a.file, "written into")
-			r.MetAnother = append(r.MetAnother, d.a.file+": somebody added as what came was added; the next cut sends both, two ends for 15b2")
+			r.MetAnother = append(r.MetAnother, d.a.file+": somebody added as what came was added: it stopped there, and the next cut sends what is there, two ends")
 		}
 	}
 	s.recheck(done, r)
@@ -511,6 +531,28 @@ func (r *ShadowReport) nowIs(file, is string) {
 	}
 	r.BehindFiles = slices.Delete(r.BehindFiles, i, i+1)
 	r.Behind--
+	r.counted(is, file)
+}
+
+// wasSetAside counts file, said apart or ahead (was) when it was compared, as
+// alike now that its silent end was set aside.
+func (r *ShadowReport) wasSetAside(file, was string) {
+	switch was {
+	case "apart":
+		if i := slices.Index(r.ApartFiles, file); i >= 0 {
+			r.ApartFiles = slices.Delete(r.ApartFiles, i, i+1)
+			r.Apart--
+		}
+	case "ahead":
+		r.Ahead--
+	default:
+		return
+	}
+	r.counted("alike", file)
+}
+
+// counted counts file as is.
+func (r *ShadowReport) counted(is, file string) {
 	switch is {
 	case "alike":
 		r.Alike++
@@ -565,8 +607,26 @@ func (s Shadow) addOne(n note, c Chain, last time.Time) (string, cutState, error
 	// Every write ends at a line's end: a piece may end in the middle of a
 	// line (one longer than a piece), and a line another program writes
 	// between two of ours must never land inside one of ours. A long line goes
-	// whole, in one write.
+	// whole, in one write. Before each, the file must end where the last one
+	// ended: a line of Claude Code's written between two of ours would else be
+	// followed by our next, which hides it (research 77, 10). It stops there.
 	var pending []byte
+	at, met := n.Was.Size, false
+	part := func(b []byte) error {
+		info, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		if info.Size() != at {
+			met = true
+			return errStop
+		}
+		if err := f.Append(b); err != nil {
+			return err
+		}
+		at += int64(len(b))
+		return nil
+	}
 	err = s.rangeOf(c, n.Was.Size, func(b []byte) error {
 		h.Write(b)
 		pending = append(pending, b...)
@@ -574,7 +634,7 @@ func (s Shadow) addOne(n note, c Chain, last time.Time) (string, cutState, error
 		if i < 0 {
 			return nil
 		}
-		if err := f.Append(pending[:i+1]); err != nil {
+		if err := part(pending[:i+1]); err != nil {
 			return err
 		}
 		if s.testHook != nil {
@@ -583,9 +643,9 @@ func (s Shadow) addOne(n note, c Chain, last time.Time) (string, cutState, error
 		pending = append(pending[:0], pending[i+1:]...)
 		return nil
 	})
-	if err == nil && len(pending) > 0 {
+	if err == nil && !met && len(pending) > 0 {
 		// The end is at a line's end (condition 1): never so.
-		err = f.Append(pending)
+		err = part(pending)
 	}
 	if err == nil {
 		err = f.Sync()
@@ -593,6 +653,11 @@ func (s Shadow) addOne(n note, c Chain, last time.Time) (string, cutState, error
 	if err != nil {
 		// What was written, if any, is the next turn's to take forward.
 		return addBroken, cutState{}, err
+	}
+	if met {
+		// What was written of ours, if any, is the start of what came: the
+		// cutter's state stays, and the next cut sends what is there.
+		return addNotOurs, cutState{}, nil
 	}
 	if s.testHook != nil {
 		s.testHook("written", path)
@@ -712,8 +777,16 @@ func (s Shadow) Forward() (ForwardReport, error) {
 	}
 	var waiting []note
 	changed := false
-	for _, n := range ns.Files {
-		what, st, why, err := s.forward(n, cut, ix)
+	for i := range ns.Files {
+		n := ns.Files[i]
+		// A note that changes as its writing goes on is kept at once, with
+		// every other note as it was found: none is lost on a stop.
+		keep := func(u note) error {
+			all := slices.Clone(ns.Files)
+			all[i] = u
+			return notes{Files: all}.save(s.NotesPath)
+		}
+		what, st, why, err := s.forward(&n, cut, ix, keep)
 		if err != nil {
 			r.Problems = append(r.Problems, fmt.Sprintf("%s: %v", n.File, err))
 		}
@@ -727,6 +800,9 @@ func (s Shadow) Forward() (ForwardReport, error) {
 		case "finished":
 			cut.Files[n.File] = st
 			changed = true
+			r.Finished = append(r.Finished, say)
+		case "written":
+			// The names carried: the cutter cuts them as this machine's.
 			r.Finished = append(r.Finished, say)
 		case "cut back":
 			r.CutBack = append(r.CutBack, say)
@@ -752,8 +828,22 @@ func (s Shadow) Forward() (ForwardReport, error) {
 }
 
 // forward takes one note forward: "kept", "finished" with the state to
-// remember, "cut back", "wait", or "drop"; and why.
-func (s Shadow) forward(n note, cut State, ix Index) (string, cutState, string, error) {
+// remember, "cut back", "wait", or "drop"; and why. A note of a file set
+// aside may change as it goes: keep keeps it so at once, and n is what it is
+// then.
+func (s Shadow) forward(np *note, cut State, ix Index, keep func(note) error) (string, cutState, string, error) {
+	n := *np
+	switch n.Kind {
+	case noteAside:
+		return s.forwardAside(np, cut, ix, keep)
+	case noteNames:
+		return s.forwardNames(n, cut)
+	case "":
+	default:
+		// A writing of a later program's: nothing is done with it, and it is
+		// kept for that program.
+		return "wait", cutState{}, "a writing of a kind not known here: " + n.Kind, nil
+	}
 	meant := n.Was.Size + n.Length
 	known, ok := cut.Files[n.File]
 	if ok && known.Sum == n.End && known.Size == meant {
@@ -939,21 +1029,24 @@ func (s Shadow) ownOrZeros(f *os.File, c Chain, n note, size int64) (bool, error
 
 // again tells why the conditions for writing into the file of n do not hold
 // now, or "" when they do (73: conditions 1 to 4, checked again before this
-// program's own bytes are cut back): one end, on the way from the old end, at
-// a line's end, every piece on the way passing the chain check; closed here;
-// nobody writing it in the last minute. The disk's floor is not a reason
-// to keep what is cut back.
+// program's own bytes are cut back): the conversation's end (end.go) on the
+// way from the old end, every piece on the way passing the chain check;
+// closed here; nobody writing it in the last minute. The disk's floor is not
+// a reason to keep what is cut back.
 func (s Shadow) again(n note, t Tree, mtime time.Time) string {
 	heads, _ := t.Heads()
 	var r ShadowReport
-	heads = s.fold(heads, &r)
-	if len(heads) != 1 || (heads[0].End().Sum != n.End && !t.Leads(n.End, heads[0].End().Sum)) {
+	heads, told := s.fold(heads, &r)
+	e := s.theEnd(t, heads, told, &r)
+	if e.c == nil {
+		return e.why
+	}
+	if e.c.End().Sum != n.End && !t.Leads(n.End, e.c.End().Sum) {
 		return whyEnds
 	}
 	c := t.Chain(n.End)
-	failed := s.checkChains(t, []Chain{c}, &r)
 	for _, p := range c {
-		if p.Offset+p.Size > n.Was.Size && failed[p.Path] {
+		if p.Offset+p.Size > n.Was.Size && e.ck.failed[p.Path] {
 			return whyChain
 		}
 	}

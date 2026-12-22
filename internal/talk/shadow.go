@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -58,6 +59,9 @@ type Shadow struct {
 	// the caller holds the cutter's lock.
 	Place    bool
 	KeepDays int
+	// AsideDir is where the tails of the silent ends set aside are copied,
+	// and kept 30 days (aside.go); empty, none is set aside.
+	AsideDir string
 	// NotesPath is where a writing into Claude Code's files is noted first
 	// (grow.go); WriteUntil is when no writing starts any more, zero never;
 	// RecheckAfter is how long after a batch the registrations are read
@@ -89,6 +93,10 @@ type Fork struct {
 	Would string `json:"would"`
 	// Keeper is the machine whose content keeps the name.
 	Keeper string `json:"keeper,omitempty"`
+	// Settled tells that the file here is on the end's way, alike or behind:
+	// the contents set aside stay in the group for good, and nothing more is
+	// to be done of them here (research 76).
+	Settled bool `json:"settled,omitempty"`
 }
 
 // ShadowReport says what a turn of the shadow found.
@@ -166,6 +174,14 @@ type ShadowReport struct {
 	MayHaveBeenOpened []string `json:"mayHaveBeenOpened,omitempty"`
 	// MetAnother are the files where somebody wrote as this program added.
 	MetAnother []string `json:"metAnother,omitempty"`
+	// SetAside and SetAsideBytes are the silent ends of this machine's own
+	// conversations set aside this turn, each listed in SetAsideFiles with
+	// its title and where its tail is kept (15b2a); NamesCarried the names
+	// given in an end set aside, carried here (D15b2-2).
+	SetAside      int      `json:"setAside,omitempty"`
+	SetAsideBytes int64    `json:"setAsideBytes,omitempty"`
+	SetAsideFiles []string `json:"setAsideFiles,omitempty"`
+	NamesCarried  []string `json:"namesCarried,omitempty"`
 	// SidePut and SidePutBytes are the side files put in place by a newer
 	// version; TwoMachines those changed on two machines, each kept as it is
 	// here (D15b-2).
@@ -222,6 +238,11 @@ type memo struct {
 	Chains map[string]string   `json:"chains,omitempty"`
 	Folds  map[string]bool     `json:"folds,omitempty"`
 	Adds   map[string]addCheck `json:"adds,omitempty"`
+	// Tails are what this machine's own tails were found to be, "" when
+	// every line is of a kind known to be silent, else why not; Named
+	// whether a piece has a line that gives a name (15b2a).
+	Tails map[string]string `json:"tails,omitempty"`
+	Named map[string]bool   `json:"named,omitempty"`
 	// Sides are the versions of side files said changed on two machines,
 	// by the digests of this machine's version and the other, with when
 	// they were said, in seconds: said once, and kept for as long as the
@@ -269,6 +290,12 @@ func loadMemo(path string) *memo {
 	if m.Adds == nil {
 		m.Adds = map[string]addCheck{}
 	}
+	if m.Tails == nil {
+		m.Tails = map[string]string{}
+	}
+	if m.Named == nil {
+		m.Named = map[string]bool{}
+	}
 	if m.Open == nil {
 		m.Open = map[string]int64{}
 	}
@@ -312,6 +339,18 @@ func (m *memo) keep(path string, whole bool, now time.Time) error {
 		for k := range m.Adds {
 			if !m.seen[k] {
 				delete(m.Adds, k)
+				m.changed = true
+			}
+		}
+		for k := range m.Tails {
+			if !m.seen[k] {
+				delete(m.Tails, k)
+				m.changed = true
+			}
+		}
+		for k := range m.Named {
+			if !m.seen[k] {
+				delete(m.Named, k)
 				m.changed = true
 			}
 		}
@@ -435,6 +474,13 @@ func (s Shadow) Run() (ShadowReport, error) {
 	if s.Place && len(tn.adds) > 0 && cut.Files != nil {
 		s.addAll(tn.adds, cut, &waiting, &r)
 	}
+	if s.Place && cut.Files != nil {
+		// Silent ends set aside, then the names given in them carried
+		// (15b2a): one note each, after the additions.
+		s.setAsideAll(tn.asides, cut, &waiting, &r)
+		s.carryAll(tn.names, &waiting, &r)
+		s.pruneAside(&r)
+	}
 	if err := s.memo.keep(s.MemoPath, r.Left == 0, s.now()); err != nil && len(r.Problems) < 100 {
 		r.Problems = append(r.Problems, "what was found: "+err.Error())
 	}
@@ -458,8 +504,12 @@ type turn struct {
 	here      local
 	placedNow map[string]bool
 	noted     map[string]bool
-	// adds are the files to add to, once every file was looked at.
-	adds []toAdd
+	// adds are the files to add to, once every file was looked at; asides
+	// those whose silent end is to be set aside; names those that carry the
+	// names given in an end set aside.
+	adds   []toAdd
+	asides []toAside
+	names  []toName
 }
 
 // file looks at one file's pieces, puts it together where another machine
@@ -512,16 +562,22 @@ func (s Shadow) file(f string, pieces []Piece, tn *turn) (bool, bool) {
 		return false, false
 	}
 	r.Foreign++
+	told := true
 	if t.Kind == Grow {
-		heads = s.fold(heads, r)
+		heads, told = s.fold(heads, r)
 	}
 	if len(heads) == 0 {
 		return false, false
 	}
+	// The conversation's end (research 76): every gate uses it where 15b1
+	// wanted one end.
+	e := s.theEnd(t, heads, told, r)
+	e.ck.say(r, e.quiet)
+	main := e.main(t, heads)
 	here := s.here(f)
 	why := ""
 	if s.Place && !here {
-		why = s.placeable(f, t, heads, cut, tn.look, tn.here, tn.placedNow)
+		why = s.placeable(f, e, cut, tn.look, tn.here, tn.placedNow)
 		switch why {
 		case "gone here", "older than this machine keeps", "no conversation's file":
 			// Never brought back, nor kept in the shadow.
@@ -529,40 +585,44 @@ func (s Shadow) file(f string, pieces []Piece, tn *turn) (bool, bool) {
 			return false, false
 		}
 	}
-	main := keeper(t, heads)
-	if len(heads) > 1 && t.Kind == Grow {
-		// A side file's versions are no two ends: the newest is placed, and
-		// one changed on two machines is said apart (73, side files).
-		r.Forks = append(r.Forks, fork(t, heads, main))
-	}
-	var failed map[string]bool
-	if t.Kind == Grow {
-		failed = s.checkChains(t, heads, r)
-		if why == "" {
-			for _, p := range heads[main] {
-				if failed[p.Path] {
-					// Added on no machine (73): nor placed.
-					why = whyChain
-				}
+	if t.Kind == Grow && why == "" {
+		for _, p := range main {
+			if e.ck.failed[p.Path] {
+				// Added on no machine (73): nor placed.
+				why = whyChain
 			}
 		}
 	}
-	is, known, compared := s.compare(f, t, heads[main], cut, tn.look.now, r)
+	is, known, compared := s.compare(f, t, main, cut, tn.look.now, r)
+	if t.Kind == Grow && (len(heads) > 1 || main.End().Sum != heads[0].End().Sum) {
+		// A side file's versions are no two ends: the newest is placed, and
+		// one changed on two machines is said apart (73, side files).
+		fk := forkOf(t, heads, e)
+		fk.Settled = e.c != nil && compared && (is == "alike" || is == "behind")
+		r.Forks = append(r.Forks, fk)
+	}
 	if s.Place && here {
 		if !compared {
 			return false, false
 		}
 		switch {
 		case t.Kind == Grow && is == "behind":
-			wait, check, err := s.addable(f, t, heads, known, failed, tn.look, tn.noted)
+			wait, check, err := s.addable(f, t, e, known, tn.look, tn.noted)
 			switch {
 			case err != nil:
 				r.Problems = append(r.Problems, fmt.Sprintf("%s: %v", f, err))
 			case wait != "":
 				r.NotAdded[wait]++
 			default:
-				tn.adds = append(tn.adds, toAdd{file: f, c: heads[0], known: known, check: check, last: s.lastTime(heads[0])})
+				tn.adds = append(tn.adds, toAdd{file: f, c: e.c, known: known, check: check, last: s.lastTime(e.c)})
 			}
+		case t.Kind == Grow && (is == "apart" || is == "ahead"):
+			// This machine's own file may be a head set aside (15b2a).
+			s.toSetAside(f, t, e, known, is, tn)
+		case t.Kind == Grow && is == "alike":
+			// A name given where the end was set aside is carried here
+			// (D15b2-2).
+			s.toCarryNames(f, t, e, known, tn)
 		case t.Kind == Whole:
 			if got, ok := s.side(f, t, heads, known, tn.look, r); ok {
 				// Kept at once: side files put in place are few.
@@ -576,11 +636,16 @@ func (s Shadow) file(f string, pieces []Piece, tn *turn) (bool, bool) {
 		return false, false
 	}
 	changed := false
-	common := commonLen(heads)
-	for i, h := range heads {
+	// The end keeps the name in the shadow; every other content goes beside
+	// it, named by its own first piece.
+	shadowed := heads
+	if !slices.ContainsFunc(heads, func(h Chain) bool { return h.End().Sum == main.End().Sum }) {
+		shadowed = append([]Chain{main}, heads...)
+	}
+	for _, h := range shadowed {
 		name := f
-		if i != main {
-			name = f + ".fork-" + start(h, common).Sum[:8]
+		if h.End().Sum != main.End().Sum {
+			name = f + ".fork-" + ownStart(h, shadowed).Sum[:8]
 		}
 		n, got, err := s.put(name, h, st.Files[name])
 		switch {
@@ -613,7 +678,7 @@ func (s Shadow) file(f string, pieces []Piece, tn *turn) (bool, bool) {
 		why := s.openNow().why(id)
 		return why == whyOpen || why == whyDoubt
 	}
-	got, err := s.place(f, heads[main], f, st.Files[f], s.lastTime(heads[main]), stillOpen)
+	got, err := s.place(f, main, f, st.Files[f], s.lastTime(main), stillOpen)
 	switch {
 	case errors.Is(err, errPlaced):
 		r.NotPlaced["there already"]++
@@ -646,11 +711,14 @@ func (s Shadow) here(file string) bool {
 }
 
 // fold takes out the contents that another holds whole at its start: cut at
-// other points on two machines, one is only behind the other.
-func (s Shadow) fold(heads []Chain, r *ShadowReport) []Chain {
+// other points on two machines, one is only behind the other. It tells
+// whether every head was weighed: one whose pieces did not read is kept, and
+// is said, and then the conversation's end cannot be told (research 77, 5).
+func (s Shadow) fold(heads []Chain, r *ShadowReport) ([]Chain, bool) {
 	if len(heads) < 2 {
-		return heads
+		return heads, true
 	}
+	told := true
 	var out []Chain
 	for i, h := range heads {
 		held := false
@@ -673,6 +741,7 @@ func (s Shadow) fold(heads []Chain, r *ShadowReport) []Chain {
 			sum, err := s.prefixSum(o, h.Size())
 			if err != nil {
 				r.Problems = append(r.Problems, fmt.Sprintf("%s: %v", h.End().File, err))
+				told = false
 				continue
 			}
 			if s.memo != nil {
@@ -690,7 +759,7 @@ func (s Shadow) fold(heads []Chain, r *ShadowReport) []Chain {
 			out = append(out, h)
 		}
 	}
-	return out
+	return out, told
 }
 
 // start is the first piece of h after the first common ones: what it went
@@ -702,11 +771,12 @@ func start(h Chain, common int) Piece {
 	return h.End()
 }
 
-// keeper returns which head keeps the file's name: of those that said
-// something since they parted, the one whose first word said is the oldest
-// (D15-3); when none did, or two say the same time, the one whose first piece
-// after the parting has the lower digest, which stays as they grow. A whole
-// file's is the one of the latest time.
+// keeper returns which head keeps the file's name where there is no end (two
+// conversations, end.go): of those that said something since they parted, the
+// one whose first word said is the oldest (D15-3); when none did, or two say
+// the same time, the one whose first piece after the parting has the lower
+// digest, which stays as they grow. A whole file's is the one of the latest
+// time.
 func keeper(t Tree, heads []Chain) int {
 	if len(heads) == 1 {
 		return 0
@@ -757,33 +827,6 @@ func commonLen(heads []Chain) int {
 		}
 		n++
 	}
-}
-
-// fork says what writing a file of several heads would do.
-func fork(t Tree, heads []Chain, main int) Fork {
-	f := Fork{File: t.File, Heads: len(heads), Keeper: heads[main].End().Machine}
-	if t.Kind == Whole {
-		f.Would = "the latest kept"
-		return f
-	}
-	common := commonLen(heads)
-	for _, h := range heads {
-		for _, p := range h[common:] {
-			if len(p.Said) > 0 {
-				f.Said++
-				break
-			}
-		}
-	}
-	switch {
-	case f.Said > 1:
-		f.Would = "two conversations"
-	case f.Said == 1:
-		f.Would = "silent end set aside"
-	default:
-		f.Would = "the first kept, the others set aside"
-	}
-	return f
 }
 
 // compare says what the file here is against the group's content c, by

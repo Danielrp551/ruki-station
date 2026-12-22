@@ -169,7 +169,9 @@ func TestEachConditionAloneRefusesTheWrite(t *testing.T) {
 			return b.placer()
 		}, whyChain},
 		{"a piece that fails the chain check, a last prompt on another branch", func(t *testing.T, a, b *machine, rel string) Shadow {
-			missed(t, a, b, rel, talkLine("leaf", "", "a2", ""), rewound()...)
+			// Something said with it: alone, a silent tail that fails is set
+			// aside on its machine (15b2a).
+			missed(t, a, b, rel, slices.Concat(talkLine("leaf", "", "a2", ""), stamped("user", "n9", "uc", at(9))), rewound()...)
 			return b.placer()
 		}, whyChain},
 		{"the disk at its floor", func(t *testing.T, a, b *machine, rel string) Shadow {
