@@ -83,17 +83,18 @@ var errBefore = errors.New("talk: its bytes before where it parts are not the gr
 
 // silentControl are the lines of no message that are known to say nothing:
 // what leaving writes (T27, T38), the last prompt, the lines that give a name
-// (research 76, lines that only name), and the control lines of real
-// conversations that hold no words: ids, tool names, paths touched, flags. A
-// line that may hold words (`queue-operation`, `api-request`,
-// `api-request-blob`, `call-started`) is not among them.
+// (research 76, lines that only name), the control lines of real
+// conversations that hold no words: ids, tool names, paths touched, flags;
+// and the files kept for /rewind, which a /compact stopped by a hook writes
+// (research 79, T54). A line that may hold words (`queue-operation`,
+// `api-request`, `api-request-blob`, `call-started`) is not among them.
 var silentControl = map[string]bool{
 	"cost-state": true, "mode": true, "permission-mode": true, "api-request-route": true,
 	"last-prompt": true, "custom-title": true, "agent-name": true, "ai-title": true,
 	"atis-latch": true, "bridge-session": true, "session-owner": true, "data-flow-records": true,
 	"data-flow-incomplete": true, "api-request-shape": true, "tools-used": true,
 	"history-suppression": true, "relocated": true, "pr-link": true, "derived-from": true,
-	"continued-in": true,
+	"continued-in": true, "file-history-snapshot": true,
 }
 
 // silentAttachments are the kinds of attachment known to say nothing, as
@@ -255,15 +256,16 @@ func (s Shadow) toSetAside(file string, t Tree, e ending, known cutState, was st
 		why = whyNoted
 	}
 	if why == "" {
-		why = tn.look.why(sessionOf(file))
-	}
-	if why == "" && s.now().Sub(time.Unix(0, known.Mtime)) <= untouched {
-		why = whyTouched
+		why = s.heldBy(file, known, tn.look)
+		// Held back by its window alone: a prompt there is stopped until it
+		// is closed (research 79, B1).
+		s.namePartedSilent(file, e.c, known, kc[k-1], why)
 	}
 	if why != "" {
 		tn.r.NotAdded[why]++
 		return
 	}
+	s.leftUsed(file)
 	tn.asides = append(tn.asides, toAside{file: file, known: known, was: was, end: e.c, k: kc[k-1]})
 }
 
@@ -283,18 +285,26 @@ func (s Shadow) setAsideAll(asides []toAside, cut State, waiting *notes, r *Shad
 		if why != "" {
 			r.notAside(a.file, why, s.Projects)
 		}
+		if why == whyChanged {
+			// Written since it was cut: as a file not compared this turn.
+			s.unjudged(a.file)
+		}
 		if err != nil || why != "" {
 			continue
 		}
 		all := notes{Files: append(slices.Clone(waiting.Files), n)}
 		if err := all.save(s.NotesPath); err != nil {
 			r.Problems = append(r.Problems, "the notes of a writing: "+err.Error())
+			// What was set aside before is looked at again all the same
+			// (the review of 15c, H3).
+			s.recheck(done, r)
 			return
 		}
 		s.hook("aside-noted", a.file)
 		what, st, why, err := s.goAside(&n, a.end, true, func(u note) error {
 			return notes{Files: append(slices.Clone(waiting.Files), u)}.save(s.NotesPath)
 		})
+		ended := time.Now()
 		if err != nil {
 			r.Problems = append(r.Problems, fmt.Sprintf("%s: not set aside: %v", a.file, err))
 		}
@@ -310,6 +320,9 @@ func (s Shadow) setAsideAll(asides []toAside, cut State, waiting *notes, r *Shad
 				if err := waiting.save(s.NotesPath); err != nil {
 					r.Problems = append(r.Problems, "the notes of a writing: "+err.Error())
 				}
+				// Written all the same, as what was set aside before it: their
+				// windows are looked at (the review of 15c, H3).
+				s.recheck(append(done, added{a: toAdd{file: a.file, c: a.end}, n: n, ended: ended}), r)
 				return
 			}
 			r.SetAside++
@@ -325,11 +338,19 @@ func (s Shadow) setAsideAll(asides []toAside, cut State, waiting *notes, r *Shad
 			}
 			r.SetAsideFiles = append(r.SetAsideFiles, say)
 			r.wasSetAside(a.file, a.was)
-			done = append(done, added{a: toAdd{file: a.file}, n: n})
+			done = append(done, added{a: toAdd{file: a.file, c: a.end}, n: n, ended: ended})
 		case "wait":
 			waiting.Files = append(waiting.Files, n)
 			if why != "" {
 				r.notAside(a.file, why, s.Projects)
+			}
+			if n.placed {
+				// The end has the name, and what is left waits: a window
+				// may have read the file before (the review of 15c, H3). The
+				// cutter does not know the new file yet.
+				if info, id, err := identity(filepath.Join(s.Projects, filepath.FromSlash(a.file))); err == nil {
+					done = append(done, added{a: toAdd{file: a.file, c: a.end}, n: n, ended: ended, id: id, size: info.Size()})
+				}
 			}
 			if why == whyCameBack {
 				r.Problems = append(r.Problems, a.file+": "+whyCameBack+": nothing placed, both kept; put together at the next turn it is closed")
@@ -337,6 +358,11 @@ func (s Shadow) setAsideAll(asides []toAside, cut State, waiting *notes, r *Shad
 		default:
 			if why != "" {
 				r.notAside(a.file, why, s.Projects)
+			}
+			if w, _ := strings.CutSuffix(why, putBack); w == whyOpen {
+				// Opened as it was set aside, and put back: that window is
+				// stopped as any other on a silent end (research 79, S1).
+				s.namePartedSilent(a.file, a.end, a.known, a.k, whyOpen)
 			}
 		}
 		if err := waiting.save(s.NotesPath); err != nil {
@@ -457,6 +483,7 @@ func (s Shadow) weighAside(a toAside) (note, string, string, error) {
 				return note{}, "", whyNoFree, fmt.Errorf("talk: the free space where %s is: %w", where.dir, err)
 			}
 			if free < s.Floor+where.need {
+				s.short(free, s.Floor+where.need)
 				return note{}, "", whyNoRoom, nil
 			}
 		}
@@ -581,7 +608,7 @@ func (s Shadow) goAside(np *note, c Chain, fresh bool, keep func(note) error) (s
 			return "drop", cutState{}, "its tail could not be copied", err
 		}
 		s.hook("aside-copied", n.File)
-		if why, err := s.renameAside(n, name, aside, id); why != "" || err != nil {
+		if why, err := s.renameAside(n, name, aside); why != "" || err != nil {
 			return "drop", cutState{}, why, err
 		}
 		s.hook("aside-renamed", n.File)
@@ -623,7 +650,7 @@ func (s Shadow) goAside(np *note, c Chain, fresh bool, keep func(note) error) (s
 	if c == nil {
 		return back("the group's pieces of its end are not all here", nil)
 	}
-	if why := s.openNow().why(id); why != "" {
+	if why := s.openNowFor(n.File); why != "" {
 		return back(why, nil)
 	}
 	hash, err := s.makeNew(n, c, aside, made)
@@ -663,6 +690,7 @@ func (s Shadow) goAside(np *note, c Chain, fresh bool, keep func(note) error) (s
 		return back("it could not be given its name", err)
 	}
 	s.hook("aside-placed", n.File)
+	np.placed = true
 	return s.finishAside(n, name, aside, made, hash)
 }
 
@@ -756,8 +784,8 @@ func fileSum(path string) (string, error) {
 
 // renameAside renames the file at name to aside (step 3), right after it is
 // found closed and as noted, only if nothing is set aside under that name.
-func (s Shadow) renameAside(n note, name, aside, id string) (string, error) {
-	if why := s.openNow().why(id); why != "" {
+func (s Shadow) renameAside(n note, name, aside string) (string, error) {
+	if why := s.openNowFor(n.File); why != "" {
 		return why, nil
 	}
 	f, fid, err := openShared(name)

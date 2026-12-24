@@ -70,11 +70,25 @@ type Shadow struct {
 	NotesPath    string
 	WriteUntil   time.Time
 	RecheckAfter time.Duration
+	// BehindPath is where what the turn found for the hooks is written
+	// (behind.go, research 79), right after placing; empty, nothing is.
+	// LeftDir holds the notes a window left at /exit (left.go).
+	BehindPath, LeftDir string
+	// Forwarded are the writings this turn's Forward took forward from a turn
+	// stopped before it looked at their windows again (grow.go).
+	Forwarded []Ended
+	// Windows are the processes registered for the conversation id at Open's
+	// last reading, nil when none is known; Alive tells whether a process
+	// still runs, begun at start (nil: not known, a note left at /exit is
+	// never honored).
+	Windows func(id string) []Window
+	Alive   func(pid int, start string) bool
 	// Now is the clock.
 	Now func() time.Time
 
-	// memo is this turn's (Run).
-	memo *memo
+	// memo and behind are this turn's (Run).
+	memo   *memo
+	behind *behindTurn
 	// testHook, when set, is called at each step of a writing: a test's way
 	// to write as Claude Code would, between two of them.
 	testHook func(step, path string)
@@ -199,6 +213,17 @@ type ShadowReport struct {
 	// Doubt is why it could not be told which conversations are open here:
 	// every one was taken for open.
 	Doubt string `json:"doubt,omitempty"`
+	// Leftover are the registrations of Claude Code that do not read and were
+	// written before this machine last started: not taken for open, and left
+	// where they are (research 79; the caller says them).
+	Leftover []string `json:"leftover,omitempty"`
+	// Named are the conversations left named for the hooks, each with why
+	// (behind.go): a prompt typed in their window here is stopped, or told.
+	Named []string `json:"named,omitempty"`
+	// Short is how many bytes more the disk should have free for the most
+	// that the floor kept from being put together, placed or added this turn
+	// (the owner's decision of 2026-12-23: said in the notices).
+	Short uint64 `json:"short,omitempty"`
 	// Held and HeldBytes are what the shadow holds now, all turns together.
 	Held      int   `json:"held"`
 	HeldBytes int64 `json:"heldBytes"`
@@ -418,8 +443,16 @@ func (s Shadow) Run() (ShadowReport, error) {
 	if s.memo.unread != nil {
 		r.Problems = append(r.Problems, "what was found: "+s.memo.unread.Error())
 	}
+	s.behind = &behindTurn{judged: map[string]bool{}, free: map[string]freeSpace{}, honored: map[string]bool{}}
+	if s.BehindPath != "" {
+		// What the turn before named: a file not compared now keeps it for a
+		// while. One that does not read names nothing.
+		s.behind.was, _ = ReadBehind(s.BehindPath)
+	}
+	s.loadLeft(s.behind)
 	tn := &turn{cut: cut, look: s.openNow(), st: st, r: &r, placedNow: map[string]bool{}, noted: map[string]bool{}}
 	r.Doubt = tn.look.doubt
+	s.nameForwarded(ix.Pieces, tn.look)
 	for _, n := range waiting.Files {
 		tn.noted[n.File] = true
 	}
@@ -481,6 +514,15 @@ func (s Shadow) Run() (ShadowReport, error) {
 		s.carryAll(tn.names, &waiting, &r)
 		s.pruneAside(&r)
 	}
+	// What is left for the hooks, right after placing, under the cutter's
+	// lock the caller holds (B4).
+	noted := map[string]bool{}
+	for _, n := range waiting.Files {
+		noted[n.File] = true
+	}
+	s.writeBehindTurn(cut, noted, tn.look.doubt != "", &r)
+	s.dropLeft(&r)
+	r.Short = s.behind.short
 	if err := s.memo.keep(s.MemoPath, r.Left == 0, s.now()); err != nil && len(r.Problems) < 100 {
 		r.Problems = append(r.Problems, "what was found: "+err.Error())
 	}
@@ -605,6 +647,14 @@ func (s Shadow) file(f string, pieces []Piece, tn *turn) (bool, bool) {
 		if !compared {
 			return false, false
 		}
+		if _, _, side, ok := conversationOf(f); t.Kind == Grow && ok && !side {
+			s.behind.judged[f] = true
+			if e.two {
+				// Two said heads: nothing is written, and a window here is told
+				// once (D15c-7).
+				s.nameParted(f, t, heads, known, s.heldBy(f, known, tn.look))
+			}
+		}
 		switch {
 		case t.Kind == Grow && is == "behind":
 			wait, check, err := s.addable(f, t, e, known, tn.look, tn.noted)
@@ -613,7 +663,9 @@ func (s Shadow) file(f string, pieces []Piece, tn *turn) (bool, bool) {
 				r.Problems = append(r.Problems, fmt.Sprintf("%s: %v", f, err))
 			case wait != "":
 				r.NotAdded[wait]++
+				s.nameBehind(f, e, known, wait, check)
 			default:
+				s.leftUsed(f)
 				tn.adds = append(tn.adds, toAdd{file: f, c: e.c, known: known, check: check, last: s.lastTime(e.c)})
 			}
 		case t.Kind == Grow && (is == "apart" || is == "ahead"):
@@ -1012,6 +1064,7 @@ func (s Shadow) put(name string, c Chain, was shadowFile) (int64, shadowFile, er
 			return 0, was, fmt.Errorf("talk: the free space where %s is: %w", s.Dir, err)
 		}
 		if free < s.Floor+uint64(need) { //nolint:gosec // need is a size, never negative
+			s.short(free, s.Floor+uint64(need)) //nolint:gosec // need is a size, never negative
 			return 0, was, errNoRoom
 		}
 	}

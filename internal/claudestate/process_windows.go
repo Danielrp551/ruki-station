@@ -78,6 +78,24 @@ func plausibleFiletime(ft uint64, now time.Time) bool {
 	return ft >= low && ft <= high
 }
 
+// ProcessStart is when the process pid began, as Claude Code records it in a
+// registration: a FILETIME in decimal; "" when it cannot be read.
+func ProcessStart(pid int) string {
+	if pid <= 0 || pid > math.MaxUint32 {
+		return ""
+	}
+	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = windows.CloseHandle(h) }()
+	var created, exited, kernel, user windows.Filetime
+	if windows.GetProcessTimes(h, &created, &exited, &kernel, &user) != nil {
+		return ""
+	}
+	return strconv.FormatUint(uint64(created.HighDateTime)<<32|uint64(created.LowDateTime), 10)
+}
+
 // imagePath is the full path of the program a process runs, in Win32 form.
 func imagePath(h windows.Handle) string {
 	n := uint32(windows.MAX_LONG_PATH)

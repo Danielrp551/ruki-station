@@ -298,8 +298,15 @@ func TestALeaveMovesAsideWhatTheConversationsRemember(t *testing.T) {
 	if slices.Contains(machineAt(t).Config().leftParts(), s.talkPath("cut.json")) {
 		t.Error("the config group's leave moves the conversations' state")
 	}
-	if floorOf(t.TempDir()) < talkFloor {
-		t.Error("the floor is under 20 GB")
+	if f := floorOf(t.TempDir()); f < talkFloor || f > talkCeiling {
+		t.Errorf("the floor is %d GB", f>>30)
+	}
+	// A twentieth of the disk, between 20 GB and 50 GB (the owner's decision
+	// of 2026-12-23).
+	for size, want := range map[uint64]uint64{100 << 30: 20 << 30, 500 << 30: 25 << 30, 1900 << 30: 50 << 30, 0: 20 << 30} {
+		if got := floorFor(size); got != want {
+			t.Errorf("a disk of %d GB keeps %d GB, not %d", size>>30, got>>30, want>>30)
+		}
 	}
 }
 
@@ -468,7 +475,7 @@ func TestProfilesThatDoNotReadRefuseTheTurn(t *testing.T) {
 	t.Parallel()
 	s := machineAt(t)
 	s.UserHome = filepath.Join(t.TempDir(), "none")
-	if r, err := s.shadowTalk(t.TempDir(), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", time.Time{}, time.Time{}); err == nil || r.Placed+r.Added != 0 {
+	if r, err := s.shadowTalk(t.TempDir(), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", time.Time{}, time.Time{}, nil); err == nil || r.Placed+r.Added != 0 {
 		t.Fatalf("a turn ran with no profiles read: %+v %v", r, err)
 	}
 }

@@ -41,6 +41,9 @@ ruki-station conversations place --on | --off
   where the conversation goes on. A name given in that window is carried
   by the other machine, once the conversation is closed there, unless it
   was renamed there since. Off until a person turns it on, on each machine.
+  Each turn leaves for the hooks of notices --install --talk which windows
+  here are behind what the other machine said; place --off, and a leave,
+  let every prompt go at once.
 `
 
 func conversationsRun(args []string, stdout, stderr io.Writer) int {
@@ -150,6 +153,9 @@ func sayTalk(w io.Writer, st station.Station, all bool) {
 	if r.Doubt != "" {
 		fmt.Fprintf(w, "  Which conversations are open here could not be told, so all were taken for open: %s\n", r.Doubt)
 	}
+	// Said, and never a doubt: Claude Code's folder is not this program's to
+	// clean (research 79).
+	list(w, "Registrations of Claude Code that do not read, written before this machine last started: taken for sessions gone with it, and left where they are", r.Leftover, all)
 	var why []string
 	for k, n := range r.NotPlaced {
 		why = append(why, fmt.Sprintf("%d %s", n, k))
@@ -201,8 +207,12 @@ func sayTalk(w io.Writer, st station.Station, all bool) {
 	list(w, "Apart: writing would make two of", r.ApartFiles, all)
 	list(w, "Behind: what came is to be added at their end", r.BehindFiles, all)
 	list(w, "Behind, and open here now", r.WouldWait, all)
+	list(w, "A prompt typed in their window here is stopped, or the window told, where the profile has the hooks (notices --install --talk)", r.Named, all)
 	list(w, "Not compared now", r.Unsettled, all)
 	list(w, "Not put together, the disk would be too full", r.NoRoom, all)
+	if r.Short > 0 {
+		fmt.Fprintf(w, "  The disk keeps free a twentieth of its size, between 20 and 50 GB: free %.1f GB more on it for what came to be put together and added here.\n", float64(r.Short)/(1<<30))
+	}
 	list(w, "Problems", r.Problems, all)
 }
 

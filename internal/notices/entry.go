@@ -32,6 +32,30 @@ func Entry(program, home string) (string, error) {
 	return string(data), nil
 }
 
+// TalkEntry is the entry of the conversations' hooks (research 79): the same
+// program, asked also --talk, which a release that does not know it ends at
+// once, well and silent (R5). It is put in the hooks of a prompt, of a
+// /compact asked for, and of a session's end, where Ours knows it too.
+func TalkEntry(program, home string) (string, error) {
+	data, err := json.Marshal(map[string]any{"type": "command", "command": program, "args": []string{"notices", "--hook", "--home", home, "--talk"}, "timeout": hookTimeout})
+	if err != nil {
+		return "", fmt.Errorf("notices: %w", err)
+	}
+	if !Ours(string(data)) {
+		return "", fmt.Errorf("notices: %s is not where this program is installed", program)
+	}
+	return string(data), nil
+}
+
+// OursTalking tells whether a handler is this program's conversations'
+// entry: Ours, asked --talk.
+func OursTalking(handler string) bool {
+	var h struct {
+		Args []string `json:"args"`
+	}
+	return Ours(handler) && json.Unmarshal([]byte(handler), &h) == nil && slices.Contains(h.Args, "--talk")
+}
+
 // Ours tells whether a handler of an event's hooks, by its JSON, is the entry
 // this program puts there: its installed program, started without a shell,
 // with "notices --hook" first. It is the machine's, as its path is, so it is

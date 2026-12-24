@@ -252,6 +252,7 @@ func (s Shadow) place(file string, c Chain, shadowName string, was shadowFile, a
 				return cutState{}, fmt.Errorf("talk: the free space where %s is: %w", s.Projects, err)
 			}
 			if free < s.Floor+uint64(was.Size) { //nolint:gosec // a size, never negative
+				s.short(free, s.Floor+uint64(was.Size)) //nolint:gosec // a size, never negative
 				return cutState{}, errNoRoom
 			}
 		}

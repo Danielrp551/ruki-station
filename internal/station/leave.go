@@ -81,6 +81,8 @@ func (s Station) leave(ctx context.Context, removed []string, note string, offli
 	if s.group == talkGroup {
 		// Before anything that cannot be undone: once a leave is marked, no
 		// turn runs, and a conversation a note set aside would stay aside.
+		// No window here is stopped any more (research 79, S11).
+		_ = s.ClearTalkBehind()
 		if err := s.putBackTalk(); err != nil {
 			return nil, "", fmt.Errorf("station: %w; run %s, then %s again", err, s.command("sync"), s.command("leave"))
 		}

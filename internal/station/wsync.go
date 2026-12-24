@@ -16,6 +16,7 @@ import (
 	"github.com/Danielrp551/ruki-station/internal/lockfile"
 	"github.com/Danielrp551/ruki-station/internal/reconcile"
 	"github.com/Danielrp551/ruki-station/internal/skills"
+	"github.com/Danielrp551/ruki-station/internal/talk"
 	"github.com/Danielrp551/ruki-station/internal/workspace"
 )
 
@@ -181,13 +182,21 @@ func (s Station) WorkspaceSync(ctx context.Context, o WorkspaceOptions) (reconci
 		// not be cut now is the next cycle's, and no reason not to run.
 		_ = s.cutTalk(ctx, root, m.Identity.Machine, began.Add(talkCutTime), true)
 	}
+	// The writings this cut took forward from a turn stopped before it looked
+	// at their windows: the shadow names them (research 79; 15c, H3).
+	var forwarded []talk.Ended
+	if s.group == talkGroup {
+		if c, _ := s.LastTalk(); !c.At.Before(began) {
+			forwarded = c.Forward.Ended
+		}
+	}
 	p := s.policy(root, o)
 	var r reconcile.WorkspaceReport
 	run := func() error {
 		var err error
 		r, err = reconcile.WorkspaceCycle(ctx, m, p)
 		if err == nil && s.group == talkGroup && !r.Cut {
-			_, _ = s.shadowTalk(root, m.Identity.Machine, began.Add(talkShadowTime), began.Add(talkWriteTime)) // kept for status to say
+			_, _ = s.shadowTalk(root, m.Identity.Machine, began.Add(talkShadowTime), began.Add(talkWriteTime), forwarded) // kept for status to say
 		}
 		if err == nil && s.group == configGroup {
 			// One that cannot be said now is said by a later cycle: until then

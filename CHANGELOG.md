@@ -62,6 +62,30 @@ All notable changes to this project are recorded here. The format follows
   note of an end being set aside for one of its own and drops it, leaving the
   file under its other name: go back to one only once `conversations shadow`
   shows no writing waiting.
+- `ruki-station notices --install --talk --profile <id>` turns on, for that
+  profile on every machine, three hooks (a prompt's, a `/compact`'s asked
+  for, a session's end), put in its settings file as the notices' entry is:
+  in a window left open here behind what the other machine said since, each
+  prompt typed or pasted is stopped with the words to go on, and what Claude
+  Code starts by itself goes; a window that went on apart on both machines is
+  told once for each conversation; at `/exit` a note lets the next turn place
+  at once, and that turn is started. Each turn leaves `talk\behind.json` for them, right after placing,
+  naming only what passes by itself once the window is closed, and where the
+  other machine said something; it holds five minutes, and `place --off`, a
+  leave and `notices --uninstall` let every prompt go. Off until turned on;
+  `notices --uninstall --talk` takes them out. An older release given them
+  says nothing.
+- A registration of Claude Code that does not read and was written before
+  the machine last started (a power cut leaves one in zeros) is no longer
+  taken for a session open, which stopped every placing for good: it is said,
+  with its path, and left where it is.
+- A `/compact` stopped by a hook leaves a silent end: the files it keeps for
+  `/rewind` say nothing.
+- What a machine keeps free of its disk for the conversations is a twentieth
+  of it, never less than 20 GB nor more than 50 GB (it was never less than 20
+  GB, with no top); when it keeps what came from being put together or
+  added, the notices say how much to free, once a day, and
+  `ruki-station notices` whenever asked.
 - `config apply` brings a profile's plugins and marketplaces together too, as
   the rest of its settings, beside Claude Code's own records of what was
   installed: one installed in a profile is every Claude profile's, on every

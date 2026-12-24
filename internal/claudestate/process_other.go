@@ -30,3 +30,7 @@ func processCheck(pid int, procStart string) (bool, string, startCheck) {
 	alive, program := processState(pid, procStart)
 	return alive, program, startNone
 }
+
+// ProcessStart is when the process pid began, in the form Claude Code records
+// it: not documented outside Windows, so "", never compared.
+func ProcessStart(int) string { return "" }

@@ -93,6 +93,8 @@ type note struct {
 	// Join is how far a putting together of a file set aside and what Claude
 	// Code wrote by its name has gone (aside.go, together).
 	Join *joining `json:"join,omitempty"`
+	// placed tells, in a turn, that the end was given the file's name.
+	placed bool
 }
 
 // notes are the notes of the writings not finished.
@@ -350,13 +352,37 @@ func (s Shadow) addable(file string, t Tree, e ending, known cutState, l look, n
 	if noted[file] {
 		return whyNoted, check, nil
 	}
-	if why := l.why(sessionOf(file)); why != "" {
-		return why, check, nil
+	return s.heldBy(file, known, l), check, nil
+}
+
+// openNowFor is why file's conversation is open, read again right before it
+// is written: open lately is not, when the note its window left at /exit was
+// honored this turn (research 79, D15c-1).
+func (s Shadow) openNowFor(file string) string {
+	why := s.openNow().why(sessionOf(file))
+	if why == whyLately && s.behind != nil && s.behind.honored[file] {
+		return ""
 	}
-	if s.now().Sub(time.Unix(0, known.Mtime)) <= untouched {
-		return whyTouched, check, nil
+	return why
+}
+
+// heldBy tells why file, here as the cutter cut it (known), waits for its
+// window: open now, in doubt, open lately, written in the last minute; ""
+// when it does not. A note its window left at /exit, honored, waits for
+// neither lately nor untouched (research 79, D15c-1).
+func (s Shadow) heldBy(file string, known cutState, l look) string {
+	why := l.why(sessionOf(file))
+	honored := (why == "" || why == whyLately) && s.leftHonored(file, known, l)
+	if honored && s.behind != nil {
+		s.behind.honored[file] = true
 	}
-	return "", check, nil
+	if why == whyLately && honored {
+		why = ""
+	}
+	if why == "" && !honored && s.now().Sub(time.Unix(0, known.Mtime)) <= untouched {
+		why = whyTouched
+	}
+	return why
 }
 
 // addAll adds what came to the files of adds, the most recent conversations
@@ -392,6 +418,7 @@ func (s Shadow) addAll(adds []toAdd, cut State, waiting *notes, r *ShadowReport)
 				rest = append(rest, a)
 			case s.Free != nil && free < s.Floor+uint64(size+a.check.Length): //nolint:gosec // sizes, never negative
 				r.NotAdded[whyNoRoom]++
+				s.short(free, s.Floor+uint64(size+a.check.Length)) //nolint:gosec // sizes, never negative
 			default:
 				batch = append(batch, a)
 				size += a.check.Length
@@ -415,6 +442,12 @@ type added struct {
 	a       toAdd
 	n       note
 	outcome string
+	// ended is when its bytes were written and flushed: a window that read
+	// the file before is told by it (research 79, read-before-writing). id
+	// and size are the file's then, where the cutter does not know it.
+	ended time.Time
+	id    string
+	size  int64
 }
 
 // addBatch writes one batch, and tells whether what the cutter remembers was
@@ -436,12 +469,14 @@ func (s Shadow) addBatch(batch []toAdd, cut State, waiting *notes, r *ShadowRepo
 	base := len(waiting.Files)
 	for i, a := range batch {
 		n := all.Files[base+i]
-		if why := s.openNow().why(sessionOf(a.file)); why != "" {
+		if why := s.openNowFor(a.file); why != "" {
 			// Read again right before the file is opened (73, condition 3).
 			r.NotAdded[why]++
+			s.nameBehind(a.file, ending{c: a.c}, a.known, why, a.check)
 			continue
 		}
 		outcome, state, err := s.addOne(n, a.c, a.last)
+		ended := time.Now()
 		if err != nil {
 			r.Problems = append(r.Problems, fmt.Sprintf("%s: not added: %v", a.file, err))
 		}
@@ -449,11 +484,12 @@ func (s Shadow) addBatch(batch []toAdd, cut State, waiting *notes, r *ShadowRepo
 		case addWritten, addLonger:
 			cut.Files[a.file] = state
 			changed = true
-			done = append(done, added{a, n, outcome})
+			done = append(done, added{a: a, n: n, outcome: outcome, ended: ended})
 		case addNotOurs:
-			done = append(done, added{a, n, outcome})
+			done = append(done, added{a: a, n: n, outcome: outcome, ended: ended})
 		case addRefused:
 			r.NotAdded[whyChanged]++
+			s.unjudged(a.file)
 		case addBroken:
 			// What was written of it is the next turn's to take forward.
 			waiting.Files = append(waiting.Files, n)
@@ -505,7 +541,9 @@ func (s Shadow) addBatch(batch []toAdd, cut State, waiting *notes, r *ShadowRepo
 
 // recheck looks again, a moment after, at the conversations written: a
 // Claude Code reads a conversation before it registers (T17), so one
-// registered a moment after it was written may have read it before.
+// registered a moment after it was written may have read it before. Each is
+// said in MayHaveBeenOpened; and, for the hooks, a window that may have read
+// its file before the writing is stopped until it is closed (nameWindows).
 func (s Shadow) recheck(done []added, r *ShadowReport) {
 	if len(done) == 0 {
 		return
@@ -518,6 +556,48 @@ func (s Shadow) recheck(done []added, r *ShadowReport) {
 		if why := l.why(sessionOf(d.a.file)); why == whyOpen || why == whyDoubt {
 			r.MayHaveBeenOpened = append(r.MayHaveBeenOpened, d.a.file+": may have been opened as it was written; leave it there and open it again")
 		}
+	}
+	s.nameWindows(done, l)
+}
+
+// readWithin is how long after a writing's end a window that read the file
+// before it may have registered: measured with Claude Code 2.1.355 under
+// load, one that read before had its registration made 0.17 to 0.70 s before
+// the end, one that read after 0.12 to 1.63 s after it (research 79, L8;
+// x21). A margin on the side of stopping.
+const readWithin = 500 * time.Millisecond
+
+// nameWindows keeps, for the hooks, the windows that l, the reading after the
+// writings, found registered for a conversation written that the reading
+// right before its writing did not (none: it would not have been written):
+// those whose registration file was made no later than readWithin after the
+// file's own end, or when that cannot be told; and none whose process began
+// after the end. With a doubt at l, every window of it that could be read (the
+// review of 15c, G1).
+func (s Shadow) nameWindows(done []added, l look) {
+	if s.behind == nil || s.Windows == nil {
+		return
+	}
+	for _, d := range done {
+		id := sessionOf(d.a.file)
+		why := l.why(id)
+		if why != whyOpen && why != whyDoubt || d.outcome == addNotOurs {
+			continue
+		}
+		ws := s.Windows(strings.ToLower(id))
+		if why == whyOpen {
+			ws = slices.DeleteFunc(ws, func(w Window) bool {
+				return !w.Registered.IsZero() && w.Registered.After(d.ended.Add(readWithin)) || !w.Began.IsZero() && w.Began.After(d.ended)
+			})
+		}
+		if len(ws) == 0 {
+			continue
+		}
+		from := d.n.Was.Size
+		if d.n.Kind == noteAside {
+			from = d.n.At
+		}
+		s.behind.read = append(s.behind.read, readBefore{file: d.a.file, c: d.a.c, from: from, windows: ws, id: d.id, size: d.size})
 	}
 }
 
@@ -735,6 +815,10 @@ func (s Shadow) readBack(f *appendFile, id string, n note, h io.Writer, meant in
 
 // ForwardReport says what was found of the notes a turn left.
 type ForwardReport struct {
+	// Ended are the writings of what came that a turn stopped before it
+	// looked again at their windows (recheck): the next shadow names every
+	// window it finds on them (the review of 15c, H3).
+	Ended []Ended `json:"ended,omitempty"`
 	// Kept are the notes whose writing the cutter already knew; Finished
 	// those whose writing was whole, and is known now; CutBack those whose
 	// own bytes, or zeros, were cut back; Waiting those left for a later
@@ -795,9 +879,18 @@ func (s Shadow) Forward() (ForwardReport, error) {
 			say += ": " + why
 		}
 		switch what {
-		case "kept":
-			r.Kept = append(r.Kept, say)
-		case "finished":
+		case "kept", "finished":
+			if n.Kind == "" || n.Kind == noteAside {
+				from := n.Was.Size
+				if n.Kind == noteAside {
+					from = n.At
+				}
+				r.Ended = append(r.Ended, Ended{File: n.File, End: n.End, From: from})
+			}
+			if what == "kept" {
+				r.Kept = append(r.Kept, say)
+				break
+			}
 			cut.Files[n.File] = st
 			changed = true
 			r.Finished = append(r.Finished, say)
@@ -825,6 +918,36 @@ func (s Shadow) Forward() (ForwardReport, error) {
 		r.Problems = append(r.Problems, "what was found: "+err.Error())
 	}
 	return r, nil
+}
+
+// Ended is a writing of what came into a conversation's file, to the content
+// End, from the byte From on, that a turn took forward from its note.
+type Ended struct {
+	File string `json:"file"`
+	End  string `json:"end"`
+	From int64  `json:"from"`
+}
+
+// nameForwarded keeps, for the hooks, every window that l finds open on a
+// conversation whose writing a turn before did not finish looking at
+// (Forwarded): when it ended is not known, so none is left out, the safe
+// side (the review of 15c, H3).
+func (s Shadow) nameForwarded(pieces map[string][]Piece, l look) {
+	if s.behind == nil || s.Windows == nil {
+		return
+	}
+	for _, e := range s.Forwarded {
+		id := sessionOf(e.File)
+		if why := l.why(id); why != whyOpen && why != whyDoubt {
+			continue
+		}
+		c := TreeOf(e.File, pieces[e.File]).Chain(e.End)
+		ws := s.Windows(strings.ToLower(id))
+		if c == nil || len(ws) == 0 {
+			continue
+		}
+		s.behind.read = append(s.behind.read, readBefore{file: e.File, c: c, from: e.From, windows: ws})
+	}
 }
 
 // forward takes one note forward: "kept", "finished" with the state to

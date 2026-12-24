@@ -831,8 +831,8 @@ is asked with no credentials, within what it allows an address in an hour.
 
 ```
 ruki-station notices
-ruki-station notices --install --profile <id> [--preview] [--claude <claude.exe>]
-ruki-station notices --uninstall --profile <id> | --all [--preview]
+ruki-station notices --install [--talk] --profile <id> [--preview] [--claude <claude.exe>]
+ruki-station notices --uninstall [--talk] --profile <id> | --all [--preview]
 ruki-station notices --off | --on --profile <id>
 ```
 
@@ -844,7 +844,8 @@ profile the scheduled cycle could not bring together for as long, what the
 group published since it was last said that widens what a profile may do, and,
 of plugins, those that came to a profile or were uninstalled in one, those at
 more than one version, and those on in the session's profile that could not be
-installed, and of skills, those that came, were deleted or wait for a word. At
+installed, of skills, those that came, were deleted or wait for a word, and a
+disk too full for the conversations that came, with how much to free. At
 most six lines, each with the command that looks at it, never a
 value, and nothing when nothing waits. A name is said only when it is one a
 profile or a setting can have: whoever writes a declaration chooses it, and
@@ -931,7 +932,9 @@ shows all of it. Only when the group has one end for it, at a line's end;
 when the file here is a step on the way to that end, as this machine cut it;
 when the bytes to add make that end, checked before the file is opened; when
 the conversation is not open here, was not open in the last two minutes, and
-nobody wrote it in the last minute; and when the disk keeps its floor. If
+nobody wrote it in the last minute; and when the disk keeps its floor (a
+twentieth of the disk, never less than 20 GB nor more than 50 GB; when it
+keeps what came out, the notices say how much to free, once a day). If
 anything cannot be told about what is open here (a registration that does not
 read, a Claude Code running with no registration here), every conversation is
 taken for open. The writing is noted first, so that a turn stopped in the
@@ -982,6 +985,41 @@ machine where the conversation went on, at its end, once it is closed there,
 and only if it was not renamed there since. Anything that cannot be told (a
 line of another kind, a piece that does not read) waits, and is said. A
 subagent's file with two ends is said, and nothing is written.
+
+A window left open here behind what the other machine said since cannot get
+it: Claude Code read the file when it opened, and goes on from there. In a
+profile where you turn it on, with `notices --install --talk --profile <id>`
+(one profile at a time, for every machine), each prompt typed there is
+stopped, with the words to go on: copy what you typed, leave with `/exit`,
+and open the conversation again in a minute. What Claude Code starts by
+itself goes on: a task's or an agent's report, a message of another session,
+a cron's or a `/loop`'s firing, any prompt that begins with a tag but a
+paste's. A `/compact` asked for there is stopped too. A window that went on
+apart from the other machine, both having said something, is told once for
+each conversation (Claude Code keeps its id across `--resume`), and goes on.
+At `/exit` the window leaves a note (`talk\exits`) that lets the next turn
+place what came at once, without waiting for the two minutes after a window
+closes, and that turn is started; a window registered no later than half a
+second after a writing ended, which may have read the file just before it,
+is stopped too, for as long as it runs. So is one that `/resume`s or picks
+the conversation in the two seconds or so after a writing: its registration
+keeps the time it was first made, an old one, and a stop that is not needed
+is the safe side. Such a conversation, as it opens in a profile with
+these hooks, is said so on the screen by the notices' hook. Each turn of the
+group, right after placing, leaves `talk\behind.json` for these hooks: it
+names a conversation
+only while its window is open here, or was in the last two minutes, or wrote
+it in the last minute, and only where the other machine said something;
+never for a doubt or what does not pass by itself. It holds five minutes;
+`place --off`, a leave and `notices --uninstall` let every prompt go at once.
+The hooks take no lock, and wait for a busy machine up to two seconds;
+whatever goes wrong lets the prompt go. A release without `--talk` given them ends at once and says
+nothing. `notices --uninstall --talk` takes the three out and turns them off.
+
+A registration of Claude Code that does not read and was written before the
+machine last started, as a power cut leaves one in zeros, is taken for a
+session gone with the machine, not for one open: said, with its path, by
+`conversations shadow` and once in the notices, and left where it is.
 
 The other files of a conversation's folder are written whole. One this
 machine has none of is placed at its newest version. One it has is put in

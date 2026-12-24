@@ -18,6 +18,62 @@ import (
 // "Notices").
 const entryEvent = "SessionStart"
 
+// talkEvents are the events of this program's handler of the conversations,
+// each with the matcher of its group (research 79): a prompt, a /compact a
+// person asked for, a session's end.
+var talkEvents = []struct{ event, matcher string }{{"UserPromptSubmit", ""}, {"PreCompact", "manual"}, {"SessionEnd", ""}}
+
+// handlers are the run's own handlers, each with its event and matcher: nil
+// leaves the event as it is, "" takes ours out of it.
+func (r Run) handlers() []handler {
+	out := []handler{{entryEvent, "", r.Entry}}
+	for _, e := range talkEvents {
+		out = append(out, handler{e.event, e.matcher, r.Talk})
+	}
+	return out
+}
+
+type handler struct {
+	event, matcher string
+	entry          *string
+}
+
+// puts tells whether the run puts a handler in, rather than only taking out.
+func (r Run) puts() bool {
+	return slices.ContainsFunc(r.handlers(), func(h handler) bool { return h.entry != nil && *h.entry != "" })
+}
+
+// entries returns file with the run's own handlers as it wants them: what it
+// takes out alone, without puts, or all, with them; as given, those of
+// as.
+func (r Run) entries(file []byte, puts bool, as ...handler) ([]byte, error) {
+	if as == nil {
+		as = r.handlers()
+	}
+	var err error
+	for _, h := range as {
+		if h.entry == nil || *h.entry != "" && !puts {
+			continue
+		}
+		if file, err = render.PutEntryFor(file, h.event, h.matcher, *h.entry, r.Policy.Ours); err != nil {
+			return nil, err
+		}
+	}
+	return file, nil
+}
+
+// bare are the run's handlers, each of them taken out.
+func (r Run) bare() []handler {
+	none := ""
+	var out []handler
+	for _, h := range r.handlers() {
+		if h.entry != nil {
+			out = append(out, handler{h.event, h.matcher, &none})
+		}
+	}
+	return out
+}
+
 // entryTimes is how often in a day the entry is put back in a file that had
 // it: past that, a session keeps writing an old copy of the file, and is left
 // to (S13).
@@ -65,17 +121,22 @@ func (f stateFile) entryToday(now time.Time) []time.Time {
 // takes it out. The rest of the plan stands whatever becomes of it.
 func (r Run) entry(ctx context.Context, live []byte, f stateFile, p *render.Plan, out *Result) error {
 	out.Entry, out.entryAsked, out.unasked, out.Already, out.EntryUnseen = EntryLeft, "", nil, 0, false
-	if r.Entry == nil || p.Lost() {
+	if r.Entry == nil && r.Talk == nil || p.Lost() {
 		return nil
 	}
 	file := p.Live
 	if file == nil {
 		file = live
 	}
-	if file == nil && *r.Entry == "" {
+	if file == nil && !r.puts() {
 		return nil
 	}
-	with, err := render.PutEntry(file, entryEvent, *r.Entry, r.Policy.Ours)
+	less, err := r.entries(file, false)
+	if err != nil {
+		out.Entry = EntryOdd
+		return nil //nolint:nilerr // the file goes without it, which is said
+	}
+	with, err := r.entries(less, true)
 	if err != nil {
 		out.Entry = EntryOdd
 		return nil //nolint:nilerr // the file goes without it, which is said
@@ -83,22 +144,32 @@ func (r Run) entry(ctx context.Context, live []byte, f stateFile, p *render.Plan
 	if slices.Equal(with, file) {
 		return nil
 	}
-	if *r.Entry == "" {
-		// Nothing to ask of Claude Code: there is one hook less.
+	if slices.Equal(with, less) {
+		// Nothing to ask of Claude Code: there are hooks less.
 		p.Live, out.Entry = with, EntryTaken
 		return nil
 	}
+	// What is to be taken out goes whatever becomes of what is put in: it
+	// needs no question (the review of 15c, G3).
+	takeOut := func() {
+		if !slices.Equal(less, file) {
+			p.Live = less
+		}
+	}
 	if len(f.entryToday(r.now())) >= entryTimes {
 		out.Entry = EntryGoes
+		takeOut()
 		return nil
 	}
 	if r.Doctor == nil {
 		out.Entry, out.unasked = EntryRefused, ErrNoDoctor
+		takeOut()
 		return nil
 	}
 	key := keyOf(r.Doctor.Build(), with)
 	if key == f.EntryAsked { // it said no, and would again
 		out.Entry, out.entryAsked = EntryRefused, key
+		takeOut()
 		return nil
 	}
 	problems, err := r.entryProblems(ctx, file, with, out)
@@ -110,6 +181,7 @@ func (r Run) entry(ctx context.Context, live []byte, f stateFile, p *render.Plan
 		if err == nil {
 			out.entryAsked = key
 		}
+		takeOut()
 		return nil //nolint:nilerr // the file goes without it, which is said
 	}
 	p.Live, out.Entry = with, EntryPut
@@ -125,7 +197,7 @@ func (r Run) entryProblems(ctx context.Context, file, with []byte, out *Result) 
 	if out.EntryUnseen = r.hidesHooks(); out.EntryUnseen {
 		return nil, nil
 	}
-	bare, err := render.PutEntry(file, entryEvent, "", r.Policy.Ours)
+	bare, err := r.entries(file, false, r.bare()...)
 	if err != nil {
 		return nil, fmt.Errorf("apply: %w", err)
 	}
@@ -141,9 +213,14 @@ func (r Run) entryProblems(ctx context.Context, file, with []byte, out *Result) 
 	for _, n := range a.said {
 		out.Already += n
 	}
-	alone, err := render.PutEntry(nil, entryEvent, *r.Entry, r.Policy.Ours)
-	if err != nil {
-		return nil, fmt.Errorf("apply: %w", err)
+	var alone []byte
+	for _, h := range r.handlers() {
+		if h.entry == nil || *h.entry == "" {
+			continue
+		}
+		if alone, err = render.PutEntryFor(alone, h.event, h.matcher, *h.entry, r.Policy.Ours); err != nil {
+			return nil, fmt.Errorf("apply: %w", err)
+		}
 	}
 	return r.Doctor.Check(ctx, alone)
 }
@@ -180,7 +257,7 @@ var (
 // is left is the file as it was before that one, to the byte.
 func (r Run) PutEntry(ctx context.Context, preview bool, made *Made) (Result, error) {
 	var out Result
-	if r.Entry == nil {
+	if r.Entry == nil && r.Talk == nil {
 		return out, errors.New("apply: no entry to put")
 	}
 	s := r.store()
@@ -204,10 +281,11 @@ func (r Run) PutEntry(ctx context.Context, preview bool, made *Made) (Result, er
 }
 
 // Made is a file PutEntry put the entry in: where what it held before is
-// kept, and the entry.
+// kept, and the entry; Talk the conversations' entry, when it was the one put.
 type Made struct {
 	Before string `json:"before"`
 	Entry  string `json:"entry"`
+	Talk   string `json:"talk,omitempty"`
 }
 
 func (r Run) putEntry(ctx context.Context, s store, preview bool, made *Made, out *Result) error {
@@ -217,12 +295,12 @@ func (r Run) putEntry(ctx context.Context, s store, preview bool, made *Made, ou
 	}
 	switch {
 	case file.data != nil:
-	case *r.Entry == "":
+	case !r.puts():
 		return nil // there is none to take out
 	default:
 		return ErrNoFile
 	}
-	if *r.Entry != "" {
+	if r.puts() {
 		layers, err := r.lockedLayers(ctx)
 		if err != nil {
 			return err
@@ -261,7 +339,9 @@ func (r Run) putEntry(ctx context.Context, s store, preview bool, made *Made, ou
 }
 
 // before is the file as it was before made, when now is what that made of it:
-// nobody wrote it since. Nil when it is not, or is not known.
+// nobody wrote it since; and when it is as this run wants it, none of the
+// handlers it takes out in it (one put before the other may be in what the
+// second kept). Nil when it is not, or is not known.
 func (r Run) before(now []byte, made *Made) []byte {
 	if made == nil {
 		return nil
@@ -270,8 +350,23 @@ func (r Run) before(now []byte, made *Made) []byte {
 	if err != nil {
 		return nil
 	}
-	with, err := render.PutEntry(was, entryEvent, made.Entry, r.Policy.Ours)
+	as := []handler{{entryEvent, "", &made.Entry}}
+	if made.Entry == "" {
+		as = nil
+	}
+	if made.Talk != "" {
+		for _, e := range talkEvents {
+			as = append(as, handler{e.event, e.matcher, &made.Talk})
+		}
+	}
+	if len(as) == 0 {
+		return nil
+	}
+	with, err := r.entries(was, true, as...)
 	if err != nil || !slices.Equal(with, now) {
+		return nil
+	}
+	if wants, err := r.entries(was, true); err != nil || !slices.Equal(wants, was) {
 		return nil
 	}
 	return was
@@ -326,7 +421,12 @@ func (r Run) HasEntry() (bool, error) {
 	if err != nil || file.data == nil {
 		return false, err
 	}
-	without, err := render.PutEntry(file.data, entryEvent, "", r.Policy.Ours)
+	none := ""
+	all := []handler{{entryEvent, "", &none}}
+	for _, e := range talkEvents {
+		all = append(all, handler{e.event, e.matcher, &none})
+	}
+	without, err := r.entries(file.data, false, all...)
 	if err != nil && !bytes.Contains(file.data, []byte("ruki-station")) {
 		return false, nil
 	}

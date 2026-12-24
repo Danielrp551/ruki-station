@@ -129,7 +129,11 @@ func (s Station) profileRun(id, claude, root, machine string, declared []profile
 	if err != nil {
 		return apply.Run{}, err
 	}
-	r.Entry, r.Adopted, r.Policy, r.Home = entry, s.adopted(id, machine), policy, aiconfig.HomeOf(s.UserHome)
+	talk, err := s.talkEntry(root, id)
+	if err != nil {
+		return apply.Run{}, err
+	}
+	r.Entry, r.Talk, r.Adopted, r.Policy, r.Home = entry, talk, s.adopted(id, machine), policy, aiconfig.HomeOf(s.UserHome)
 	r.Quiet, r.Patience, r.Plugins = applyQuiet, applyPatience, s.pluginRecords(filepath.Dir(r.File))
 	r.Doctor = apply.Claude{Exe: claude, Dir: filepath.Join(s.Config().appliedPath(), ".claude-code"), Timeout: doctorTimeout}
 	return r, nil

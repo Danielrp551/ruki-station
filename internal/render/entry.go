@@ -14,13 +14,20 @@ import (
 // entry, as it is or as another release wrote it. Every byte of the file but
 // those stays as it was, and all of them when it is there as it should be.
 func PutEntry(raw []byte, event, entry string, ours func(handler string) bool) ([]byte, error) {
+	return PutEntryFor(raw, event, "", entry, ours)
+}
+
+// PutEntryFor is PutEntry for the matcher groups of event that match matcher:
+// one there in a group of another is put in a group of its own, with it. ""
+// is any group (research 79: /compact's hook is for "manual" alone).
+func PutEntryFor(raw []byte, event, matcher, entry string, ours func(handler string) bool) ([]byte, error) {
 	raw, p, top, err := opened(raw, verbatim{})
 	if err != nil {
 		return nil, err
 	}
 	changed := false
 	groups := func(value []byte, depth int) ([]byte, error) {
-		out, did, err := p.entry(value, entry, ours, depth)
+		out, did, err := p.entry(value, matcher, entry, ours, depth)
 		changed = changed || did
 		return out, err
 	}
@@ -57,9 +64,9 @@ func PutEntry(raw []byte, event, entry string, ours func(handler string) bool) (
 }
 
 // entry returns value, an event's list of matcher groups or nil, with entry in
-// it once, and nothing of ours beside: nil when nothing is left of it. did
-// tells whether that changes it.
-func (p patcher) entry(value []byte, entry string, ours func(string) bool, depth int) (out []byte, did bool, err error) {
+// it once, in a group of matcher, and nothing of ours beside: nil when nothing
+// is left of it. did tells whether that changes it.
+func (p patcher) entry(value []byte, matcher, entry string, ours func(string) bool, depth int) (out []byte, did bool, err error) {
 	if len(value) == 0 {
 		if entry == "" {
 			return nil, false, nil
@@ -83,6 +90,7 @@ func (p patcher) entry(value []byte, entry string, ours func(string) bool, depth
 	var texts []piece
 	for i, g := range s.parts {
 		text, left, took := value[g.value:g.end], 1, false
+		fits := matcher == "" || matcherOf(text) == matcher
 		if text[0] == '{' {
 			text, left, err = p.object(text, scan(text, 0), depth+2, func(name string, list []byte) ([]byte, bool, error) {
 				if name != "hooks" || len(list) == 0 || list[0] != '[' {
@@ -93,7 +101,7 @@ func (p patcher) entry(value []byte, entry string, ours func(string) bool, depth
 				for j, h := range hs.parts {
 					handler := list[h.value:h.end]
 					if ours(string(handler)) {
-						if entry != "" && !there && is(handler) {
+						if entry != "" && !there && fits && is(handler) {
 							there = true
 						} else {
 							took = true
@@ -123,12 +131,24 @@ func (p patcher) entry(value []byte, entry string, ours func(string) bool, depth
 	if entry != "" && !there {
 		did = true
 		group := p.value(`{"hooks":[`+entry+`]}`, depth+1)
+		if matcher != "" {
+			group = p.value(`{"matcher":`+quote(matcher)+`,"hooks":[`+entry+`]}`, depth+1)
+		}
 		texts = append(texts, piece{text: slices.Concat(p.lead(value, s, depth+1), group)})
 	}
 	if len(texts) == 0 && did {
 		return nil, true, nil
 	}
 	return p.join(value, s, texts, depth+1), did, nil
+}
+
+// matcherOf is a matcher group's matcher, "" for none.
+func matcherOf(text []byte) string {
+	var g struct {
+		Matcher string `json:"matcher"`
+	}
+	_ = json.Unmarshal(text, &g)
+	return g.Matcher
 }
 
 // emptyGroup tells whether a matcher group has no handler.

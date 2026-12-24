@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,6 +17,7 @@ import (
 	"github.com/Danielrp551/ruki-station/internal/claudestate"
 	"github.com/Danielrp551/ruki-station/internal/diskspace"
 	"github.com/Danielrp551/ruki-station/internal/lockfile"
+	"github.com/Danielrp551/ruki-station/internal/notices"
 	"github.com/Danielrp551/ruki-station/internal/reconcile"
 	"github.com/Danielrp551/ruki-station/internal/talk"
 )
@@ -43,18 +47,27 @@ const (
 // a second before it registers (research 73, T17).
 var talkRecheck = 2 * time.Second
 
-// talkFloor is what a machine keeps free of its disk at least, whatever comes
-// (design 67, "What it costs"): the larger of this and a twentieth of the
-// disk.
-const talkFloor = 20 << 30
+// talkFloor and talkCeiling bound what a machine keeps free of its disk,
+// whatever comes (design 67, "What it costs"): a twentieth of the disk, never
+// less than 20 GB, nor more than 50 GB (the owner's decision of 2026-12-23: a
+// twentieth of a disk of 1.9 TB, 95 GB, kept the laptop from putting
+// anything together with 93 GB free).
+const (
+	talkFloor   = 20 << 30
+	talkCeiling = 50 << 30
+)
 
 // floorOf is what must stay free on the disk that holds dir.
 func floorOf(dir string) uint64 {
-	if size, err := diskspace.Size(dir); err == nil && size/20 > talkFloor {
-		return size / 20
+	size, err := diskspace.Size(dir)
+	if err != nil {
+		return talkFloor
 	}
-	return talkFloor
+	return floorFor(size)
 }
+
+// floorFor is what must stay free on a disk of size bytes.
+func floorFor(size uint64) uint64 { return min(max(size/20, talkFloor), talkCeiling) }
 
 // Talk returns this machine's station for its conversations group.
 func (s Station) Talk() Station {
@@ -148,7 +161,7 @@ func (s Station) cutTalk(ctx context.Context, root, machine string, until time.T
 	defer func() { _ = l.Release() }()
 	if forward {
 		place, perr := s.Placing()
-		sh := s.talkShadow(root, machine, projects, profiles, place && perr == nil)
+		sh, _ := s.talkShadow(root, machine, projects, profiles, place && perr == nil)
 		if keep.Forward, err = sh.Forward(); err != nil {
 			keep.ForwardErr = err.Error()
 		}
@@ -161,8 +174,10 @@ func (s Station) cutTalk(ctx context.Context, root, machine string, until time.T
 
 // talkShadow is the shadow of this machine's conversations group: what puts
 // the pieces back together, and, with place, writes them into Claude Code's
-// folder. It knows what is open here by one reading of the profiles.
-func (s Station) talkShadow(root, machine, projects string, profiles []claudestate.Profile, place bool) talk.Shadow {
+// folder. It knows what is open here by one reading of the profiles. leftover
+// says, once it ran, the registrations its readings found left from before
+// the machine started (research 79).
+func (s Station) talkShadow(root, machine, projects string, profiles []claudestate.Profile, place bool) (talk.Shadow, func() []string) {
 	list := s.processes
 	if list == nil {
 		list = claudestate.Running
@@ -181,17 +196,42 @@ func (s Station) talkShadow(root, machine, projects string, profiles []claudesta
 		}
 		return listed, listedErr
 	}
-	return talk.Shadow{Place: place, KeepDays: keepDays(profiles), Root: root, IndexPath: s.talkPath("pieces.json"), Dir: s.talkPath("shadow"),
+	// The windows of each conversation, as the last reading found them; and
+	// the registrations left from before the machine started, of every one.
+	var last claudestate.Opened
+	leftover := map[string]bool{}
+	sh := talk.Shadow{Place: place, KeepDays: keepDays(profiles), Root: root, IndexPath: s.talkPath("pieces.json"), Dir: s.talkPath("shadow"),
 		StatePath: s.talkPath("shadow.json"), MemoPath: s.talkPath("found.json"), NotesPath: s.talkPath("writing.json"), AsideDir: s.talkPath("aside"),
+		BehindPath: s.talkPath("behind.json"), LeftDir: s.talkPath("exits"),
 		Projects: projects, Machine: machine, CutPath: s.talkPath("cut.json"), Free: diskspace.Free,
 		Floor: max(floorOf(s.Talk().syncDir()), floorOf(projects)), RecheckAfter: talkRecheck,
 		Open: func() (map[string]bool, error) {
 			o := claudestate.ReadOpen(profiles, processes, time.Now())
+			last = o
+			for _, f := range o.Leftover {
+				leftover[f] = true
+			}
 			if len(o.Doubts) > 0 {
 				return o.IDs, errors.New(strings.Join(o.Doubts, "; "))
 			}
 			return o.IDs, nil
-		}}
+		},
+		Windows: func(id string) []talk.Window { return talkWindows(last, id) },
+		Alive:   claudestate.Alive}
+	return sh, func() []string { return slices.Sorted(maps.Keys(leftover)) }
+}
+
+// talkWindows are the windows o found registered for the conversation id,
+// each with its process's start and its registration's making, as the shadow
+// tells a window that may have read a file before it was written (research
+// 79; the review of 15c, G1, H1).
+func talkWindows(o claudestate.Opened, id string) []talk.Window {
+	var out []talk.Window
+	for _, w := range o.Windows[strings.ToLower(id)] {
+		began, _ := claudestate.Session{ProcStart: w.Start}.StartedAt()
+		out = append(out, talk.Window{PID: w.PID, Start: w.Start, Began: began, Registered: w.Registered})
+	}
+	return out
 }
 
 // talkTemps are this machine's temporary folders, each as it is given and as
@@ -218,7 +258,7 @@ func talkTemps() []string {
 // shadowTalk puts the conversations back together in the shadow's folder, and
 // writes into Claude Code's folder with placing on, starting nothing after
 // writeUntil; and keeps what it found.
-func (s Station) shadowTalk(root, machine string, until, writeUntil time.Time) (r talk.ShadowReport, err error) {
+func (s Station) shadowTalk(root, machine string, until, writeUntil time.Time, forwarded []talk.Ended) (r talk.ShadowReport, err error) {
 	defer func() {
 		keep := TalkShadow{At: time.Now(), Report: r}
 		if err != nil {
@@ -244,9 +284,15 @@ func (s Station) shadowTalk(root, machine string, until, writeUntil time.Time) (
 		return r, fmt.Errorf("station: another command cuts the conversations now: %w", err)
 	}
 	defer func() { _ = l.Release() }()
-	sh := s.talkShadow(root, machine, projects, profiles, place)
-	sh.Until, sh.WriteUntil = until, writeUntil
-	return sh.Run()
+	sh, leftover := s.talkShadow(root, machine, projects, profiles, place)
+	sh.Until, sh.WriteUntil, sh.Forwarded = until, writeUntil, forwarded
+	r, err = sh.Run()
+	r.Leftover = leftover()
+	// Placing turned off as the turn ran: every prompt goes (S11).
+	if on, perr := s.Placing(); err == nil && (perr != nil || !on) {
+		_ = talk.ClearBehind(s.talkPath("behind.json"))
+	}
+	return r, err
 }
 
 // talkPlace is what the switch of placing says (design 67, 15a): whether
@@ -283,7 +329,23 @@ func (s Station) SetPlacing(on bool) error {
 	if err != nil {
 		return err
 	}
-	return atomicfile.Replace(s.talkPath("place.json"), b)
+	if err := atomicfile.Replace(s.talkPath("place.json"), b); err != nil {
+		return err
+	}
+	if !on {
+		// No window here is stopped from now on (research 79, S11).
+		return s.ClearTalkBehind()
+	}
+	return nil
+}
+
+// ClearTalkBehind says to the hooks that nothing is placed here: every prompt
+// goes (research 79, S11). A turn writes it again as it finds things.
+func (s Station) ClearTalkBehind() error {
+	if err := talk.ClearBehind(s.talkPath("behind.json")); err != nil {
+		return fmt.Errorf("station: %w", err)
+	}
+	return nil
 }
 
 // keepDays is how many days this machine's Claude Code keeps conversations:
@@ -370,8 +432,97 @@ func (s Station) putBackTalk() error {
 // none.
 func (s Station) talkParts() []string {
 	var out []string
-	for _, n := range []string{"cut.json", "cut-last.json", "pieces.json", "shadow.json", "found.json", "shadow-last.json", "shadow", "place.json", "writing.json", "aside"} {
+	for _, n := range []string{"cut.json", "cut-last.json", "pieces.json", "shadow.json", "found.json", "shadow-last.json", "shadow", "place.json", "writing.json", "aside",
+		"behind.json", "exits", "told", "leftover-said.json", "room-said.json"} {
 		out = append(out, s.talkPath(n))
 	}
 	return out
 }
+
+// talkLeftoverSaid is where the registrations told of, left from before the
+// machine started, are kept: each is told once.
+func (s Station) talkLeftoverSaid() string { return s.talkPath("leftover-said.json") }
+
+// roomSaidEvery is how often the notices say again that the disk's floor
+// keeps conversations from being put together or added: once a day or so.
+const roomSaidEvery = 20 * time.Hour
+
+// roomSaidFor is how old a turn's finding may be for it to be said.
+const roomSaidFor = time.Hour
+
+// talkRoomSaid is where it is kept when that was last said.
+func (s Station) talkRoomSaid() string { return s.talkPath("room-said.json") }
+
+// talkRoomWait is what the notices say of the disk's floor (the owner's
+// decision of 2026-12-23): when the last turn, an hour old at most, could not
+// put together, place or add what came for it, how much more to free; at a
+// session's start once in roomSaidEvery, to a person asking always.
+func (s Station) talkRoomWait(now time.Time) (add func(*notices.Waiting), remember func() error, err error) {
+	_, sh := s.LastTalk()
+	if sh.Report.Short == 0 || now.Sub(sh.At) > roomSaidFor {
+		return nil, nil, nil
+	}
+	var said struct {
+		At int64 `json:"at"`
+	}
+	if data, err := atomicfile.ReadFileLimit(s.talkRoomSaid(), maxDeclaration); err == nil {
+		_ = json.Unmarshal(data, &said) // said again, at the worst
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, fmt.Errorf("station: %w", err)
+	}
+	short, today := sh.Report.Short, said.At != 0 && now.UnixNano()-said.At < int64(roomSaidEvery)
+	if today {
+		return func(w *notices.Waiting) { w.DiskShort, w.DiskToldToday = short, true }, nil, nil
+	}
+	return func(w *notices.Waiting) { w.DiskShort = short }, func() error {
+		data, err := json.Marshal(map[string]int64{"at": now.UnixNano()})
+		if err != nil {
+			return fmt.Errorf("station: %w", err)
+		}
+		if err := atomicfile.Replace(s.talkRoomSaid(), data); err != nil {
+			return fmt.Errorf("station: %w", err)
+		}
+		return nil
+	}, nil
+}
+
+// talkWait is what the notices say of the conversations group: the
+// registrations of Claude Code the last turn found left from before the
+// machine started, not told yet (research 79), and what tells them.
+func (s Station) talkWait() (add func(*notices.Waiting), remember func() error, err error) {
+	_, sh := s.LastTalk()
+	if len(sh.Report.Leftover) == 0 {
+		return nil, nil, nil
+	}
+	var said []string
+	if data, err := atomicfile.ReadFileLimit(s.talkLeftoverSaid(), maxDeclaration); err == nil {
+		_ = json.Unmarshal(data, &said) // told again, at the worst
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, fmt.Errorf("station: %w", err)
+	}
+	var news []string
+	for _, f := range sh.Report.Leftover {
+		if !slices.Contains(said, f) {
+			news = append(news, f)
+		}
+	}
+	if len(news) == 0 {
+		return nil, nil, nil
+	}
+	// What is not left any more is forgotten: told again if it comes back.
+	keep := slices.Clone(sh.Report.Leftover)
+	return func(w *notices.Waiting) { w.Leftover = news }, func() error {
+		data, err := json.Marshal(keep)
+		if err != nil {
+			return fmt.Errorf("station: %w", err)
+		}
+		if err := atomicfile.Replace(s.talkLeftoverSaid(), data); err != nil {
+			return fmt.Errorf("station: %w", err)
+		}
+		return nil
+	}, nil
+}
+
+// TalkPath is where name is in the conversations group's own folder: what a
+// hook of Claude Code's reads and leaves there (research 79).
+func (s Station) TalkPath(name string) string { return s.talkPath(name) }

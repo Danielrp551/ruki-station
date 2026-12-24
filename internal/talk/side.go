@@ -102,6 +102,7 @@ func (s Shadow) side(file string, t Tree, heads []Chain, known cutState, l look,
 			r.Problems = append(r.Problems, fmt.Sprintf("%s: the free space where it is: %v", file, err))
 		case free < s.Floor+uint64(c.Size()): //nolint:gosec // a size, never negative
 			why = whyNoRoom
+			s.short(free, s.Floor+uint64(c.Size())) //nolint:gosec // a size, never negative
 		}
 	}
 	if why == "" {

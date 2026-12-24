@@ -100,3 +100,20 @@ func MayBeClaudeCode(program string) bool {
 	}
 	return name == "claude" || strings.HasPrefix(name, "claude-") || jsRuntimes[name]
 }
+
+// Alive tells whether the process pid runs, and, where start is given and
+// can be compared (Windows), began then: a pid used again by another process
+// is not it. One that cannot be told runs.
+func Alive(pid int, start string) bool {
+	alive, _ := processState(pid, start)
+	return alive
+}
+
+// ProgramOf is the program the process pid runs, "" when it cannot be read.
+func ProgramOf(pid int) string {
+	alive, program := processState(pid, "")
+	if !alive {
+		return ""
+	}
+	return program
+}

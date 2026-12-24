@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -21,8 +20,8 @@ import (
 const noticesUsage = `
 What waits for you, or needs your care, on this machine:
   ruki-station notices
-  ruki-station notices --install --profile <id> [--preview] [--claude <claude.exe>]
-  ruki-station notices --uninstall --profile <id> | --all [--preview]
+  ruki-station notices --install [--talk] --profile <id> [--preview] [--claude <claude.exe>]
+  ruki-station notices --uninstall [--talk] --profile <id> | --all [--preview]
   ruki-station notices --off | --on --profile <id>
 
 It says, in a line or a few: a preview of the config group to approve,
@@ -30,8 +29,9 @@ settings in conflict between the machines, changes that wait for a word in a
 profile config apply was run over, a settings file that does not read or lost
 most of what it held, a group that has not synchronized well for a day, or a
 profile whose settings or MCP servers the scheduled cycle has not brought
-together for as long, once it was seen so an hour before, and what the group published since it was last said
-that widens what a profile may do. It says nothing when there is nothing, never
+together for as long, once it was seen so an hour before, what the group published since it was last said
+that widens what a profile may do, and a disk too full for the conversations that came (once a day at a
+session's start). It says nothing when there is nothing, never
 a value, and changes nothing but its own notes of what was seen. Each line names the command that looks at it.
 
 A session is told by itself once its profile has the entry: one hook of its
@@ -50,12 +50,23 @@ With --hook it is what a Claude Code session start runs (--home names this
 program's folder): the same lines on the owner's screen and for Claude, in the
 form such a hook prints. It always ends well, within two seconds, and says
 nothing in a session that nobody attends, as that of claude -p.
+
+--install --talk turns on, for the profile on every machine, three more
+hooks, and puts them in this machine's settings file as the notices' entry
+goes: off until then, one profile at a time. In a window left open here
+behind what your other machine said since, each prompt typed is stopped, and
+you are told to leave with /exit and open the conversation again; what
+Claude Code starts by itself goes on, a paste does not. /compact is stopped
+there too. At /exit, a note lets the next turn of the conversations group
+place what came at once, and that turn is started. A window that went on
+apart on both machines is told once for each conversation, not each window.
+--uninstall --talk takes the three out and turns them off; --uninstall alone
+takes every hook of this program out. An older release given them says
+nothing and stops nothing.
 `
 
 const (
-	// hookInput bounds what is read of a hook's input, and noticesLog what is
-	// kept of the hook's own faults.
-	hookInput  = 64 << 10
+	// noticesLog is what is kept of the hook's own faults.
 	noticesLog = 64 << 10
 )
 
@@ -88,6 +99,8 @@ func noticesRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// Asked by a person it is answered, the profile's notices off or on; and
 	// what is said once at a session's start is not said by this.
 	w := st.WhatWaits(context.Background(), sessionFolder(st.UserHome), time.Now())
+	// A person asking is told what a session's start says once a day.
+	w.DiskToldToday = false
 	if lines, _ := notices.Lines(w.Waiting); len(lines) > 0 {
 		fmt.Fprintln(stdout, notices.Text(lines))
 	} else {
@@ -97,8 +110,8 @@ func noticesRun(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 }
 
 const noticesArgs = `usage: ruki-station notices
-       ruki-station notices --install --profile <id> [--preview] [--claude <claude.exe>]
-       ruki-station notices --uninstall --profile <id> | --all [--preview]
+       ruki-station notices --install [--talk] --profile <id> [--preview] [--claude <claude.exe>]
+       ruki-station notices --uninstall [--talk] --profile <id> | --all [--preview]
        ruki-station notices --off | --on --profile <id>
 `
 
@@ -116,6 +129,7 @@ func noticesEntry(args []string, stdout, stderr io.Writer) int {
 	all := fs.Bool("all", false, "with --uninstall, every profile it was put in")
 	preview := fs.Bool("preview", false, "say what it would do, changing nothing")
 	claude := fs.String("claude", "", "the real Claude Code")
+	talking := fs.Bool("talk", false, "the conversations' hooks alone")
 	ways := 0
 	err := fs.Parse(args)
 	for _, way := range []bool{*install, *uninstall, *off, *on} {
@@ -124,7 +138,8 @@ func noticesEntry(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	switch {
-	case err != nil, fs.NArg() != 0, ways != 1, (*id == "") != *all, *all && !*uninstall, !*install && *claude != "", (*off || *on) && *preview:
+	case err != nil, fs.NArg() != 0, ways != 1, (*id == "") != *all, *all && !*uninstall, !*install && *claude != "", (*off || *on) && *preview,
+		*talking && (*off || *on || *all):
 		fmt.Fprint(stderr, noticesArgs)
 		return 2
 	}
@@ -137,6 +152,9 @@ func noticesEntry(args []string, stdout, stderr io.Writer) int {
 	defer stop()
 	if *off || *on {
 		return noticesSwitch(ctx, st, *id, *on, stdout, stderr)
+	}
+	if *talking {
+		return talkEntries(ctx, st, *id, *install, *claude, *preview, stdout, stderr)
 	}
 	if *install {
 		program := st.ClaudeCode()
@@ -171,7 +189,78 @@ func noticesEntry(args []string, stdout, stderr io.Writer) int {
 		}
 		sayInstalled(stdout, r, out, *preview)
 	}
+	if !*preview && len(ids) > 0 {
+		// No window here is stopped until the next turn says so again
+		// (research 79, S11).
+		_ = st.ClearTalkBehind()
+	}
 	return code
+}
+
+// talkEntries turns the conversations' hooks of a profile on, and puts them
+// in this machine's settings file, or takes them out and turns them off
+// (research 79).
+func talkEntries(ctx context.Context, st station.Station, id string, install bool, claude string, preview bool, stdout, stderr io.Writer) int {
+	var r apply.Run
+	var out apply.Result
+	var err error
+	if install {
+		program := st.ClaudeCode()
+		if claude != "" {
+			if program, err = filepath.Abs(claude); err != nil {
+				return fail(stderr, err)
+			}
+		}
+		r, out, err = st.InstallTalk(ctx, id, program, preview)
+	} else {
+		r, out, err = st.UninstallTalk(ctx, id, preview)
+		if !preview {
+			// No window here is stopped until the next turn says so again
+			// (research 79, S11).
+			_ = st.ClearTalkBehind()
+		}
+	}
+	if err != nil {
+		if out.Entry == apply.EntryPut || out.Entry == apply.EntryTaken {
+			// What was done of the file is said, then what was not.
+			sayTalkFile(stdout, r, out, install, preview)
+		}
+		return workspaceFail(configCmd, stderr, err)
+	}
+	sayTalkFile(stdout, r, out, install, preview)
+	switch {
+	case preview:
+	case install:
+		fmt.Fprintf(stdout, "They are on for the profile %s, for every machine once the next config cycle sends it.\n", id)
+	default:
+		fmt.Fprintf(stdout, "They are off for the profile %s, for every machine once the next config cycle sends it.\n", id)
+	}
+	return 0
+}
+
+// sayTalkFile says what became of the conversations' hooks in one profile's
+// settings file.
+func sayTalkFile(stdout io.Writer, r apply.Run, out apply.Result, install, preview bool) {
+	said := saidEntry(out.Entry, preview)
+	if said == "" {
+		said = map[bool]string{true: "there already, as they should be", false: "not in it"}[install]
+	}
+	if !strings.HasPrefix(said, "would ") {
+		said = "are " + said
+	}
+	fmt.Fprintf(stdout, "%s: the conversations' hooks %s.\n", r.File, said)
+	if out.Entry == apply.EntryPut {
+		fmt.Fprintf(stdout, "  %s\n  Three more hooks: a prompt's (UserPromptSubmit), a /compact's asked for (PreCompact, manual) and a session's end (SessionEnd), and nothing else of the file.\n", *r.Talk)
+		if r.NoHooks() {
+			fmt.Fprintln(stdout, "  The file turns every hook off (disableAllHooks): no session of it runs these until it does not.")
+		}
+		if out.EntryUnseen {
+			fmt.Fprintln(stdout, "  Claude Code was not asked about them: the one installed runs the hooks of a file it is asked about.")
+		}
+	}
+	if out.Copy != "" {
+		fmt.Fprintf(stdout, "  What the file held is in %s.\n", out.Copy)
+	}
 }
 
 // sayInstalled says what became of the entry in one profile's settings file.
@@ -245,8 +334,12 @@ func noticesHook(args []string, stdin io.Reader, stdout io.Writer) int {
 	fs.SetOutput(io.Discard)
 	fs.Bool("hook", false, "")
 	home := fs.String("home", "", "")
+	talking := fs.Bool("talk", false, "")
 	if err := fs.Parse(args); err != nil || *home == "" || !filepath.IsAbs(*home) {
 		return 0
+	}
+	if *talking {
+		return talkHook(*home, stdin, stdout)
 	}
 	defer func() {
 		if r := recover(); r != nil {
@@ -266,7 +359,11 @@ func noticesHook(args []string, stdin io.Reader, stdout io.Writer) int {
 	}
 	ctx, stop := context.WithTimeout(context.Background(), noticesTime)
 	defer stop()
-	source := hookSource(stdin)
+	in, err := hookInputWithin(stdin, hookWait)
+	if err != nil {
+		in = talkInput{}
+	}
+	source := in.Source
 	// RUKI_STATION_HOME is not read: a settings file sets it for a session's
 	// programs.
 	w := station.Station{Home: *home, UserHome: user}.WhatWaits(ctx, sessionFolder(user), time.Now())
@@ -277,7 +374,18 @@ func noticesHook(args []string, stdin io.Reader, stdout io.Writer) int {
 		logNotices(*home, fmt.Sprintf("not read: %v", w.Unread))
 	}
 	lines, all := notices.Lines(w.Waiting)
-	out, err := notices.Hook(lines, programSaid(os.Executable()))
+	// A conversation behind what another machine said is told so as it opens,
+	// on the screen alone (research 79): not after a compaction.
+	word := ""
+	if source == "startup" || source == "resume" {
+		// Only where the profile has the conversations' hooks: there the stop
+		// and the note at /exit make the words true (F5).
+		st := station.Station{Home: *home, UserHome: user}
+		if word = openWord((&talkHookRun{home: *home, st: st}).named(in)); word != "" && !st.TalkHooksOn(sessionFolder(user)) {
+			word = ""
+		}
+	}
+	out, err := notices.HookWith(word, lines, programSaid(os.Executable()))
 	if err != nil {
 		logNotices(*home, err.Error())
 		return 0
@@ -317,31 +425,19 @@ func programSaid(path string, err error) string {
 // that is not known.
 func within(most time.Duration, do func() error) error {
 	done := make(chan error, 1)
-	go func() { done <- do() }()
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				done <- fmt.Errorf("stopped: %v", r)
+			}
+		}()
+		done <- do()
+	}()
 	select {
 	case err := <-done:
 		return err
 	case <-time.After(most):
 		return nil
-	}
-}
-
-// hookSource is why the session starts, as the hook's input says it, "" when
-// it does not, in time.
-func hookSource(stdin io.Reader) string {
-	said := make(chan string, 1)
-	go func() {
-		var in struct {
-			Source string `json:"source"`
-		}
-		_ = json.NewDecoder(io.LimitReader(stdin, hookInput)).Decode(&in)
-		said <- in.Source
-	}()
-	select {
-	case s := <-said:
-		return s
-	case <-time.After(hookWait):
-		return ""
 	}
 }
 

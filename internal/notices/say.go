@@ -61,6 +61,16 @@ type Waiting struct {
 	Servers Servers
 	// Files are the files of the profiles that something is said of.
 	Files Files
+	// DiskShort is how many bytes more the disk should have free for what came
+	// of the conversations to be put together and added here: its floor keeps
+	// them out (the owner's decision of 2026-12-23). A session's start says it
+	// once a day or so: DiskToldToday is set when it was said in that time.
+	DiskShort     uint64
+	DiskToldToday bool
+	// Leftover are the registrations of Claude Code that do not read and were
+	// written before this machine last started, by their path: taken for
+	// sessions gone with it, and left where they are (research 79). Said once.
+	Leftover []string
 	// WidenedUnknown is set when what was last said of it does not read: what
 	// is new cannot be told.
 	WidenedUnknown bool
@@ -396,6 +406,19 @@ func Lines(w Waiting) (lines []Line, all bool) {
 	for _, l := range w.Files.told() {
 		add(lookFiles, "%s", l)
 	}
+	if w.DiskShort > 0 && !w.DiskToldToday {
+		add("ruki-station conversations shadow", "the disk is too full for what came of the conversations from your other machine: free %.1f GB more on it for them to be put together and added here",
+			float64(w.DiskShort)/(1<<30))
+	}
+	if n := len(w.Leftover); n > 0 {
+		more := ""
+		if n > 1 {
+			more = fmt.Sprintf(" and %d more", n-1)
+		}
+		add("ruki-station conversations shadow", "%s of Claude Code %s not read and %s written before this machine last started, as a power cut leaves one: taken for %s gone with it, and left where %s: %s%s",
+			map[bool]string{true: "a registration", false: fmt.Sprintf("%d registrations", n)}[n == 1], map[bool]string{true: "does", false: "do"}[n == 1],
+			map[bool]string{true: "was", false: "were"}[n == 1], map[bool]string{true: "a session", false: "sessions"}[n == 1], map[bool]string{true: "it is", false: "they are"}[n == 1], w.Leftover[0], more)
+	}
 	for _, v := range w.Widened {
 		add("ruki-station config versions profiles/"+v.Profile+"/settings.json", "what %s may do grew since this was last said: %s", the(v.Profile), counted(v.Kinds))
 		if !id.MatchString(v.Profile) {
@@ -459,6 +482,25 @@ func context(lines []Line, program string) string {
 		b.WriteString("\n- " + l.What + ". To look, changing nothing: " + l.Command)
 	}
 	return b.String()
+}
+
+// HookWith is Hook with word said first, on the owner's screen alone, as a
+// conversation behind what another machine said opens (research 79): shown,
+// never written, and nothing of it for Claude. "" says none.
+func HookWith(word string, lines []Line, program string) (string, error) {
+	if word == "" {
+		return Hook(lines, program)
+	}
+	out := map[string]any{"systemMessage": word}
+	if len(lines) > 0 {
+		out["systemMessage"] = word + "\n" + text(lines)
+		out["hookSpecificOutput"] = map[string]string{"hookEventName": "SessionStart", "additionalContext": context(lines, program)}
+	}
+	data, err := json.Marshal(out)
+	if err != nil {
+		return "", fmt.Errorf("notices: %w", err)
+	}
+	return string(data), nil
 }
 
 // Hook is what a SessionStart hook prints for lines: the same on the owner's

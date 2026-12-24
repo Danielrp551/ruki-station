@@ -42,3 +42,24 @@ func TestOurs(t *testing.T) {
 		}
 	}
 }
+
+// The conversations' entry is the notices' with --talk last, known as one.
+func TestTalkEntry(t *testing.T) {
+	t.Parallel()
+	e, err := TalkEntry(`C:\Users\Person\AppData\Local\Programs\ruki-station\ruki-station.exe`, `C:\Users\Person\.ruki-station`)
+	if err != nil || !Ours(e) || !strings.Contains(e, `"args":["notices","--hook","--home","C:\\Users\\Person\\.ruki-station","--talk"]`) {
+		t.Errorf("%s, %v", e, err)
+	}
+	if e, err := TalkEntry(`C:\src\ruki-station.exe`, `C:\x`); err == nil {
+		t.Errorf("a program installed nowhere: %s", e)
+	}
+	// The conversations' handlers are told from the notices' one, which is
+	// Ours too but has no --talk (found by the mutations of 15c).
+	if !OursTalking(e) {
+		t.Errorf("the conversations' entry is not known as theirs: %s", e)
+	}
+	n, err := Entry(`C:\Users\Person\AppData\Local\Programs\ruki-station\ruki-station.exe`, `C:\Users\Person\.ruki-station`)
+	if err != nil || !Ours(n) || OursTalking(n) {
+		t.Errorf("the notices' entry taken for the conversations': %s, %v", n, err)
+	}
+}

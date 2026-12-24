@@ -60,6 +60,10 @@ type Run struct {
 	// file beside what is declared: nil leaves what there is of it, and one
 	// that says nothing takes it out (Policy.Ours tells it).
 	Entry *string
+	// Talk is its handler of the conversations (research 79), in the hooks
+	// of a prompt, of a /compact asked for, and of a session's end, the same
+	// way.
+	Talk *string
 	// Quiet is how long the file must have been still before it is read, and
 	// Patience how long a run waits for that.
 	Quiet, Patience time.Duration
@@ -541,8 +545,10 @@ func (r Run) pass(ctx context.Context, s store, g *progress, out *Result) error 
 		// did not end whole.
 		f.Applied = r.now().UTC()
 	}
-	if r.Entry != nil {
-		f.entryDone(out.Entry, *r.Entry != "", r.now())
+	if r.Entry != nil || r.Talk != nil {
+		// The conversations' handlers count as the notices' entry does, in a
+		// profile with the notices off too (the review of 15c, F6).
+		f.entryDone(out.Entry, r.puts(), r.now())
 		f.EntryAsked = out.entryAsked
 	}
 	if key != "" {

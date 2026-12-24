@@ -58,3 +58,43 @@ func TestPutEntry(t *testing.T) {
 		}
 	}
 }
+
+// The /compact entry goes in a group of its matcher alone (research 79): one
+// of ours in a group of another matcher, or of none, is put in its own; one
+// there already is left; and taken out, the file is as it was.
+func TestPutEntryForAMatcher(t *testing.T) {
+	t.Parallel()
+	const entry = `{"type":"command","command":"C:\\\\P\\\\ruki.exe","args":["notices","--talk"],"timeout":10}`
+	ours := func(h string) bool { return strings.Contains(h, "ruki.exe") }
+	const mine = `{"type":"command","command":"mine.exe"}`
+	for name, file := range map[string]string{
+		"no hooks":     "{\n  \"language\": \"es\"\n}\n",
+		"other groups": `{"hooks":{"PreCompact":[{"matcher":"auto","hooks":[` + mine + `]}]}}`,
+	} {
+		with, err := PutEntryFor([]byte(file), "PreCompact", "manual", entry, ours)
+		if err != nil || strings.Count(string(with), "ruki.exe") != 1 || !strings.Contains(string(with), `"matcher": "manual"`) {
+			t.Errorf("%s: %v\n%s", name, err, with)
+			continue
+		}
+		if again, err := PutEntryFor(with, "PreCompact", "manual", entry, ours); err != nil || !bytes.Equal(again, with) {
+			t.Errorf("%s, put again: %v\n%s", name, err, again)
+		}
+		if out, err := PutEntryFor(with, "PreCompact", "manual", "", ours); err != nil || string(out) != file {
+			t.Errorf("%s, taken out: %v\n%q", name, err, out)
+		}
+	}
+	for name, file := range map[string]string{
+		"in a group of none":            `{"hooks":{"PreCompact":[{"hooks":[` + entry + `]}]}}`,
+		"in a group of another matcher": `{"hooks":{"PreCompact":[{"matcher":"auto","hooks":[` + entry + `,` + mine + `]}]}}`,
+	} {
+		out, err := PutEntryFor([]byte(file), "PreCompact", "manual", entry, ours)
+		if err != nil || strings.Count(string(out), "ruki.exe") != 1 || !strings.Contains(string(out), `"matcher": "manual"`) || strings.Count(string(out), "mine.exe") != strings.Count(file, "mine.exe") {
+			t.Errorf("%s: %v\n%s", name, err, out)
+		}
+	}
+	// Of any group, as SessionStart's has been: where it is, it stays.
+	file := `{"hooks":{"SessionStart":[{"matcher":"startup","hooks":[` + entry + `]}]}}`
+	if out, err := PutEntryFor([]byte(file), "SessionStart", "", entry, ours); err != nil || string(out) != file {
+		t.Errorf("of any group: %v\n%s", err, out)
+	}
+}

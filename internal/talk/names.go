@@ -222,6 +222,7 @@ func (s Shadow) carryAll(names []toName, waiting *notes, r *ShadowReport) {
 			}
 			if free < s.Floor+uint64(len(a.lines)) {
 				r.NotAdded[whyNoRoom]++
+				s.short(free, s.Floor+uint64(len(a.lines)))
 				continue
 			}
 		}
