@@ -33,11 +33,13 @@ jobs:
       - run: go vet ./...
       # The workspace cycle's tests run two machines each: on the Windows
       # runner the reconcile package took 390 to 470 seconds before step 11c,
-      # and past go test's 10 minutes after it (166 on a laptop).
-      - run: go test -count=1 -timeout 25m ./...
+      # and past go test's 10 minutes after it (166 on a laptop). The
+      # command line's tests passed 25 minutes there with the repositories'
+      # (step 16a; 490 seconds on a laptop).
+      - run: go test -count=1 -timeout 45m ./...
       - name: race detector
         if: runner.os == 'Linux'
-        run: go test -count=1 -timeout 25m -race ./...
+        run: go test -count=1 -timeout 45m -race ./...
 
   lint:
     name: lint (${{ matrix.goos }})

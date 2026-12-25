@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // lab is a git server of the test's own, over https on this machine (design
@@ -36,6 +37,11 @@ const (
 	goneOwner    = "gone-org"
 	slowOwner    = "slow-org"
 )
+
+// labTime is what a lab clone that must end well is given: the lab's git
+// over CGI is slow on a loaded runner, where one took more than a minute
+// (the CI of 3d96ce1). The clones that must run out of time are given less.
+const labTime = 5 * time.Minute
 
 func newLab(t *testing.T) *lab {
 	t.Helper()

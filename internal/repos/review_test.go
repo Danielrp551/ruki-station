@@ -29,7 +29,7 @@ func TestA1NoCloneInAFolderRead(t *testing.T) {
 		if seen := s.M.Looker().Look(context.Background(), p, Remote{Owner: "example-org", Name: "tool"}); seen.Here != Fenced {
 			t.Errorf("%s is %+v, not fenced", p, seen)
 		}
-		out := s.Clone(context.Background(), choiceOf("example-org", "tool", p), false, time.Minute)
+		out := s.Clone(context.Background(), choiceOf("example-org", "tool", p), false, labTime)
 		if out.Done || out.Failure != FailPath {
 			t.Errorf("a clone at %s did %+v", p, out)
 		}
@@ -58,7 +58,7 @@ func TestA2FloorAtTheCheckout(t *testing.T) {
 	m.Free = func(string) (uint64, error) { return 10<<30 + 20<<20, nil }
 	s := open(t, m)
 	ch := choiceOf("example-org", "big", "big") // says 1 KiB of .git and 1 KiB checked out
-	out := s.Clone(context.Background(), ch, false, time.Minute)
+	out := s.Clone(context.Background(), ch, false, labTime)
 	if out.Done || out.Failure != FailDisk || !strings.Contains(out.Why, "checkout") {
 		t.Fatalf("a checkout past the floor did %+v", out)
 	}
@@ -79,7 +79,7 @@ func TestA3PushingOffReachesNothing(t *testing.T) {
 	s := open(t, m)
 	ch := choiceOf("example-org", "tool", "tool")
 	ch.Repo.NoPush = true
-	if out := s.Clone(context.Background(), ch, false, time.Minute); !out.Done {
+	if out := s.Clone(context.Background(), ch, false, labTime); !out.Done {
 		t.Fatalf("%+v", out)
 	}
 	target := filepath.Join(m.Root, "tool")

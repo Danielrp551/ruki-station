@@ -30,7 +30,7 @@ func TestF2TheClonesOwnFolderIsJudged(t *testing.T) {
 	l.serve(t, "example-org", "py", map[string]string{"pyvenv.cfg": "home = x\n", "a.txt": "a\n"})
 	m := labMachine(t, l, l.git(t, filepath.Join(t.TempDir(), "asked")))
 	s := open(t, m)
-	out := s.Clone(context.Background(), choiceOf("example-org", "py", "work/py"), false, time.Minute)
+	out := s.Clone(context.Background(), choiceOf("example-org", "py", "work/py"), false, labTime)
 	if out.Done || out.Failure != FailPath || !strings.Contains(out.Why, "keeps out") {
 		t.Fatalf("a clone that is a virtual environment did %+v", out)
 	}

@@ -54,7 +54,7 @@ func TestLabClones(t *testing.T) {
 	s := open(t, m)
 	ch := choiceOf("example-org", "tool", "work/example/tool")
 	ch.Repo.NoPush, ch.Repo.Name, ch.Repo.Email = true, "Some One", "some.one@example.org"
-	out := s.Clone(context.Background(), ch, false, time.Minute)
+	out := s.Clone(context.Background(), ch, false, labTime)
 	if !out.Done {
 		t.Fatalf("the clone was not made: %+v", out)
 	}
@@ -84,7 +84,7 @@ func TestLabClones(t *testing.T) {
 	// Made again, it is here already: nothing is done over it. (The lab's
 	// server is in GitHub's place; the repository is told to be GitHub's.)
 	plainGit(t, target, "remote", "set-url", "origin", "https://lab-reader@github.com/example-org/tool.git")
-	if out := s.Clone(context.Background(), ch, false, time.Minute); !out.Done || out.Why != "it is here already" {
+	if out := s.Clone(context.Background(), ch, false, labTime); !out.Done || out.Why != "it is here already" {
 		t.Errorf("a second clone did %+v", out)
 	}
 }
@@ -106,7 +106,7 @@ func TestLabNeverOverAnything(t *testing.T) {
 		if err := make(target); err != nil {
 			t.Fatal(err)
 		}
-		out := s.Clone(context.Background(), choiceOf("example-org", "tool", "tool"), false, time.Minute)
+		out := s.Clone(context.Background(), choiceOf("example-org", "tool", "tool"), false, labTime)
 		if out.Done || out.Failure != FailPath {
 			t.Errorf("a clone over what is there did %+v", out)
 		}
@@ -239,7 +239,7 @@ func TestLabFloor(t *testing.T) {
 	m.Floor = 10 << 30
 	m.Free = func(string) (uint64, error) { return 10<<30 + 1<<20, nil }
 	s := open(t, m)
-	out := s.Clone(context.Background(), choiceOf("example-org", "tool", "tool"), false, time.Minute)
+	out := s.Clone(context.Background(), choiceOf("example-org", "tool", "tool"), false, labTime)
 	if out.Done || out.Failure != FailDisk || out.Short == 0 {
 		t.Fatalf("a clone past the floor did %+v", out)
 	}
@@ -333,7 +333,7 @@ func TestPowerCutAfterTheRename(t *testing.T) {
 	l.serve(t, "example-org", "tool", map[string]string{"a.txt": "a\n"})
 	m := labMachine(t, l, l.git(t, filepath.Join(t.TempDir(), "asked")))
 	s := open(t, m)
-	if out := s.Clone(context.Background(), choiceOf("example-org", "tool", "tool"), false, time.Minute); !out.Done {
+	if out := s.Clone(context.Background(), choiceOf("example-org", "tool", "tool"), false, labTime); !out.Done {
 		t.Fatalf("%+v", out)
 	}
 	s.Close()
@@ -436,7 +436,7 @@ func TestLabTheOwnersIsNotTakenForAClone(t *testing.T) {
 	own := repoAt(t, m.Root, "tool")
 	plainGit(t, own, "remote", "add", "origin", "https://github.com/example-org/tool")
 	s := open(t, m)
-	out := s.Clone(context.Background(), choiceOf("example-org", "tool", "tool"), false, time.Minute)
+	out := s.Clone(context.Background(), choiceOf("example-org", "tool", "tool"), false, labTime)
 	if !out.Done || !out.Already {
 		t.Fatalf("a clone over the owner's repository did %+v", out)
 	}
@@ -464,7 +464,7 @@ func TestLabSomethingCameMeanwhile(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	out := c.Clone(context.Background(), choiceOf("example-org", "tool", "tool").Repo, Remote{Owner: "example-org", Name: "tool"}, "lab-reader", time.Minute)
+	out := c.Clone(context.Background(), choiceOf("example-org", "tool", "tool").Repo, Remote{Owner: "example-org", Name: "tool"}, "lab-reader", labTime)
 	if out.Done || out.Failure != FailPath {
 		t.Fatalf("a clone was put over what came at its path: %+v", out)
 	}
