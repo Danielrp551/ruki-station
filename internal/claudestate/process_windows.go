@@ -142,3 +142,16 @@ func Running() ([]Process, error) {
 	}
 	return out, nil
 }
+
+// StartedAs tells whether p, as Running listed it, began at start, a start
+// as ProcessStart says it: the same process, not another given its pid since.
+func StartedAs(p Process, start string) bool {
+	v, err := strconv.ParseUint(start, 10, 64)
+	if err != nil || v == 0 || p.Started.IsZero() {
+		return false
+	}
+	// Compared as FILETIMEs: one taken to nanoseconds wraps for a value no
+	// clock gives, and two such would compare alike.
+	ft := windows.NsecToFiletime(p.Started.UnixNano())
+	return uint64(ft.HighDateTime)<<32|uint64(ft.LowDateTime) == v
+}

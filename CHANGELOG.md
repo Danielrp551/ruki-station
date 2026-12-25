@@ -492,6 +492,14 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- On Windows, a window told to leave that left at `/exit` is no doubt any
+  more for the conversations' turn once its note is left, for 20 seconds: its
+  registration goes before its SessionEnd hooks run, and its Claude Code ends
+  1.33 s later. A turn that looked then took every conversation for open and
+  placed nothing for two minutes more, so the window, opened again in a
+  minute, was still behind. The process is told by the note's pid and start.
+  A turn that looks before the note is written still waits, as before. The
+  stop's words now say "in a minute or two".
 - A line that Claude Code wrote into a conversation between two parts of an
   addition was followed by the next part, which hid it: the size is now
   checked before each part, and the addition stops there, as a writing that

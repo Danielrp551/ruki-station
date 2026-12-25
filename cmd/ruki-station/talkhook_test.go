@@ -136,7 +136,7 @@ func TestAPromptInAWindowBehindIsStopped(t *testing.T) {
 	if got["decision"] != "block" {
 		t.Fatalf("%v", got)
 	}
-	for _, want := range []string{"went on at your other machine (its last word there at 14:20)", "Ctrl+U", "/exit", "in a minute", "(claude --resume " + hookConv + ")"} {
+	for _, want := range []string{"went on at your other machine (its last word there at 14:20)", "Ctrl+U", "/exit", "in a minute or two", "(claude --resume " + hookConv + ")"} {
 		if !strings.Contains(got["reason"], want) {
 			t.Errorf("no %q in %q", want, got["reason"])
 		}
@@ -380,7 +380,7 @@ func TestAWordAsAWindowBehindOpens(t *testing.T) {
 		}
 		return v.Message, v.Hook.Context
 	}
-	const word = "this window does not have it. Leave with /exit and open it again in a minute."
+	const word = "this window does not have it. Leave with /exit and open it again in a minute or two."
 	if said, _ := open(test, "startup"); strings.Contains(said, word) {
 		t.Fatalf("with the hooks off: %s", said)
 	}

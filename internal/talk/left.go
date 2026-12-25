@@ -98,12 +98,51 @@ func (s Shadow) loadLeft(bt *behindTurn) {
 		data, err := atomicfile.ReadFileLimit(path, 64<<10)
 		var n Left
 		at := now.UnixNano()
-		if err != nil || json.Unmarshal(data, &n) != nil || at-n.At > int64(leftKept) || n.At > at+int64(time.Minute) {
+		if err != nil || json.Unmarshal(data, &n) != nil || n.At < at-int64(leftKept) || n.At > at+int64(time.Minute) {
 			bt.gone = append(bt.gone, path)
 			continue
 		}
 		bt.left[strings.ToLower(n.File)] = n
 	}
+}
+
+// leavingFor is how long after a window left at /exit its Claude Code,
+// running on with no registration while its SessionEnd hooks run, is no
+// doubt (research 85, 15c1): they ran 1.33 s, and the hooks' budget is 2 s.
+// Past it, a process still running is a doubt again: nothing holds the
+// conversation it had open but lately and untouched. Shorter than the 30 s a
+// Claude Code is given to register, so that a process given the note's pid
+// since is too young to be a doubt.
+const leavingFor = 20 * time.Second
+
+// LeftIn are the notes left at /exit in dir in the last leavingFor, that name
+// a process and its start: for the reading of the windows open, where a
+// window that left is no doubt while its SessionEnd hooks still run (research
+// 85).
+func LeftIn(dir string, now time.Time) []Left {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	at := now.UnixNano()
+	var out []Left
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") || strings.HasPrefix(e.Name(), atomicfile.TempPrefix) {
+			continue
+		}
+		data, err := atomicfile.ReadFileLimit(filepath.Join(dir, e.Name()), 64<<10)
+		var n Left
+		if err != nil || json.Unmarshal(data, &n) != nil {
+			continue
+		}
+		// Written so that no time a note says wraps around (the second review of
+		// 15c1): a note's time is the file's word.
+		if n.At < at-int64(leavingFor) || n.At > at+int64(time.Minute) || n.PID <= 0 || n.Start == "" {
+			continue
+		}
+		out = append(out, n)
+	}
+	return out
 }
 
 // leftHonored tells whether the note left at /exit for file lets a writing go

@@ -206,7 +206,10 @@ func (s Station) talkShadow(root, machine, projects string, profiles []claudesta
 		Projects: projects, Machine: machine, CutPath: s.talkPath("cut.json"), Free: diskspace.Free,
 		Floor: max(floorOf(s.Talk().syncDir()), floorOf(projects)), RecheckAfter: talkRecheck,
 		Open: func() (map[string]bool, error) {
-			o := claudestate.ReadOpen(profiles, processes, time.Now())
+			// A window that left at /exit runs on with no registration while
+			// its SessionEnd hooks do: no doubt (research 85, 15c1).
+			leaving := leavingOf(func() []talk.Left { return talk.LeftIn(s.talkPath("exits"), time.Now()) })
+			o := claudestate.ReadOpenLeaving(profiles, processes, leaving, time.Now())
 			last = o
 			for _, f := range o.Leftover {
 				leftover[f] = true
@@ -219,6 +222,20 @@ func (s Station) talkShadow(root, machine, projects string, profiles []claudesta
 		Windows: func(id string) []talk.Window { return talkWindows(last, id) },
 		Alive:   claudestate.Alive}
 	return sh, func() []string { return slices.Sorted(maps.Keys(leftover)) }
+}
+
+// leavingOf tells a Claude Code process that left at /exit by the notes
+// left: its pid and its start, as the note recorded them. The notes are read
+// once, when a process with no registration is first asked about.
+func leavingOf(read func() []talk.Left) func(claudestate.Process) bool {
+	var notes []talk.Left
+	done := false
+	return func(p claudestate.Process) bool {
+		if !done {
+			notes, done = read(), true
+		}
+		return slices.ContainsFunc(notes, func(n talk.Left) bool { return n.PID == p.PID && claudestate.StartedAs(p, n.Start) })
+	}
 }
 
 // talkWindows are the windows o found registered for the conversation id,

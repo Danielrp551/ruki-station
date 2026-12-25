@@ -34,3 +34,7 @@ func processCheck(pid int, procStart string) (bool, string, startCheck) {
 // ProcessStart is when the process pid began, in the form Claude Code records
 // it: not documented outside Windows, so "", never compared.
 func ProcessStart(int) string { return "" }
+
+// StartedAs tells whether p began at start, a start as ProcessStart says it:
+// never outside Windows, where ProcessStart says none.
+func StartedAs(Process, string) bool { return false }

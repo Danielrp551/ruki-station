@@ -936,11 +936,12 @@ nobody wrote it in the last minute; and when the disk keeps its floor (a
 twentieth of the disk, never less than 20 GB nor more than 50 GB; when it
 keeps what came out, the notices say how much to free, once a day). If
 anything cannot be told about what is open here (a registration that does not
-read, a Claude Code running with no registration here), every conversation is
-taken for open. The writing is noted first, so that a turn stopped in the
-middle is finished or taken back at the next, before anything is cut; the file
-is opened sharing all, and only to add at its end; what was written is read
-back, and the file is given the time of its last line. A conversation opened
+read, a Claude Code running with no registration here, but for a window that
+has just left, below), every conversation is taken for open. The writing is
+noted first, so that a turn stopped in the middle is finished or taken back
+at the next, before anything is cut; the file is opened sharing all, and
+only to add at its end; what was written is read back, and the file is given
+the time of its last line. A conversation opened
 while it was written is said, with what to do (leave it and open it again).
 
 Claude Code shows the chain of messages that ends at the last one: a word
@@ -991,23 +992,28 @@ it: Claude Code read the file when it opened, and goes on from there. In a
 profile where you turn it on, with `notices --install --talk --profile <id>`
 (one profile at a time, for every machine), each prompt typed there is
 stopped, with the words to go on: copy what you typed, leave with `/exit`,
-and open the conversation again in a minute. What Claude Code starts by
-itself goes on: a task's or an agent's report, a message of another session,
-a cron's or a `/loop`'s firing, any prompt that begins with a tag but a
-paste's. A `/compact` asked for there is stopped too. A window that went on
+and open the conversation again in a minute or two. What Claude Code starts
+by itself goes on: a task's or an agent's report, a message of another
+session, a cron's or a `/loop`'s firing, any prompt that begins with a tag but
+a paste's. A `/compact` asked for there is stopped too. A window that went on
 apart from the other machine, both having said something, is told once for
 each conversation (Claude Code keeps its id across `--resume`), and goes on.
-At `/exit` the window leaves a note (`talk\exits`) that lets the next turn
-place what came at once, without waiting for the two minutes after a window
-closes, and that turn is started; a window registered no later than half a
-second after a writing ended, which may have read the file just before it,
-is stopped too, for as long as it runs. So is one that `/resume`s or picks
-the conversation in the two seconds or so after a writing: its registration
-keeps the time it was first made, an old one, and a stop that is not needed
-is the safe side. Such a conversation, as it opens in a profile with
-these hooks, is said so on the screen by the notices' hook. Each turn of the
-group, right after placing, leaves `talk\behind.json` for these hooks: it
-names a conversation
+At `/exit` the window leaves a note (`talk\exits`) that lets a turn place
+what came as soon as the window's Claude Code has ended, without waiting for
+the two minutes after a window closes, and a turn is started (when a turn is
+running then, the next minute's takes the note). On Windows, once the note is
+left, that window's Claude Code, which runs on for a second or so with no
+registration while its last hooks do, is not taken for a doubt for 20
+seconds; a turn that looked in the moment before the note was left still
+holds every conversation two minutes more. A window registered
+no later than half a second after a writing ended, which may have read the
+file just before it, is stopped too, for as long as it runs. So is one that
+`/resume`s or picks the conversation in the two seconds or so after a
+writing: its registration keeps the time it was first made, an old one, and
+a stop that is not needed is the safe side. Such a conversation, as it opens
+in a profile with these hooks, is said so on the screen by the notices'
+hook. Each turn of the group, right after placing, leaves
+`talk\behind.json` for these hooks: it names a conversation
 only while its window is open here, or was in the last two minutes, or wrote
 it in the last minute, and only where the other machine said something;
 never for a doubt or what does not pass by itself. It holds five minutes;

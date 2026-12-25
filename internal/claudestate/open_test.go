@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -185,6 +186,31 @@ func TestAClaudeCodeWithNoRegistrationIsADoubt(t *testing.T) {
 	// The programs running that cannot be listed: a doubt.
 	if o := ReadOpen([]Profile{p}, func() ([]Process, error) { return nil, errors.New("refused") }, now); len(o.Doubts) != 1 {
 		t.Errorf("%+v", o)
+	}
+}
+
+// A Claude Code with no registration that left at /exit is no doubt: its
+// registration goes before its SessionEnd hooks run (research 85, 15c1). Only
+// the one named: another unregistered one still is.
+func TestAWindowThatLeftIsNoDoubt(t *testing.T) {
+	pid := claudeRunning(t)
+	p := profileWith(t, registration(pid, "c1", ""))
+	now := time.Now()
+	native := `C:\Users\x\.local\bin\claude.exe`
+	gone := Process{PID: 9001, Parent: 1, Program: native, Started: now.Add(-time.Minute)}
+	other := Process{PID: 9003, Parent: 1, Program: native, Started: now.Add(-time.Minute)}
+	leaving := func(q Process) bool { return q.PID == 9001 }
+	o := ReadOpenLeaving([]Profile{p}, func() ([]Process, error) { return []Process{gone}, nil }, leaving, now)
+	if len(o.Doubts) != 0 || !slices.Equal(o.Leaving, []int{9001}) || !o.IDs["c1"] {
+		t.Errorf("the window that left: %+v", o)
+	}
+	o = ReadOpenLeaving([]Profile{p}, func() ([]Process, error) { return []Process{gone, other}, nil }, leaving, now)
+	if len(o.Doubts) != 1 || !strings.Contains(o.Doubts[0], "pid 9003") || !slices.Equal(o.Leaving, []int{9001}) {
+		t.Errorf("another beside it: %+v", o)
+	}
+	// With no leaving, as ReadOpen: a doubt, as before.
+	if o := ReadOpenLeaving([]Profile{p}, func() ([]Process, error) { return []Process{gone}, nil }, nil, now); len(o.Doubts) != 1 || len(o.Leaving) != 0 {
+		t.Errorf("none leaving: %+v", o)
 	}
 }
 

@@ -64,8 +64,8 @@ var (
 // The words said (D15c-2: English, as all of Ruki Station).
 const (
 	behindSaid = "Ruki Station: this conversation went on at your other machine%s, and this window does not have it."
-	stopSaid   = behindSaid + " To keep what you typed, copy it; clear the box (Ctrl+U), leave with /exit, and open it again in a minute (%s --resume %s)."
-	openSaid   = behindSaid + " Leave with /exit and open it again in a minute."
+	stopSaid   = behindSaid + " To keep what you typed, copy it; clear the box (Ctrl+U), leave with /exit, and open it again in a minute or two (%s --resume %s)."
+	openSaid   = behindSaid + " Leave with /exit and open it again in a minute or two."
 	// unattendedSaid is for a program: no box, no /exit.
 	unattendedSaid = "Ruki Station: this conversation went on at another machine and is open here; what came is added once no window here has it open."
 	partedSaid     = "Ruki Station: this conversation went on at your other machine too%s, apart from this window: what is said here and there are two conversations now, and neither has what the other said."

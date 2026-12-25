@@ -64,6 +64,9 @@ type Opened struct {
 	// power cut leaves one in zeros (research 79). They are no doubt, and
 	// are left where they are.
 	Leftover []string
+	// Leaving are the Claude Code processes running with no registration
+	// that left at /exit (ReadOpenLeaving): no doubt, by their pid.
+	Leaving []int
 }
 
 // Window is a Claude Code process registered for a conversation: its pid,
@@ -99,15 +102,29 @@ const registerWithin = 30 * time.Second
 // registration left by a power cut). It is said in Leftover. Where the start
 // cannot be told, it is a doubt, as before.
 func ReadOpen(profiles []Profile, processes func() ([]Process, error), now time.Time) Opened {
+	return ReadOpenLeaving(profiles, processes, nil, now)
+}
+
+// ReadOpenLeaving is ReadOpen, but a Claude Code running with no registration
+// that leaving names is no doubt: a window that left at /exit, in the moment
+// after. Its registration is gone before its SessionEnd hooks run, and its
+// process ends after them, 1.33 s later at a named window's /exit (research
+// 85); a turn that looked then waited two minutes more for every
+// conversation. leaving must name such a process only for a short while
+// after it left (talk.LeftIn: 20 s), shorter than registerWithin: one that
+// runs on longer is a doubt again, and one given its pid since is younger
+// than a doubt can be. leaving nil names none.
+func ReadOpenLeaving(profiles []Profile, processes func() ([]Process, error), leaving func(Process) bool, now time.Time) Opened {
 	boot, ok := BootTime()
 	if !ok {
 		boot = time.Time{}
 	}
-	return readOpen(profiles, processes, now, boot)
+	return readOpenWith(profiles, processes, leaving, now, boot)
 }
 
-// readOpen is ReadOpen, the machine started at boot; zero is not known.
-func readOpen(profiles []Profile, processes func() ([]Process, error), now, boot time.Time) Opened {
+// readOpenWith is ReadOpenLeaving, the machine started at boot; zero is not
+// known.
+func readOpenWith(profiles []Profile, processes func() ([]Process, error), leaving func(Process) bool, now, boot time.Time) Opened {
 	o := Opened{IDs: map[string]bool{}, Windows: map[string][]Window{}}
 	// leftover tells a registration that does not read and was written
 	// before the machine started: said, and no doubt.
@@ -209,6 +226,10 @@ func readOpen(profiles []Profile, processes func() ([]Process, error), now, boot
 			continue
 		}
 		if p.Started.IsZero() || now.Sub(p.Started) < registerWithin {
+			continue
+		}
+		if leaving != nil && leaving(p) {
+			o.Leaving = append(o.Leaving, p.PID)
 			continue
 		}
 		doubt("Claude Code runs with no registration here (pid %d, %s): its config folder may be elsewhere", p.PID, p.Program)

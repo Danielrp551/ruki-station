@@ -31,7 +31,7 @@ func TestARegistrationLeftByAPowerCut(t *testing.T) {
 			if err := os.Chtimes(f, c.written, c.written); err != nil {
 				t.Fatal(err)
 			}
-			o := readOpen([]Profile{p}, nil, time.Now(), c.boot)
+			o := readOpenWith([]Profile{p}, nil, nil, time.Now(), c.boot)
 			// Said by the folder's real path: the tests' own may be given by
 			// its short name (C:\Users\ABCDEF~1\..., as the gate gives it).
 			real, err := RealPath(filepath.Dir(f))
@@ -64,7 +64,7 @@ func TestALeftoverBesideALiveSession(t *testing.T) {
 	if err := os.Chtimes(filepath.Join(p.ConfigDir, "sessions", "1.json"), old, old); err != nil {
 		t.Fatal(err)
 	}
-	o := readOpen([]Profile{p}, nil, time.Now(), time.Now().Add(-time.Hour))
+	o := readOpenWith([]Profile{p}, nil, nil, time.Now(), time.Now().Add(-time.Hour))
 	if runtime.GOOS == "windows" {
 		// "x" is a start not understood: a doubt of its own, not the leftover's.
 		if len(o.Doubts) != 1 || strings.Contains(o.Doubts[0], "1.json") || len(o.Leftover) != 1 {
@@ -153,7 +153,7 @@ func TestARegistrationIsReadAgainForAMoment(t *testing.T) {
 				}
 			}
 		}
-		if o := readOpen([]Profile{p}, nil, time.Now(), time.Time{}); len(o.Doubts) != 0 || !o.IDs["c1"] || reads != at {
+		if o := readOpenWith([]Profile{p}, nil, nil, time.Now(), time.Time{}); len(o.Doubts) != 0 || !o.IDs["c1"] || reads != at {
 			t.Fatalf("written at the reading %d, %d readings: %+v", at, reads, o)
 		}
 	}
@@ -162,7 +162,7 @@ func TestARegistrationIsReadAgainForAMoment(t *testing.T) {
 	if err := os.WriteFile(f, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if o := readOpen([]Profile{p}, nil, time.Now(), time.Time{}); len(o.Doubts) != 1 || reads < 2 {
+	if o := readOpenWith([]Profile{p}, nil, nil, time.Now(), time.Time{}); len(o.Doubts) != 1 || reads < 2 {
 		t.Fatalf("%d readings: %+v", reads, o)
 	}
 }

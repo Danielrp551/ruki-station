@@ -3,6 +3,8 @@ package talk
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -352,6 +354,46 @@ func TestANoteLeftAtExit(t *testing.T) {
 				t.Fatalf("the note kept: %v", kept)
 			}
 		})
+	}
+}
+
+// The notes left at /exit are read for the windows that left: those that
+// name a process and its start, left in the last 20 s and not from the
+// future; not a temporary file, nor one not named .json, nor one that does
+// not read (research 85, 15c1).
+func TestLeftIn(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	write := func(id string, pid int, start string, at time.Time) {
+		t.Helper()
+		n := Left{File: "C--src-demo/" + id + ".jsonl", ID: "f-1", Size: 1, Mtime: 1, At: at.UnixNano(), PID: pid, Start: start}
+		if err := WriteLeft(dir, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("aaaaaaaa-0000-4000-8000-000000000001", 11, "133", now)
+	write("aaaaaaaa-0000-4000-8000-000000000002", 12, "", now)                         // no start
+	write("aaaaaaaa-0000-4000-8000-000000000003", 0, "133", now)                       // no process
+	write("aaaaaaaa-0000-4000-8000-000000000004", 14, "133", now.Add(-30*time.Second)) // 30 s ago
+	write("aaaaaaaa-0000-4000-8000-000000000006", 16, "133", now.Add(-10*time.Second)) // 10 s ago
+	far := Left{File: "C--src-demo/aaaaaaaa-0000-4000-8000-000000000007.jsonl", ID: "f-1", At: math.MinInt64 + 1, PID: 18, Start: "133"}
+	if err := WriteLeft(dir, far); err != nil { // a time that would wrap around
+		t.Fatal(err)
+	}
+	write("aaaaaaaa-0000-4000-8000-000000000005", 15, "133", now.Add(time.Hour)) // from the future
+	good := fmt.Sprintf(`{"file":"C--src-demo/x.jsonl","pid":17,"start":"133","at":%d}`, now.UnixNano())
+	for name, data := range map[string]string{".tmp-x.json": good, "bad.json": "{", "note.txt": good} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := LeftIn(dir, now)
+	slices.SortFunc(got, func(a, b Left) int { return a.PID - b.PID })
+	if len(got) != 2 || got[0].PID != 11 || got[0].Start != "133" || got[1].PID != 16 {
+		t.Fatalf("%+v", got)
+	}
+	if got := LeftIn(filepath.Join(dir, "none"), now); got != nil {
+		t.Fatalf("no folder: %+v", got)
 	}
 }
 
