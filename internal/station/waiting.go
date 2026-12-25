@@ -31,17 +31,33 @@ type Told struct {
 	notices.Waiting
 	// Off is set when the notices of the session's profile are off.
 	Off bool
-	// remember are what makes what is said once said.
-	remember []func() error
+	// remember are what makes what is said once said; reposRemember, what
+	// makes said the lines of the repositories that were shown.
+	remember      []func() error
+	reposRemember func(notices.ReposShown) error
 }
 
-// Remember makes what widened, said once, said: for who has told it.
-func (t Told) Remember() error {
+// Remember makes what widened, said once, said: for who has told it all.
+func (t Told) Remember() error { return t.spend(true, notices.AllShown()) }
+
+// RememberShown makes said what the lines shown at a session's start said:
+// what is said once, when all of it was shown, and each line of the
+// repositories that was (notices.ShownOf).
+func (t Told) RememberShown(lines []notices.Line, all bool) error {
+	return t.spend(all, notices.ShownOf(t.Waiting, lines))
+}
+
+func (t Told) spend(all bool, shown notices.ReposShown) error {
 	var errs []error
-	for _, remember := range t.remember {
-		if remember != nil {
-			errs = append(errs, remember())
+	if all {
+		for _, remember := range t.remember {
+			if remember != nil {
+				errs = append(errs, remember())
+			}
 		}
+	}
+	if t.reposRemember != nil {
+		errs = append(errs, t.reposRemember(shown))
 	}
 	return errors.Join(errs...)
 }
@@ -50,6 +66,13 @@ func (t Told) Remember() error {
 // the profile whose folder is dir. It takes no lock, reaches no remote and
 // starts nothing; what it has not read when ctx ends is said as unread.
 func (s Station) WhatWaits(ctx context.Context, dir string, now time.Time) Told {
+	return s.WhatWaitsIn(ctx, dir, "", now)
+}
+
+// WhatWaitsIn is WhatWaits for a session opened in the folder cwd, "" for
+// one not known: what is not pushed in a repository it holds is said there
+// (design 83).
+func (s Station) WhatWaitsIn(ctx context.Context, dir, cwd string, now time.Time) Told {
 	var told Told
 	told.Waiting = gather(ctx, []part{
 		{"whether this is told here", func() (func(*notices.Waiting), error) {
@@ -118,6 +141,15 @@ func (s Station) WhatWaits(ctx context.Context, dir string, now time.Time) Told 
 					add(w)
 				}
 				told.remember = append(told.remember, remember)
+			}, err
+		}},
+		{"the repositories", func() (func(*notices.Waiting), error) {
+			add, remember, err := s.reposWait(cwd, now)
+			return func(w *notices.Waiting) {
+				if add != nil {
+					add(w)
+				}
+				told.reposRemember = remember
 			}, err
 		}},
 		{"the skills", func() (func(*notices.Waiting), error) {

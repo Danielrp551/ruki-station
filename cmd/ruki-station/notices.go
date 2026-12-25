@@ -31,7 +31,10 @@ most of what it held, a group that has not synchronized well for a day, or a
 profile whose settings or MCP servers the scheduled cycle has not brought
 together for as long, once it was seen so an hour before, what the group published since it was last said
 that widens what a profile may do, and a disk too full for the conversations that came (once a day at a
-session's start). It says nothing when there is nothing, never
+session's start); and, in the room left at the end, at most three lines of
+the repositories (ruki-station repos): work on no remote in the session's
+folder, here and on the other machine, what no account here reads, what
+came, what waits for a yes, what is gone. It says nothing when there is nothing, never
 a value, and changes nothing but its own notes of what was seen. Each line names the command that looks at it.
 
 A session is told by itself once its profile has the entry: one hook of its
@@ -366,7 +369,7 @@ func noticesHook(args []string, stdin io.Reader, stdout io.Writer) int {
 	source := in.Source
 	// RUKI_STATION_HOME is not read: a settings file sets it for a session's
 	// programs.
-	w := station.Station{Home: *home, UserHome: user}.WhatWaits(ctx, sessionFolder(user), time.Now())
+	w := station.Station{Home: *home, UserHome: user}.WhatWaitsIn(ctx, sessionFolder(user), in.Cwd, time.Now())
 	if w.Off {
 		return 0
 	}
@@ -398,8 +401,9 @@ func noticesHook(args []string, stdin io.Reader, stdout io.Writer) int {
 	}
 	// What is said once is spent once it was said, on a session that starts,
 	// and not on one that goes on after its context was made shorter.
-	if all && (source == "startup" || source == "resume" || source == "clear") {
-		if err := within(saidTime, w.Remember); err != nil {
+	// The repositories' lines are spent by themselves, each as it was shown.
+	if source == "startup" || source == "resume" || source == "clear" {
+		if err := within(saidTime, func() error { return w.RememberShown(lines, all) }); err != nil {
 			logNotices(*home, err.Error())
 		}
 	}

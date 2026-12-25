@@ -8,6 +8,43 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- The repositories follow (design 83, step 16a). Each machine keeps a record
+  of the git repositories below its workspace root, the nested ones too, in
+  the config group's root (`machines/<machine>/repos.json`), carried as a
+  plain file: path, remote as `https://github.com/<owner>/<repo>` (never a
+  user, a password or a token), sizes, who made it, a pushurl that turns
+  pushing off, the repository's own user name and e-mail, Git LFS, what is on
+  no remote as of its time, and the repositories it had and has no more,
+  kept even when its state is lost. The scheduled config cycle, after a cycle
+  that ended well and whole, scans at most every six hours (a scan cut at its
+  time counts for nothing, and is tried again within the hour), and writes
+  the record when it changed, at most as often. `ruki-station repos` says,
+  changing nothing, what is here, what waits, what could not come and why,
+  what is gone, and the work on no remote here and there. `ruki-station repos
+  clone`, in the owner's console, shows the repositories that are not here
+  owner by owner, with the disk that would be left, and asks for the account
+  that reads each owner's here, or `never`; the clone's URL names the
+  account, so that Git Credential Manager picks its credential and may ask to
+  sign in once, in that console (where git's helper is gh, only gh's active
+  account is served); this program never sees a credential, and reads the
+  console only while a question waits. A yes is remembered, and covers later
+  repositories of that owner, cloned by the scheduled config cycle by
+  themselves, one at a time, not on battery nor on a metered connection.
+  Clones go only into a free folder that the rules keep, with no name
+  beginning with a dot on the way but `.github`, never below a repository
+  gone here; beside it first with this program's mark, flushed, then renamed
+  in only while the path is free; git runs in a job of its own (a process
+  group of its own off Windows, when it runs by itself) with nothing that can
+  ask when it runs by itself, https alone and no hook; a time out ends
+  everything it started (in the owner's console off Windows, git alone); the
+  disk's floor is kept through the checkout. What a machine removed or moved
+  is never cloned back there, and the other machine keeps its copy and says
+  so. Nothing is ever pushed, pulled, fetched, switched, stashed or committed
+  in a repository. The notices say, in the room left after the rest, at most
+  three lines, each at most once a day and spent only when shown: the work on
+  no remote in the session's folder, what no account reads, what waits for
+  single sign-on, a disk too full, what came, what waits for a yes, what has
+  no remote, what is gone on the other machine.
 - A group for Claude Code's conversations, `ruki-station conversations`, with
   the workspace's verbs: what a conversation adds is cut into pieces that never
   change, carried by the group as the files of its own root, and put back
@@ -491,6 +528,13 @@ All notable changes to this project are recorded here. The format follows
   reach all three.
 
 ### Fixed
+
+- The workspace group's writer refuses a single file named `.git`, `.svn`,
+  `.hg`, `.jj` or `.bzr` (in any case, as names are compared), and its scan
+  never sends one: a `.git` file written into a folder this machine keeps,
+  as another machine's record could name it, would have made git take that
+  folder for a repository of the file's choosing (found by the independent
+  review of step 16a).
 
 - On Windows, a window told to leave that left at `/exit` is no doubt any
   more for the conversations' turn once its note is left, for 20 seconds: its

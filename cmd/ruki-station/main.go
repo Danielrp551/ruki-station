@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/Danielrp551/ruki-station/internal/migrate"
+	"github.com/Danielrp551/ruki-station/internal/repos"
 )
 
 var version = "dev"
@@ -50,13 +51,24 @@ are reported the same way; keep one with --keep-entry, naming its exact key.
 Environment:
   RUKI_STATION_HOME  where migration journals, this machine's identity and its
                      synchronization state are kept (default: ~/.ruki-station)
+  RUKI_STATION_ASKPASS
+                     set to 1, this program ends at once with a failure and
+                     says nothing: it is so given to the git it runs, as its
+                     askpass, so that nothing can ask; never set it otherwise
 `
 
-func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
+func main() {
+	// Given to git as its askpass, it answers nothing, at once (design 83):
+	// whatever asks through git gets no answer, and nothing shows.
+	if os.Getenv(repos.AskpassEnv) == "1" {
+		os.Exit(1)
+	}
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprint(stderr, usage+syncUsage+workspaceUsage+configUsage+talkUsage+noticesUsage+serveUsage)
+		fmt.Fprint(stderr, usage+syncUsage+workspaceUsage+configUsage+talkUsage+reposUsage+noticesUsage+serveUsage)
 		return 2
 	}
 	switch args[0] {
@@ -87,6 +99,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return conversationsRun(args[1:], stdout, stderr)
 	case "notices":
 		return noticesRun(args[1:], os.Stdin, stdout, stderr)
+	case "repos":
+		return reposRun(args[1:], os.Stdin, stdout, stderr)
 	case "migrate":
 		if len(args) > 1 {
 			switch args[1] {
@@ -103,7 +117,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			}
 		}
 	}
-	fmt.Fprint(stderr, usage+syncUsage+workspaceUsage+configUsage+talkUsage+noticesUsage+serveUsage)
+	fmt.Fprint(stderr, usage+syncUsage+workspaceUsage+configUsage+talkUsage+reposUsage+noticesUsage+serveUsage)
 	return 2
 }
 

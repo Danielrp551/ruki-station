@@ -316,12 +316,16 @@ func TestWriteRefusesWhatThisMachineLeavesOut(t *testing.T) {
 		"file.md/x.md",      // a file in the way
 		"cache/x.bin",       // a cache by its marker's content
 		"mirror/x.md",       // a bare repository by its folders
+		"work/notes/.git",   // a file named as a repository's folder (16a, W1)
+		"work/notes/.GIT",   // in any case
+		"work/.hg",          // or another kind's
+		".svn",              // at the root too
 	} {
 		if _, err := w.Write(Put{Path: p, Data: data("x")}); !errors.Is(err, ErrRefused) {
 			t.Errorf("Write(%s) = %v, want ErrRefused", p, err)
 		}
 	}
-	for _, p := range []string{"node_modules/", "venv/lib/", "private/", "b.md", "x.tmp", ".env"} {
+	for _, p := range []string{"node_modules/", "venv/lib/", "private/", "b.md", "x.tmp", ".env", "work/", ".svn"} {
 		if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(p))); err == nil {
 			t.Errorf("%s was made", p)
 		}

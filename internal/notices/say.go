@@ -71,6 +71,8 @@ type Waiting struct {
 	// written before this machine last started, by their path: taken for
 	// sessions gone with it, and left where they are (research 79). Said once.
 	Leftover []string
+	// Repos are the repositories that something is said of (design 83).
+	Repos Repos
 	// WidenedUnknown is set when what was last said of it does not read: what
 	// is new cannot be told.
 	WidenedUnknown bool
@@ -429,15 +431,29 @@ func Lines(w Waiting) (lines []Line, all bool) {
 		add("ruki-station config status", "what was last said of what the profiles may do does not read, so what grew since is not known: it is told again from now on")
 	}
 	once = len(out) - once
+	end := len(out)
 	if len(w.Unread) > 0 {
 		add("ruki-station config status", "Ruki Station could not read all of its state in time: %s", strings.Join(w.Unread, ", "))
 	}
-	last := len(out)
-	if len(w.Unread) > 0 {
-		last--
-	}
 	kept := capped(out)
-	return kept, once == 0 || len(kept) == len(out) || last < len(kept)
+	shown := len(kept)
+	if len(kept) < len(out) {
+		shown-- // the last line says how many more
+	}
+	// The repositories' lines go only in the room left, after all of it:
+	// none ever displaces a line before them, nor takes the last place for
+	// "and more" (found by the independent review of 16a, C1 and N1). Each is
+	// remembered by itself as it is shown (ReposShown).
+	if len(kept) == len(out) {
+		for _, l := range reposLines(w.Repos) {
+			next := append(slices.Clone(kept), l.Line)
+			if len(next) > maxLines || len(text(next)) > maxText {
+				break
+			}
+			kept = next
+		}
+	}
+	return kept, once == 0 || shown >= end
 }
 
 // capped keeps the first lines, and says how many more there are: no more than

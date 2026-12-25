@@ -71,7 +71,7 @@ auto memory, kept the same on two machines.
   aside: with no order between the machines' logs, each design reviewed could
   leave members apart.
 
-## 3. Work that is not in git (done)
+## 3. Work that is not in git (the repositories under way)
 
 Workspace folders also hold work no repository keeps: analysis folders,
 exports, notes; several gigabytes on a real machine.
@@ -93,6 +93,10 @@ exports, notes; several gigabytes on a real machine.
   ahead while files are written, an object the remote does not answer left
   for the next cycle, a log that keeps its summaries and says a cycle that
   did not end, and one status for both groups.
+- [ ] The repositories themselves there too: each machine's record of the
+  repositories below its root, carried by the config group, and those it
+  lacks cloned on the other, after one yes per owner in the owner's console,
+  then by themselves; never pushed, pulled, fetched or switched (step 16a).
 
 ## 4. Configuration, skills and plugins (next)
 

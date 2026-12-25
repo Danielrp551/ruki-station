@@ -39,6 +39,11 @@ runs.
 first config preview is approved. After a cycle that ends well it brings
 together the settings of the profiles that machine enabled (config apply
 --enable), for a minute and a half at the most.
+After such a cycle, too, it scans the repositories below the workspace root,
+at most every six hours, and clones those of owners said yes to (ruki-station
+repos clone) that the other machines have and this one lacks, one at a time,
+never on battery nor on a metered connection, starting none after the
+seventh minute; after a cycle that failed or was cut it does neither.
 
 To remove it:
     Unregister-ScheduledTask -TaskName 'ruki-station sync' -Confirm:$false

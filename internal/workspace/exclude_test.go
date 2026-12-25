@@ -122,6 +122,12 @@ func TestFilesLeftOutByName(t *testing.T) {
 		want Reason
 	}{
 		{"acme/report.md", Kept},
+		{"acme/.git", Repository}, // a file named as a repository's folder (16a, W1)
+		{"acme/.GIT", Repository},
+		{".hg", Repository},
+		{"acme/.jj", Repository},
+		{"acme/.gitignore", Kept},
+		{"acme/git", Kept},
 		{"acme/Thumbs.db", Litter},
 		{"acme/thumbs.DB", Litter},
 		{"acme/ehthumbs.db", Litter},

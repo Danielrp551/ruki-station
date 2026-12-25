@@ -280,6 +280,13 @@ func (r Rules) File(file string) Reason {
 	if IsIgnoreFile(file) {
 		return Kept
 	}
+	// A file named as a repository's folder makes the folder that holds it
+	// a repository: a .git file, written by another machine's record, would
+	// point git at a folder of its choosing (found by the independent review
+	// of step 16a, W1). Never written, never sent.
+	if repositoryFolders[Fold(name)] {
+		return Repository
+	}
 	original := name
 	for _, n := range []string{name, unbackup(name)} {
 		switch {

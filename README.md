@@ -275,7 +275,8 @@ update every machine before one leaves.
 
 The files under a root folder, outside git repositories, are kept the same in
 a second group beside memory's, with a remote of its own: another folder, or
-another prefix of the bucket. Its commands are memory's verbs after
+another prefix of the bucket (the repositories themselves follow by
+[`ruki-station repos`](#repositories)). Its commands are memory's verbs after
 `workspace`, the root named with the remote:
 
 ```
@@ -845,7 +846,8 @@ group published since it was last said that widens what a profile may do, and,
 of plugins, those that came to a profile or were uninstalled in one, those at
 more than one version, and those on in the session's profile that could not be
 installed, of skills, those that came, were deleted or wait for a word, and a
-disk too full for the conversations that came, with how much to free. At
+disk too full for the conversations that came, with how much to free, and of
+the repositories, what is told in Repositories below. At
 most six lines, each with the command that looks at it, never a
 value, and nothing when nothing waits. A name is said only when it is one a
 profile or a setting can have: whoever writes a declaration chooses it, and
@@ -1033,6 +1035,127 @@ place, whole, by a version that came here after this machine's own and whose
 writer's time is later; when the two disagree, it was changed on two machines:
 each keeps its own, the other stays in the bucket, and it is said. Off until
 turned on, on each machine.
+
+## Repositories
+
+```
+ruki-station repos [--verbose]
+ruki-station repos clone [--preview] [--owner <owner> --account <account>]...
+ruki-station repos clone --stop <owner>
+```
+
+The workspace group leaves every git repository's folder out, as git keeps
+it: the folders and the conversations reach the other machine, the code does
+not. So each machine keeps a record of the repositories below its workspace
+root, `machines/<machine>/repos.json` in the config group's root, which the
+config group carries sealed and signed as it carries the rest; a release that
+does not know it carries it as a plain file. The scheduled config cycle scans
+the root at most every six hours, the nested repositories too, and writes the
+record when something in it changed, at most as often: its versions stay in
+the bucket for good. Left out are what a tool made (`node_modules`,
+`.terraform`, virtual environments), what the ignore file ignores, a
+machine's own folders (the agents' worktrees are in `.claude`), worktrees and
+submodules (a `.git` that is a file, Codex's worktrees among them), and a
+`.git` with no commit. A repository's record holds its path, its remote as
+`https://github.com/<owner>/<repo>` (the fetch URL of `origin` or of its only
+remote, never a user, a password or a token), its size with what it checks
+out, who made it here, whether its pushurl turns pushing off, its own
+`user.name` and `user.email`, whether it uses Git LFS, and what is on no
+remote as of the scan: commits on a local branch that no remote-tracking ref
+holds (agents' branches left out), stashes, and whether tracked files
+changed. A repository this machine had and has no more is recorded as gone
+here, with when.
+
+`repos` says, changing nothing, what this machine does of the others'
+records: here already, waiting for your yes, never cloned at your word, to
+come by itself, waiting for the repository around it, could not be cloned and
+why, something else at its path, no remote on GitHub (it stays where it is),
+gone here (never cloned back), gone there (it stays here); and the work on no
+remote, here and there, as of each record's time.
+
+`repos clone` is the first clone, in your own console. It shows, owner by
+owner, the repositories that are not here, their size, the disk free, what is
+kept free and what would be left (or how much to free), and asks for the
+GitHub account that reads each owner's repositories here. An empty answer
+leaves the owner for now, asked again next time; the answer `never` leaves it
+for good, remembered on this machine: it is not asked again here, nor said in
+the notices (`repos` still lists it), until `--owner` and `--account` say yes
+to it. A yes is remembered on this machine too, and covers the owner's
+repositories that appear on another machine later: the question says so
+before you answer. Each clone's URL names that account,
+`https://<account>@github.com/<owner>/<repo>`: Git Credential Manager picks
+that account's credential by it, without any account being switched, and may
+ask you to sign in once per account, there in front of you; where git's
+helper is `gh`, as on a machine where `gh auth setup-git` was run, only gh's
+active account is served. This program never holds, sees or types a
+credential, and reads the console only while a question waits, so that
+whatever git asks there gets every line you type. Afterwards, a repository of
+an owner you said yes to that appears on another machine is cloned by the
+scheduled config cycle by itself, after a cycle that ended well and whole: one
+at a time, within the cycle's ten minutes, never on battery nor on a metered
+connection, and said. `--owner` and `--account` say yes without a question,
+also to an owner with nothing waiting now, or one said yes to before, whose
+account is then the one given; `--preview` only shows, and writes nothing;
+`--stop` takes a yes back, touching nothing cloned. Ctrl-C, or an end of
+input at a question, stops it: nothing answered in that run is remembered,
+and it says which yeses said before stay. While a scheduled turn holds the
+repositories, the answers wait for it to end.
+
+A clone is made only into a folder that is free: every folder on the way is
+reached as the disk names it, never through a link or a junction, and must be
+one this machine keeps, or a repository that holds the one cloned (the outer
+one comes first); the folder itself must be one the rules keep (never `.git`,
+`node_modules` or another kept out), and neither it nor a folder above it may
+have a name that begins with a dot, but `.github`: a tool may read such a
+folder as its parent's configuration (`.cargo`, `.mvn`, `.vscode`, `.husky`,
+`.claude`...), so such a repository is said as one to clone by hand. Nor is
+anything cloned below a repository gone here. Git runs in a job of its own,
+with nothing able to ask (`GIT_TERMINAL_PROMPT=0`, an askpass that fails at
+once, `GCM_INTERACTIVE=never` and `GCM_GUI_PROMPT=false` when it runs by
+itself), https alone, no hook, no file system monitor, Git LFS files left as
+pointers, and nothing that may fetch what a partial clone lacks. A time out
+ends git and everything it started, on Windows always, and on Linux and macOS
+when it runs by itself (in the owner's console there it ends git). It clones
+beside its place, into `<name>.ruki-clone`, which holds this program's mark
+and is named in its state first; what it wrote is flushed, the settings that
+travel are set (pushing turned off where it was, by a push URL that never
+resolves, and the repository's own user name and e-mail), and it is renamed
+into place only if the path is still free, never over anything. A folder of
+that name is taken away only when it holds the mark (or was made by this
+program and holds nothing else), so what a power cut leaves goes at the next
+command, and a folder of the owner's by that name is never touched. The
+disk's floor, the conversations' one, is kept for the `.git` and what is
+checked out together, before the clone, before its checkout as it is then,
+and while each runs; a free space that cannot be read is said so. A clone
+that failed is told apart: the network is tried again later, a little later
+each time; no account here that reads it, single sign-on to authorize, a
+folder in the way, or a checkout this system refuses wait for `repos clone`.
+Only github.com, over https, with plain names. Nothing is ever pushed,
+pulled, fetched, switched, stashed, committed, deleted or moved in a
+repository here, nor are worktrees made again; files git ignores inside a
+repository travel by no way.
+
+A repository is taken for gone here only when a whole scan does not find it
+and its `.git` is not there: one whose `.git` does not read (an index of
+zeros) is kept as it was known, and one the ignore file or a folder above now
+leaves out is dropped without being said gone. What a machine had and lost is
+kept in its record, whatever becomes of its state: a program folder made anew
+takes it back from the record.
+
+At a session's start the notices say, in the room left after everything else
+(never in a line's place), at most three lines of the repositories, each at
+most once a day and spent only when it was shown: in a session opened in a
+folder that holds a repository with work on no remote, that work, here ("push
+before you go") and on the other machine, as of its record's time; what no
+account here reads, what waits for single sign-on, a disk too full for them,
+what came by itself (once), what waits for your yes, what waits inside a
+repository of an owner said never to, what has no remote on GitHub (once),
+what is gone on the other machine (once), what is below a repository gone
+here (once). Each names a command that only looks (`repos`, or `repos clone
+--preview`), and says that `repos clone` is for you to run in your own
+console. Only a summary of the last day, of a machine still in the config
+group, is said, and only the records of the group's members are read, never
+this machine's own.
 
 ## Install
 

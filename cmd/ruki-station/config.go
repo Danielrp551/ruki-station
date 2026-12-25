@@ -76,9 +76,12 @@ none: the next cycle publishes the choice, which every machine takes; its
 declaration edited by hand goes as the group writes them: an edit of a
 setting in conflict is its resolution.
 One that does not read as a declaration is held, said, until mended. Files
-carried as files, under files/, travel as they are. leave moves the root
-aside with the group's state. The workspace's help says the rest: approval,
-caps, lets, marks.
+carried as files, under files/, travel as they are. So does each machine's
+record of its repositories, machines/<machine>/repos.json: the scheduled
+cycle (--unattended), once it ended well and whole, writes it at most every
+six hours, and clones what other machines have of owners said yes to
+(ruki-station repos). leave moves the root aside with the group's state.
+The workspace's help says the rest: approval, caps, lets, marks.
 
 config inspect says how Claude Code is set up on this machine: its profiles,
 the folders they share, their settings, plugins and MCP servers (names, never

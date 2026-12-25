@@ -22,6 +22,8 @@ type talkInput struct {
 	Source, Reason, Trigger string
 	// Prompt is the first bytes of what was typed.
 	Prompt string
+	// Cwd is the folder the session runs in.
+	Cwd string
 }
 
 const (
@@ -107,6 +109,8 @@ func readTalkInput(r io.Reader) (talkInput, error) {
 			in.Trigger = v
 		case "prompt":
 			in.Prompt = v
+		case "cwd":
+			in.Cwd = v
 		}
 	}
 }

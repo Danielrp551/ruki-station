@@ -119,6 +119,7 @@ func workspaceSync(g rootedCmd, args []string, stdout, stderr io.Writer) int {
 		record(r, err)
 		skillsLoop(did, *logPath, stdout, stderr)
 		settingsLoop(ctx, g, st, o, began, r, err, *logPath, stdout, stderr)
+		reposLoop(ctx, g, st, o, began, r, err, *logPath, stdout, stderr)
 		if err != nil {
 			code := workspaceFail(g, stderr, err)
 			// An approval given stands, though its cycle failed.
@@ -139,6 +140,7 @@ func workspaceSync(g rootedCmd, args []string, stdout, stderr io.Writer) int {
 		record(r, err)
 		skillsLoop(did, *logPath, stdout, stderr)
 		settingsLoop(ctx, g, st, o, began, r, err, *logPath, stdout, stderr)
+		reposLoop(ctx, g, st, o, began, r, err, *logPath, stdout, stderr)
 		switch {
 		case errors.Is(err, reconcile.ErrTampered), errors.Is(err, reconcile.ErrCopied), errors.Is(err, reconcile.ErrLeft),
 			errors.Is(err, station.ErrLeaving), errors.Is(err, reconcile.ErrRoot), errors.Is(err, reconcile.ErrNotApproved):
